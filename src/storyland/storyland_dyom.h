@@ -24,6 +24,12 @@ enum class StorylandDyomObjectiveKind {
     Survive
 };
 
+struct StorylandDyomModelChoice {
+    int32_t model = -1;
+    std::string name;
+    StorylandDyomEntityKind kind = StorylandDyomEntityKind::Object;
+};
+
 struct StorylandDyomPosition {
     float x = 0;
     float y = 0;

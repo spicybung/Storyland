@@ -37,7 +37,7 @@ public:
         directory.seekg(0, std::ios::beg);
         directory.read(reinterpret_cast<char*>(rows.data()), std::streamsize(rows.size()));
         if (!directory) {
-            error = "Native CUTS/MOCAP .DIR is truncated.";
+            error = "The CUTS/MOCAP .DIR file is incomplete.";
             return false;
         }
         return loadDirectoryRows(rows.data(), rows.size() / 32, imageFile, error);
@@ -78,17 +78,18 @@ public:
         std::transform(wanted.begin(),wanted.end(),wanted.begin(),[](unsigned char ch){return char(std::toupper(ch));});
         const auto found=std::find_if(entries.begin(),entries.end(),[&](const auto& value){return value.name==wanted;});
         if(found==entries.end()) {error="Cutscene resource was not found: "+file;return false;}
-        if(found->length==0) {error="Cutscene resource has no sector payload: "+file;return false;}
+        if(found->length==0) {error="The cutscene file contains no data: "+file;return false;}
         std::ifstream image(imagePath,std::ios::binary);
         if(!image) {error="CUTS/MOCAP .IMG cannot be opened.";return false;}
         image.seekg(std::streamoff(found->offset),std::ios::beg);
         bytes.resize(size_t(found->length));
         image.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()));
-        if(!image) {error="CUTS/MOCAP .IMG resource is truncated.";bytes.clear();return false;}
+        if(!image) {error="The cutscene data in CUTS/MOCAP .IMG is incomplete.";bytes.clear();return false;}
         error.clear();return true;
     }
 
     const std::vector<Entry>& files() const {return entries;}
+    const std::filesystem::path& sourcePath() const {return imagePath;}
     bool available() const {return !entries.empty();}
     bool contains(const std::string& filename) const {
         std::string requested=filename;
@@ -153,7 +154,7 @@ public:
                 }
             }
         }
-        error="No decodable retail MOCAP .ANIM resource or clip matches '"+requested+"'.";
+        error="No readable MOCAP animation matches '"+requested+"'.";
         return false;
     }
 

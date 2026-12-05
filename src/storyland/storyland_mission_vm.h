@@ -1,31 +1,34 @@
 #pragma once
+#include "src/storyland/storyland_cleo_state.h"
+#include "src/storyland/storyland_screen_fade.h"
 #include "src/storyland/storyland_script_music.h"
-#include "src/re/reVCS/audio/storyland_vcs_bullet_pass.h"
+#include "src/re/reVCS/audio/BulletPass.h"
 #include "src/storyland/storyland_script_player_walk.h"
 #include "src/storyland/storyland_script_model_effect.h"
 #include "src/leeds/leeds_ped_stats.h"
 #include "src/storyland/storyland_ped_look.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_vehicle_checks.h"
+#include "src/re/reLCS2/vehicles/VehicleChecks.h"
 #include "src/re/reLCS2/hud/State.h"
-#include "src/re/reLCS2/world/storyland_lcs_cranes.h"
-#include "src/re/reLCS2/camera/storyland_lcs_garage_camera.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_entity_extension_state.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_extended_world.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_pickup_types.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_swimming_boundary.h"
-#include "src/re/reVCS/world/storyland_vcs_ferris_state.h"
-#include "src/re/reVCS/runtime/storyland_vcs_attachment_state.h"
-#include "src/re/reVCS/runtime/storyland_vcs_mounted_gun.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_motion.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_character_script_flags.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_footstep_marks.h"
+#include "src/re/reLCS2/vehicles/Cranes.h"
+#include "src/re/reLCS2/core/GarageCamera.h"
+#include "src/re/reLCS2/core/EntityExtensionState.h"
+#include "src/re/reLCS2/core/ExtendedWorld.h"
+#include "src/re/reLCS2/control/PickupTypes.h"
+#include "src/re/reVCS/peds/SwimmingBoundary.h"
+#include "src/re/reVCS/world/FerrisState.h"
+#include "src/re/reVCS/runtime/AttachmentState.h"
+#include "src/re/reVCS/runtime/MountedGun.h"
+#include "src/re/reVCS/control/OpcodePlatform.h"
+#include "src/re/reVCS/peds/PedMotion.h"
+#include "src/re/reVCS/peds/CharacterScriptFlags.h"
+#include "src/re/reVCS/peds/FootstepMarks.h"
 #include "src/re/reVCS/hud/Hud.h"
-#include "src/re/reVCS/services/storyland_vcs_vice_dispatch.h"
-#include "src/re/reVCS/audio/storyland_vcs_police_radio.h"
+#include "src/re/reVCS/services/ViceDispatch.h"
+#include "src/re/reVCS/audio/PoliceRadio.h"
 #include "src/re/reVCS/hud/Hud.h"
 
 #include <cstddef>
-#include "src/re/reVCS/hud/storyland_pager.h"
+#include "src/re/reVCS/hud/Pager.h"
 #include "src/storyland/storyland_road_control.h"
 #include <cstdint>
 #include <string>
@@ -361,6 +364,9 @@ struct StorylandMissionEnvironment {
     std::function<void(const std::string&)> removeAnimationBank;
     std::function<bool(int32_t)> nativeModelAvailable;
     std::function<int32_t()> currentPlayerModel;
+    // Live, successfully loaded player model, separate from the script asset cache.
+    // Never use a default model ID to represent an unavailable player.
+    std::function<int32_t()> residentPlayerModel;
     std::function<int32_t()> nativePlayerState;
     std::function<bool(bool&,std::string&)> streamingBacklogged;
     std::function<bool(int32_t,int32_t&,std::array<float,16>&)> scriptEntityModelMatrix;
@@ -388,6 +394,7 @@ struct StorylandMissionEnvironment {
     std::function<bool(int32_t)> characterCrouchWeaponActive;
     std::function<int32_t(int32_t)> nativePedSpeechProfile;
     std::function<int32_t(const std::string&)> modelIdByName;
+    std::function<std::vector<int32_t>(const std::vector<std::string>&)> modelIdsByNames;
     std::function<void(const std::array<float,6>&,bool)> clearAmbientArea;
     struct MobilePhone {bool answering=false;uint32_t startedAt=0;};
     std::map<int32_t,MobilePhone> mobilePhones;
@@ -436,6 +443,8 @@ struct StorylandMissionEnvironment {
         float rotationX=0,rotationY=0;
         bool persistent=false;
         int32_t nativePoolIndex = -1;
+        // Source placement of a promoted native prop, when available.
+        int64_t nativeSourceInstance = -1;
         uint8_t creationSource = 2;
         // Extension state is deliberately outside the original saveState layout.
         std::array<float,3> velocity{},rotationVelocity{},attachmentOffset{};
@@ -443,6 +452,10 @@ struct StorylandMissionEnvironment {
         bool recordsCollisions=false,collided=false,inWater=false,drawLast=false;
         bool deferredRender=false;
         int32_t ignoredVehicle=-1;
+        // Transient vehicle slot that initiated a native prop impact. It remains
+        // ignored only until the prop and vehicle have separated.
+        int32_t nativeImpactVehicleSlot=-1;
+        uint64_t nativeImpactVehicleIdentity=0;
         std::vector<int32_t> collidedVehicles;
         bool ropeLiftable=false;
         int32_t area=0,attachedVehicle=-1,attachedCharacter=-1,attachedBone=0;
@@ -456,6 +469,8 @@ struct StorylandMissionEnvironment {
             int8_t health=0,lastWeapon=-1;
             bool visible=true,renderDamaged=false;
         } damage;
+        bool psychicControlled = false;
+        uint64_t psychicIdentity = 0;
         template<class Archive> void saveState(Archive& ar) {
             ar(handle,model,x,y,z,heading,persistent);
         }
@@ -591,17 +606,21 @@ struct StorylandMissionEnvironment {
         float size = 0;
         std::array<uint8_t,4> color{}; // Zero alpha requests the native descriptor colour.
         uint32_t lifetimeMilliseconds = 0; // Transient native AddParticle override; zero uses the descriptor.
+        int16_t rotationSpeed=0,rotation=0;
+        uint8_t initialFrame=0;
         bool emitterParametersSupported() const {
             if(!std::isfinite(size)||size<0||!std::all_of(position.begin(),position.end(),
                 [](float value){return std::isfinite(value);}))return false;
-            const float largestSize=type==18?size*1.2f:size;
+            const float largestSize=type==19?size*1.5f:type==18?size*1.2f:size;
             if(largestSize>10000)return false;
             for(float value:velocity) {
                 if(!std::isfinite(value))return false;
-                if(type==12||type==13)continue; // Native constructors erase velocity.
+                if(type==5||type==10||type==11||type==12||type==13||type==14)
+                    continue; // These constructors replace the supplied velocity.
                 const float largestSpeed=type==18?std::abs(value)*1.35f:
                     type==17&&value!=0?std::abs(value)+.02f:
-                    type==8?std::abs(value)+.25f:std::abs(value);
+                    type==8?std::abs(value)+.25f:type==7?std::abs(value)+.53f:
+                    type==16?std::abs(value)+.01f:std::abs(value);
                 if(largestSpeed>100000)return false;
             }
             return true;
@@ -616,8 +635,21 @@ struct StorylandMissionEnvironment {
         bool finite = false;
         uint16_t frameCounter = 0;
         bool burstStarted = false;
+        // The live particle vector may move; use an identity rather than a pointer.
+        // Save files intentionally omit this transient link and rebuild it on load.
+        uint64_t liveParticleIdentity = 0;
+        uint64_t nativeListOrder = 0;
+        bool farList = false, removeOnDistance = false;
         template<class Archive> void saveState(Archive& archive) {
-            archive(particle,deadline,finite,frameCounter,burstStarted);
+            uint16_t storedCounter=uint16_t((frameCounter&0x3fffu)|
+                (farList?0x4000u:0u)|(removeOnDistance?0x8000u:0u));
+            archive(particle,deadline,finite,storedCounter,burstStarted);
+            if(archive.reading) {
+                frameCounter=storedCounter&0x3fffu;
+                farList=(storedCounter&0x4000u)!=0;
+                removeOnDistance=(storedCounter&0x8000u)!=0;
+                nativeListOrder=0;liveParticleIdentity=0;
+            }
         }
     };
     std::vector<ScriptParticleEmitter> scriptParticleEmitters;
@@ -669,6 +701,8 @@ struct StorylandMissionEnvironment {
         bool canBurstTyres=true,visiblyDamaged=false,boatAnchored=false,boatAutopilot=false;
         float tractionMultiplier=1;
         std::array<uint8_t,4> tyreStatus{};
+        bool tyresChangedByScript=false;
+        uint8_t burstTyreForcesMask=0;
         // Native damage-manager order: bonnet, boot, LF, RF, LR, RR.
         std::array<uint8_t,6> doorDamage{};
         std::array<float,6> doorOpenRatios{};
@@ -763,6 +797,7 @@ struct StorylandMissionEnvironment {
     std::function<bool(int32_t,bool,int32_t,std::array<int32_t,2>&)> vehicleColorSet;
     std::function<bool(const std::array<float,6>&,uint32_t)> areaOccupied;
     std::function<int(int32_t,const std::array<float,3>&)> objectSlideCollision;
+    std::function<int(int32_t,const std::array<float,16>&,const std::array<float,16>&)> objectPhysicalCollision;
     std::function<int32_t(const std::array<float,4>&,int32_t)> acquireAmbientVehicle;
     enum VehicleAreaFlags : uint32_t { VehicleAreaRoad=1,VehicleAreaAmbient=2,VehicleAreaAlive=4 };
     std::function<std::vector<int32_t>(const std::array<float,4>&,int32_t,uint32_t)> findScriptVehiclesInArea;
@@ -780,6 +815,7 @@ struct StorylandMissionEnvironment {
     } remoteControl;
     std::function<bool(int32_t,std::string&)> prepareRemoteVehicle;
     std::function<void(int32_t)> explodeMissionVehicle;
+    std::function<bool(int32_t)> wreckMissionVehicleWithoutExplosion;
     std::function<int32_t()> acquireOccupiedVehicle;
     std::function<bool(int32_t)> vehicleInWater;
     std::function<int(int32_t)> vehiclePassengerCapacity;
@@ -872,7 +908,9 @@ struct StorylandMissionEnvironment {
         }
     };
     struct Character {
+        uint8_t dismemberedParts = 0;
         bool networkControlled = false;
+        bool psychicControlled = false;
         StorylandPedStats pedStats; // Native model default or SET_CHAR_PERSONALITY override.
         CharacterBehavior behavior;
         StorylandVcsCharacterScriptFlags vcsScriptFlags;
@@ -895,6 +933,8 @@ struct StorylandMissionEnvironment {
         float animationBlend=1;
         uint32_t animationStartedAt=0;
         bool animationLoop=false;
+        // Runtime metadata for PSP script-issued partial associations.
+        int32_t vcsOpcodePartialGroup=-1, vcsOpcodePartialAnimation=-1;
         bool walkingToTarget=false;
         float targetX=0,targetY=0,walkSpeed=1.25f;
         float targetRadius=0.5f;
@@ -1008,6 +1048,8 @@ struct StorylandMissionEnvironment {
     struct CharacterVehicleTask {
         int32_t vehicle=-1,seat=-1,destinationVehicle=-1,destinationSeat=-1;
         bool exiting=false,hijacking=false,animating=false,low=false,rightHandSide=false,boat=false,driverRemoved=false;
+        bool entryRouteBlocked=false; // Transient result of probing a passenger door.
+        bool quickJack=false;
         uint32_t startedAt=0,routeIndex=0;
         std::array<float,8> phaseSeconds{};
         std::array<float,3> door{},seatPosition{},start{},vehicleOrigin{};
@@ -1017,6 +1059,8 @@ struct StorylandMissionEnvironment {
             archive(vehicle,seat,destinationVehicle,destinationSeat,exiting,hijacking,animating,low,
                 rightHandSide,boat,driverRemoved,startedAt,routeIndex,phaseSeconds,door,seatPosition,
                 start,vehicleOrigin,vehicleHeading,route);
+            quickJack=hijacking&&!exiting&&!rightHandSide&&!low&&seat<0&&
+                phaseSeconds[2]==0&&phaseSeconds[3]==0&&phaseSeconds[4]>0;
         }
     };
     std::map<int32_t,CharacterVehicleTask> characterVehicleTasks;
@@ -1026,7 +1070,8 @@ struct StorylandMissionEnvironment {
         const auto& character = found->second;
         if (character.objective == 0x00E8 || character.objective == 0x00F1) return true;
         const auto task = characterVehicleTasks.find(handle);
-        return (character.objective == 0x00EC || character.objective == 0x00F2) &&
+        return (character.objective == 0x00E4 || character.objective == 0x00EC ||
+            character.objective == 0x00F2) &&
             task != characterVehicleTasks.end() && task->second.exiting &&
             (task->second.vehicle == character.vehicle ||
                 (task->second.animating && character.vehicle < 0));
@@ -1062,6 +1107,8 @@ struct StorylandMissionEnvironment {
     std::function<void(int32_t)> clearVehicleSpawnSpace;
     std::function<void(int32_t,const std::array<float,3>&)> removeVehicleDriver;
     std::function<void(int32_t,int32_t,unsigned,float)> updateVehicleTaskDoor;
+    std::function<void(int32_t,const std::array<float,3>&,bool)> queueVehicleCarjackSpeech;
+    std::function<void(int32_t,const std::array<float,3>&,bool)> queueVehicleCarjackImpact;
     void releaseVcsVehicleAttachments(int32_t handle);
     void releaseCharacterVehicleReferences(int32_t handle) {
         releaseVcsVehicleAttachments(handle);
@@ -1208,6 +1255,7 @@ struct StorylandMissionEnvironment {
     int32_t radioChannel=-1,radioPosition=0;
     bool radioChannelChanged=false;
     std::function<int32_t()> currentRadioChannel; // Live station, independent of pending script requests.
+    std::function<int32_t(int32_t)> currentRadioChannelPosition;
     struct RoadRestriction {std::array<float,6> bounds{};
         template<class Archive> void saveState(Archive& ar) {
             ar(bounds);
@@ -1227,6 +1275,7 @@ struct StorylandMissionEnvironment {
         int32_t durationMilliseconds=0;
         uint64_t serial=0;
         int32_t animationGroup=-1; // Version 3 XTRA subsystem, defaulted for older saves.
+        bool vcsOpcodePartial=false;
         template<class Archive> void saveState(Archive& ar) {
             ar(animationId,durationMilliseconds,serial);
         }
@@ -1493,6 +1542,7 @@ struct StorylandMissionEnvironment {
     bool fading=false;
     float fadeDuration=0,fadeTotal=0,fadeAlpha=0,fadeStartAlpha=0,fadeTargetAlpha=0;
     int32_t fadeDirection=0;
+    uint64_t screenFadeRevision=0;
     struct Cutscene {
         struct Actor {
             int32_t handle=0;
@@ -1668,6 +1718,7 @@ struct StorylandMissionEnvironment {
     std::vector<Pickup> pickups;
     StorylandLcsEntityExtensionState lcsEntityExtension;
     StorylandLcsExtendedWorld lcsExtendedWorld;
+    bool lcsScriptDebugEnabled=false;
     std::map<int32_t,StorylandLcsPickupDetails> lcsPickupDetails;
     int32_t nextPickupHandle=1;
 
@@ -1855,6 +1906,29 @@ struct StorylandMissionEnvironment {
     } vcsAreaCaption;
     std::function<bool(int32_t,std::string&)> constructMissionVehicle;
 };
+inline bool storylandVcsLivePlayerModel(const StorylandMissionEnvironment& world, int32_t model) {
+    return model >= 0 && world.residentPlayerModel &&
+        !world.specialModelNames.count(model) && world.residentPlayerModel() == model;
+}
+
+inline bool storylandVcsModelResident(const StorylandMissionEnvironment& world, int32_t model) {
+    return model >= 0 && (world.residentModels.count(model) != 0 ||
+        storylandVcsLivePlayerModel(world, model));
+}
+
+inline bool storylandVcsNeedsSeparateModelAsset(const StorylandMissionEnvironment& world,
+    int32_t model) {
+    for (const auto& character : world.missionCharacters)
+        if (character.second.model == model) return true;
+    for (const auto& object : world.objects)
+        if (object.model == model) return true;
+    for (const auto& pickup : world.pickups)
+        if (!pickup.removed && !pickup.unavailable && pickup.model == model) return true;
+    for (const auto& entity : world.animatedEmpireEntities)
+        if (entity.model == model) return true;
+    return false;
+}
+
 std::string storylandMissionAreaNameKey(const StorylandMissionEnvironment& environment);
 void storylandAdvanceVcsAreaCaption(StorylandMissionEnvironment& environment);
 bool storylandMissionPagerScrollSuppressed(const StorylandMissionEnvironment& environment,
@@ -1883,6 +1957,9 @@ struct StorylandMissionVm {
     std::deque<ScriptLaunch> pendingLaunches;
     bool missionCleanupRequested=false;
     StorylandMissionEnvironment* environment=nullptr;
+    // External CLEO scripts share only these transient variables with each other.
+    std::shared_ptr<StorylandCleoSharedState> cleoShared;
+    bool cleoScript=false;
     StorylandMissionState state = StorylandMissionState::Idle;
     std::vector<uint8_t> script;
     std::shared_ptr<const std::vector<uint8_t>> sharedRetailScript;
@@ -1895,9 +1972,21 @@ struct StorylandMissionVm {
     bool messageWaitSkippable=false; // Version 12 extension, not the legacy SCR layout.
     size_t instructions = 0;
     std::deque<ExecutedInstruction> executionTrace;
+    struct ModelStreamingInstruction {
+        size_t offset = 0;
+        uint16_t opcode = 0;
+        int32_t operand = 0;
+        int32_t model = -1;
+        bool resolved = false;
+        bool resident = false;
+        int32_t globalSlot = -1;
+    };
+    // Transient debugging information, not part of the game save layout.
+    std::deque<ModelStreamingInstruction> modelStreamingTrace;
     std::string diagnostic;
     std::string scriptName;
     bool vcs = false;
+    StorylandVcsOpcodePlatform vcsOpcodePlatform = StorylandVcsOpcodePlatform::Ps2;
     bool isMissionThread=true;
     bool isInternalMission=true;
     bool deathArrestEnabled=true,deathArrestExecuted=false;
@@ -1993,6 +2082,15 @@ struct StorylandMissionVm {
         bool vcsGame=false,bool resetMissionMarkers=true);
     void stop();
     void cleanupLcsMission();
+    bool scriptStoppedWithError() const {
+        return state == StorylandMissionState::Unsupported || state == StorylandMissionState::Fault;
+    }
+    void recordRuntimeFault(const std::string& reason) {
+        if (scriptStoppedWithError() && !diagnostic.empty()) return;
+        state = StorylandMissionState::Fault;
+        diagnostic = reason.empty() ? "Runtime service failed without an error description." : reason;
+        if (environment && isMissionThread) storylandReleaseFailedMissionPresentation(*environment);
+    }
     void tick(uint32_t elapsedMilliseconds,bool advanceEnvironment=true);
     void registerMissionPassed(const std::string& key,bool oddjob=false);
     void recordMissionFailure(StorylandMissionFailure failure,const std::string& reason);

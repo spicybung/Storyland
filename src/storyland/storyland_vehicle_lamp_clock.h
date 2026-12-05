@@ -1,4 +1,5 @@
 #pragma once
+#include "src/storyland/storyland_weather_wet_roads.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -23,7 +24,7 @@ inline bool storylandVehicleLampsRequired(const Runtime& runtime,const Vehicle& 
     float wetRoads=0,fogginess=0;
     if(runtime.missionEnvironment) {
         const auto& environment=*runtime.missionEnvironment;
-        wetRoads=environment.weatherState.rain;
+        wetRoads=storylandNativeWetRoads(environment.weatherState);
         const auto& weather=environment.weatherState;
         const float blend=std::clamp(weather.interpolation,0.0f,1.0f);
         fogginess=(weather.previous==3?1.0f-blend:0.0f)+(weather.current==3?blend:0.0f);

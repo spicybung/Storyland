@@ -23,6 +23,9 @@ struct RgbaImage {
     // The editor keeps normalized alpha; native PS2 uploads retain all eight bits.
     std::vector<uint8_t> ps2Alpha;
     bool ps2FiveBitColor = false;
+    bool pspRaster = false;
+    bool pspClampU = false;
+    bool pspClampV = false;
 };
 
 inline size_t rgbaDecodedByteTotal(size_t first, size_t second) {
@@ -74,7 +77,8 @@ bool leedsEncodeCanonicalPs2TextureBlock(
 enum class LeedsPlatform {
     Auto,
     Psp,
-    Ps2
+    Ps2,
+    DesktopRw
 };
 
 enum class TextureKind {
@@ -133,7 +137,11 @@ public:
     bool decodeTextureMip(size_t textureIndex, uint32_t mipLevel, RgbaImage& image, std::string& errorMessage, MobileTextureLayout layout = MobileTextureLayout::Automatic) const;
     bool replaceTexture(size_t textureIndex, const RgbaImage& image, std::string& errorMessage);
     bool replaceTextureAsBpp(size_t textureIndex, const RgbaImage& image, uint8_t targetBpp, std::string& errorMessage);
+    bool canRenameTexture(size_t textureIndex) const;
     bool renameTexture(size_t textureIndex, const std::string& newName, std::string& errorMessage);
+    bool createEmptyPsp(const std::wstring& virtualPath, std::string& errorMessage);
+    bool convertToPsp(LeedsTextureArchive& output, std::string& errorMessage) const;
+    bool isNativePspDictionary() const;
     bool createEmptyPs2(const std::wstring& virtualPath, std::string& errorMessage);
     bool createLcsBetaTxd(const std::wstring& virtualPath, const std::string& firstName, const RgbaImage& image, uint8_t bpp, std::string& errorMessage);
     bool createLcsMobileTxd(const std::wstring& virtualPath, const std::string& firstName, const RgbaImage& image, uint8_t bpp, std::string& errorMessage);

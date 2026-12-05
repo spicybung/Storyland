@@ -3,6 +3,7 @@
 
 #include <SDL.h>
 #include <map>
+#include <fstream>
 #include <memory>
 #include <set>
 
@@ -30,7 +31,7 @@ std::filesystem::path loadingNamedFolder(const std::filesystem::path& root,
     return {};
 }
 
-std::filesystem::path loadingArtworkDirectory() {
+std::filesystem::path loadingArtworkDirectory(const std::filesystem::path& assetFolder) {
     std::vector<std::filesystem::path> roots;
     if (char* executable = SDL_GetBasePath()) {
         roots.push_back(std::filesystem::u8path(executable));
@@ -45,7 +46,7 @@ std::filesystem::path loadingArtworkDirectory() {
         for (unsigned depth = 0; depth < 4 && !root.empty(); ++depth) {
             root = root.lexically_normal();
             if (visited.insert(root).second) {
-                const auto candidate = root / "assets" / "loading" / "vcs";
+                const auto candidate = root / "assets" / assetFolder;
                 error.clear();
                 if (std::filesystem::is_directory(candidate, error) && !error)
                     return candidate;
@@ -59,7 +60,7 @@ std::filesystem::path loadingArtworkDirectory() {
 }
 
 bool loadingReadImage(const std::filesystem::path& path, RgbaImage& image,
-    size_t availableBytes) {
+    size_t availableBytes, LeedsPlatform platform = LeedsPlatform::Auto) {
     const auto filename = path.u8string();
     std::unique_ptr<SDL_RWops, decltype(&SDL_RWclose)> source(
         SDL_RWFromFile(filename.c_str(), "rb"), SDL_RWclose);
@@ -72,7 +73,7 @@ bool loadingReadImage(const std::filesystem::path& path, RgbaImage& image,
 
     LeedsTextureArchive textures;
     std::string diagnostic;
-    if (!textures.loadFromMemory(bytes, LeedsPlatform::Auto, diagnostic)) return false;
+    if (!textures.loadFromMemory(bytes, platform, diagnostic)) return false;
     size_t largest = SIZE_MAX;
     size_t area = 0;
     const auto& entries = textures.textures();
@@ -92,60 +93,138 @@ bool loadingReadImage(const std::filesystem::path& path, RgbaImage& image,
     return true;
 }
 
-bool loadingReadBundledVcsImage(const std::filesystem::path& directory,
-    const std::string& name, bool allowPackageAssets, size_t availableBytes,
-    std::filesystem::path& path, RgbaImage& image) {
-    path = directory / (name + ".xtx");
-    bool decoded = !directory.empty() && loadingReadImage(path, image, availableBytes);
-#if defined(__ANDROID__)
-    if (!decoded && allowPackageAssets) {
-        path = std::filesystem::path("loading") / "vcs" / (name + ".xtx");
-        decoded = loadingReadImage(path, image, availableBytes);
-    }
-#else
-    (void)allowPackageAssets;
-#endif
-    return decoded;
-}
-
-std::vector<StorylandLoadingScreen> loadingReadBundledVcsArtwork(
-    const std::filesystem::path& artworkDirectory) {
-    const auto directory = artworkDirectory.empty() ? loadingArtworkDirectory() : artworkDirectory;
+std::vector<StorylandLoadingScreen> loadingReadBundledArtwork(
+    bool vcs, const std::filesystem::path& artworkDirectory) {
+    const std::filesystem::path folder = vcs ? "loading/vcs" : "pc/lcs/loading";
+    const auto directory = artworkDirectory.empty() ? loadingArtworkDirectory(folder) : artworkDirectory;
+    const auto platform = vcs ? LeedsPlatform::Auto : LeedsPlatform::DesktopRw;
     std::vector<StorylandLoadingScreen> result;
     size_t decodedBytes = 0;
-    for (unsigned index = 0; index < 12; ++index) {
-        const std::string name = "loadsc" + std::to_string(index);
-        std::filesystem::path path;
+    const auto add = [&](const std::string& name) {
+        const auto filename = name + (vcs ? ".xtx" : ".txd");
+        auto path = directory / filename;
         RgbaImage image;
-        if (!loadingReadBundledVcsImage(directory, name, artworkDirectory.empty(),
-            loadingPixelLimit - decodedBytes, path, image)) continue;
+        const size_t available = loadingPixelLimit - decodedBytes;
+        bool decoded = !directory.empty() && loadingReadImage(path, image, available, platform);
+#if defined(__ANDROID__)
+        if (!decoded && artworkDirectory.empty()) {
+            path = folder / filename;
+            decoded = loadingReadImage(path, image, available, platform);
+        }
+#endif
+        if (!decoded) return;
         decodedBytes += image.rgba.size();
         result.push_back({path, name, std::move(image), true});
-    }
+    };
+    for (unsigned index = 0; index < (vcs ? 12u : 4u); ++index)
+        add("loadsc" + std::to_string(index));
+    if (!vcs)
+        for (unsigned index = 1; index <= 3; ++index) add("splash" + std::to_string(index));
     return result;
 }
 }
 
+std::map<std::string,std::filesystem::path> storylandLcsPspScreenFiles(const std::filesystem::path& gamePath) {
+    if (gamePath.empty()) return {};
+    for (const auto& root : storylandNativeGameFolders(gamePath)) {
+        const auto directory = loadingNamedFolder(root, "txd");
+        if (directory.empty()) continue;
+        std::error_code error;
+        std::map<std::string,std::filesystem::path> files;
+        std::filesystem::directory_iterator it(directory,
+            std::filesystem::directory_options::skip_permission_denied,error),end;
+        for (; !error && it != end; it.increment(error)) {
+            if (loadingLowerName(it->path().extension().u8string()) != ".chk") continue;
+            std::error_code typeError;
+            if (it->is_regular_file(typeError) && !typeError)
+                files.emplace(loadingLowerName(it->path().stem().u8string()), it->path());
+        }
+        for (const char* probe : {"loadsc0","splash1","scealegal","sceelegale"}) {
+            const auto found=files.find(probe);
+            if (found == files.end()) continue;
+            LeedsTextureArchive archive;
+            std::string diagnostic;
+            if (archive.loadFromFile(found->second.wstring(),LeedsPlatform::Psp,diagnostic) &&
+                !archive.textures().empty() && archive.textures().front().kind==TextureKind::Psp)
+                return files;
+        }
+    }
+    return {};
+}
+
+std::filesystem::path storylandLcsPspLegalCard(const std::filesystem::path& gamePath,bool european,
+        const std::string& language) {
+    const auto files=storylandLcsPspScreenFiles(gamePath);
+    if(files.empty())return {};
+    // UMD_DATA begins with the disc ID. PARAM.SFO also carries the ID when the
+    // user selected PSP_GAME/USRDIR from an extracted disc without UMD_DATA.
+    bool knownRegion=false;
+    for(const char* metadata:{"UMD_DATA.BIN","PARAM.SFO"}) {
+        const auto path=storylandFindNativeGameFile(gamePath,metadata);
+        std::ifstream input(path,std::ios::binary);
+        if(!input)continue;
+        std::array<char,16384> buffer{};
+        input.read(buffer.data(),buffer.size());
+        const std::string bytes(buffer.data(),size_t(input.gcount()));
+        if(bytes.find("ULES")!=std::string::npos||bytes.find("UCES")!=std::string::npos)
+            {european=true;knownRegion=true;break;}
+        if(bytes.find("ULUS")!=std::string::npos||bytes.find("UCUS")!=std::string::npos)
+            {european=false;knownRegion=true;break;}
+    }
+    const auto text=loadingLowerName(std::filesystem::path(language).stem().u8string());
+    const std::string regional=text=="french"?"sceelegalf":text=="german"?"sceelegalg":
+        text=="italian"?"sceelegali":text=="spanish"?"sceelegals":"sceelegale";
+    const bool local=european || (!knownRegion&&regional!="sceelegale");
+    for (const std::string& key : std::array<std::string,3>{{local?regional:"scealegal",
+             "sceelegale","scealegal"}}) {
+        const auto file=files.find(key);
+        if (file!=files.end())return file->second;
+    }
+    return {};
+}
+
 std::vector<StorylandLoadingScreen> storylandReadVcsSplashScreens(
     const std::filesystem::path& artworkDirectory) {
-    return loadingReadBundledVcsArtwork(artworkDirectory);
+    return loadingReadBundledArtwork(true, artworkDirectory);
 }
 
 std::vector<StorylandLoadingScreen> storylandReadLoadingScreens(
     const std::filesystem::path& gamePath, bool vcs,
-    const std::filesystem::path& artworkDirectory) {
+    const std::filesystem::path& artworkDirectory, bool lcsPcArtwork) {
     std::vector<StorylandLoadingScreen> result;
-    if (vcs) {
-        result = loadingReadBundledVcsArtwork(artworkDirectory);
-        if (result.size() == 12) return result;
+    if (vcs || lcsPcArtwork) {
+        result = loadingReadBundledArtwork(vcs, artworkDirectory);
+        if (result.size() == (vcs ? 12u : 7u)) return result;
     }
     if (gamePath.empty()) return result;
+    if (!vcs) {
+        const auto pspFiles = storylandLcsPspScreenFiles(gamePath);
+        if (!pspFiles.empty()) {
+            for (unsigned number = 0; number < 4; ++number) {
+                const auto name = "loadsc" + std::to_string(number);
+                if (std::any_of(result.begin(),result.end(),[&](const auto& screen){return screen.name==name;}))
+                    continue;
+                const auto file = pspFiles.find(name);
+                RgbaImage image;
+                if (file != pspFiles.end() && loadingReadImage(file->second,image,loadingPixelLimit,LeedsPlatform::Psp))
+                    result.push_back({file->second,name,std::move(image),true,480.0f/272.0f});
+            }
+            std::sort(result.begin(),result.end(),[](const auto& a,const auto& b) {
+                return storylandLoadingArtworkOrder(a.name)<storylandLoadingArtworkOrder(b.name);
+            });
+            return result;
+        }
+    }
 
     std::error_code error;
     const auto root = std::filesystem::absolute(gamePath, error);
     if (error) return result;
+    const auto gameFolder = std::filesystem::is_directory(root, error) ? root : root.parent_path();
     std::set<std::filesystem::path> splashFolders;
     for (const auto& folder : storylandNativeGameFolders(root)) {
+        const auto folderName = loadingLowerName(folder.filename().u8string());
+        if (folder == gameFolder || folderName == "rundata" || folderName == "psp" || folderName == "ps2")
+            splashFolders.insert(folder);
         const auto splash = loadingNamedFolder(folder, "splash");
         if (!splash.empty()) splashFolders.insert(splash);
     }

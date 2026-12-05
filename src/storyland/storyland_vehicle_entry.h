@@ -89,24 +89,38 @@ inline bool storylandRetailVehicleCanJumpOut(const StorylandVehicleAccessState& 
         speed>=.1f && speed<=.5f;
 }
 
-inline StorylandVehicleEntryVariant storylandRetailBikeMountVariant(float rightZ, float upZ,
-    float localForward, float localLeft, float moveRatio, bool rightHandSide) {
-    if(!std::isfinite(rightZ) || !std::isfinite(upZ) || !std::isfinite(moveRatio))
-        return StorylandVehicleEntryVariant::Normal;
-    if(std::fabs(rightZ)>=.5f || upZ<=0) {
-        const bool liftTowardPed=rightHandSide ? rightZ<0 : rightZ>0;
+struct StorylandBikeMountState {
+    float rightZ=0,upZ=1,localForward=0,localLeft=0,moveRatio=0;
+    bool rightHandSide=false,passenger=false,abandoned=true;
+    bool doorSelected=false,frontSelected=false,frontAvailable=false;
+};
+
+inline StorylandVehicleEntryVariant storylandRetailBikeMountVariant(const StorylandBikeMountState& state) {
+    using Variant=StorylandVehicleEntryVariant;
+    if(!std::isfinite(state.rightZ)||!std::isfinite(state.upZ)||
+        !std::isfinite(state.localForward)||!std::isfinite(state.localLeft)||
+        !std::isfinite(state.moveRatio))return Variant::Normal;
+    const float angle=std::fabs(std::atan2(state.localLeft,state.localForward));
+    if(!state.passenger&&state.frontAvailable&&std::fabs(state.rightZ)<.1f&&
+        angle<.5235987901687622f&&
+        (state.frontSelected||(!state.doorSelected&&state.moveRatio>1.5f))&&
+        (state.localForward!=0||state.localLeft!=0))return Variant::BikeFront;
+    if(state.abandoned&&(std::fabs(state.rightZ)>=.5f||state.upZ<=0)) {
+        const bool liftTowardPed=state.rightHandSide?state.rightZ<0:state.rightZ>0;
         return liftTowardPed ? StorylandVehicleEntryVariant::BikePickup :
             StorylandVehicleEntryVariant::BikePullup;
     }
-    const float distance=std::hypot(localForward,localLeft);
-    if(std::fabs(rightZ)<.1f && moveRatio>1.5f && distance>0 &&
-        localForward/distance>std::cos(.52359877559829887308f))
-        return StorylandVehicleEntryVariant::BikeFront;
-    return StorylandVehicleEntryVariant::Normal;
+    return Variant::Normal;
 }
 
 inline unsigned storylandVehicleSeatDoor(unsigned nativeSeat, bool rightHandSide) {
     return (nativeSeat>=2 ? 2u : 0u)+(rightHandSide ? 1u : 0u);
+}
+
+inline unsigned storylandVehicleDoorReservation(unsigned nativeSeat,bool rightHandSide,bool twoWheels) {
+    if(twoWheels)return nativeSeat==0?5u:10u;
+    constexpr std::array<unsigned,4> flags{1u,4u,2u,8u};
+    return flags[storylandVehicleSeatDoor(nativeSeat,rightHandSide)];
 }
 
 inline std::array<float,3> storylandVehicleEntrySeatTarget(const StorylandVehicleDefinition& definition,

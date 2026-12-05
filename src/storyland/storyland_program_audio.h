@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include "src/storyland/storyland_audio_output.h"
+#include "src/storyland/storyland_credits_visuals.h"
 
 #include <cstdint>
 #include <cstring>
@@ -96,9 +97,19 @@ public:
         return output.milliseconds();
     }
 
+    float musicPulse() const {
+        if (!isPlaying()) return 0;
+        const StorylandCreditsPcmView audio{reinterpret_cast<const uint8_t*>(samples.data()),
+            samples.size() * sizeof(int16_t), sampleRate, channels, 16};
+        return storylandCreditsMusicPulse(audio, playbackMilliseconds(), looping);
+    }
+
     void stop() {
         output.close();
         samples.clear();
+        sampleRate = 0;
+        channels = 0;
+        looping = false;
         backendDescription = L"none";
     }
 
@@ -193,6 +204,9 @@ private:
             stop();
             return false;
         }
+        sampleRate = format.nSamplesPerSec;
+        channels = format.nChannels;
+        looping = loop;
         const char* backend = output.backendName();
         backendDescription.assign(backend, backend + std::strlen(backend));
         error.clear();
@@ -201,5 +215,8 @@ private:
 
     StorylandAudioOutput output;
     std::vector<int16_t> samples;
+    uint32_t sampleRate = 0;
+    uint16_t channels = 0;
+    bool looping = false;
     std::wstring backendDescription = L"none";
 };

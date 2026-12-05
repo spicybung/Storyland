@@ -107,7 +107,10 @@ int render(StorylandMissionVoiceSynthesisBackend& backend, const RenderRequest& 
               << ",\"words_per_minute\":" << pcm.wordsPerMinute
               << ",\"pitch\":" << pcm.pitch
               << ",\"volume\":" << pcm.volume
-              << ",\"roughness_applied\":false}\n";
+              << ",\"pitch_shift_applied\":" << (pcm.pitchShiftApplied ? "true" : "false")
+              << ",\"rate_shift_applied\":" << (pcm.rateShiftApplied ? "true" : "false")
+              << ",\"energy_applied\":" << (pcm.energyApplied ? "true" : "false")
+              << ",\"roughness_applied\":" << (pcm.roughnessApplied ? "true" : "false") << "}\n";
     std::cout.flush();
     return 0;
 }
@@ -214,6 +217,37 @@ int renderBatch(const std::filesystem::path& requestedPath) {
 
 int storylandVoiceRenderMain(int argc, char** argv) {
     try {
+        if (argc >= 2 && std::string_view(argv[1]) == "--verify") {
+            std::string profileId;
+            std::string language;
+            for (int index = 2; index < argc; ++index) {
+                const std::string_view argument(argv[index]);
+                if ((argument != "--profile" && argument != "--language") || index + 1 >= argc) {
+                    std::cerr << "Use --verify with optional --profile PROFILE_ID and --language en|ru.\n";
+                    return 2;
+                }
+                const std::string value(argv[++index]);
+                auto& destination = argument == "--profile" ? profileId : language;
+                if (!destination.empty()) {
+                    std::cerr << "Each setup-check option can be supplied once.\n";
+                    return 2;
+                }
+                destination = value;
+            }
+            StorylandMissionVoiceSynthesisBackend backend;
+            std::string message;
+            std::string error;
+            const bool available = backend.verify(profileId, language, message, error);
+            backend.shutdown();
+            if (!available) {
+                std::cerr << "Chatterbox setup is not ready: " << error << '\n';
+                return 3;
+            }
+            std::cout << "{\"status\":\"available\",\"backend\":" << jsonString(backend.name())
+                      << ",\"profile_id\":" << jsonString(profileId) << ",\"language\":" << jsonString(language)
+                      << ",\"message\":" << jsonString(message) << "}\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
             for (std::size_t index = 0; index < storylandMissionVoiceLineCount(); ++index) {
                 const auto* line = storylandMissionVoiceLineAt(index);
@@ -227,6 +261,7 @@ int storylandVoiceRenderMain(int argc, char** argv) {
         if (argc != 5 || std::string_view(argv[1]) != "--line" || std::string_view(argv[3]) != "--output") {
             std::cerr << "Usage: storyland-voice-render --line APPROVED_LINE_ID --output OUTPUT.wav\n"
                          "       storyland-voice-render --batch REQUESTS.json\n"
+                         "       storyland-voice-render --verify [--profile PROFILE_ID] [--language en|ru]\n"
                          "       storyland-voice-render --list\n";
             return 2;
         }

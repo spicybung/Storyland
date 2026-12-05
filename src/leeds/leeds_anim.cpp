@@ -267,6 +267,9 @@ static const AnimNamedCutsceneChannel* animNamedCutsceneChannel(uint32_t tag) {
 }
 
 static uint32_t animBoneIdFromChannelTag(uint32_t tag) {
+    // The VCS PSP native binding identifies this full hash as the jaw.
+    // Do not match only the high half: other hashes can share that prefix.
+    if (tag == 0x61DE94E8u) return 6u;
     if(const auto* channel=animNamedCutsceneChannel(tag))return channel->boneId;
     uint32_t upper = (tag >> 16) & 0xFFFFu;
 

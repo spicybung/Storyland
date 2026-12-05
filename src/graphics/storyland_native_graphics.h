@@ -14,10 +14,11 @@ struct StorylandNativeTimecycleRow {
     uint8_t shadowStrength = 0, lightShadowStrength = 0, poleShadowStrength = 0;
     float radiosityIntensity = 0, radiosityLimit = 0, frameGlowIntensity = 0, frameGlowRadius = 0;
     std::array<uint8_t,3> frameFilter{};
+    std::array<uint8_t,4> water{31,87,110,199};
 };
 class StorylandNativeTimecycle {
 public:
-    bool load(const std::vector<uint8_t>& dtz, bool vcs, std::string& error);
+    bool load(const std::vector<uint8_t>& dtz, bool vcs, std::string& error, bool psp=false);
     bool isLoaded() const { return loaded; }
     bool isVcs() const { return vcsGame; }
     const StorylandNativeTimecycleRow& row(unsigned hour,unsigned weather) const;

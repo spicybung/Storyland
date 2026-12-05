@@ -14,7 +14,8 @@ struct StorylandLinuxRadioStation {
 };
 
 inline std::vector<StorylandLinuxRadioStation> storylandLinuxDiscoverRadio(
-    const std::filesystem::path& gameRoot, bool vcs, std::filesystem::path* policeStream = nullptr) {
+    const std::filesystem::path& gameRoot, bool vcs, std::filesystem::path* policeStream = nullptr,
+    bool psp = false, bool compressedAudioAvailable = true) {
     std::vector<StorylandLinuxRadioStation> stations;
     if (policeStream) policeStream->clear();
     std::vector<std::filesystem::path> roots;
@@ -45,9 +46,11 @@ inline std::vector<StorylandLinuxRadioStation> storylandLinuxDiscoverRadio(
             const bool compressed = extension == ".at3" || extension == ".aa3" || extension == ".oma" ||
                 extension == ".mp3" || extension == ".ogg" || extension == ".flac" || extension == ".wav";
             if (extension != ".vb" && !compressed) continue;
+            if (!storylandCompressedStreamAvailable(entry->path(), compressedAudioAvailable)) continue;
             if (storylandPoliceRadioStream(entry->path().stem().string())) {
                 const auto bytes = entry->file_size(error);
-                if (!error && bytes && policeStream && (policeStream->empty() || extension == ".vb"))
+                if (!error && bytes && policeStream && (policeStream->empty() ||
+                    storylandRadioSourcePriority(entry->path(),psp) > storylandRadioSourcePriority(*policeStream,psp)))
                     *policeStream = entry->path();
                 continue;
             }
@@ -59,7 +62,8 @@ inline std::vector<StorylandLinuxRadioStation> storylandLinuxDiscoverRadio(
                 return station.channel == channel;
             });
             if (found == stations.end()) stations.push_back({std::move(info), entry->path(), channel});
-            else if (extension == ".vb") found->path = entry->path();
+            else if (storylandRadioSourcePriority(entry->path(),psp) >
+                storylandRadioSourcePriority(found->path,psp)) found->path = entry->path();
         }
     }
     std::sort(stations.begin(), stations.end(), [](const auto& a, const auto& b) {

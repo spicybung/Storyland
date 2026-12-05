@@ -44,20 +44,3 @@ the supplied VCS DTZ has 1999. A loaded native table therefore takes precedence
 over loose text and editor fallback values. The native decoder deliberately
 exposes only verified fields currently consumed by the sky/lighting renderer;
 it does not claim recovered radiosity, postprocessing, or water effects.
-
-## Checks
-
-`python tests/console_shader_checks.py` creates a surfaceless Mesa desktop OpenGL
-context, compiles/links every PS2/PSP material program, and reads pixels to check
-fog, stationary sunlight under object rotation, and PS2 prelight saturation.
-It requires Linux EGL/OpenGL libraries, without a desktop or external Python packages.
-
-The portable C++ data checks can be run separately:
-
-```sh
-c++ -std=c++17 -Isrc/graphics tests/native_timecycle_checks.cpp src/graphics/storyland_native_graphics.cpp -o native_timecycle_checks
-./native_timecycle_checks
-```
-
-Optionally pass unpacked VCS and LCS DTZ paths, in that order, to check the captured
-retail sample values. The tests do not bundle game data.

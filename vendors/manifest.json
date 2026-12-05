@@ -67,7 +67,6 @@
       "root": "lua",
       "required_files": [
         "STORYLAND_SOURCE.md",
-        "doc/readme.html",
         "src/Makefile",
         "src/lapi.c",
         "src/lapi.h",
@@ -308,7 +307,6 @@
       "root": ".",
       "required_files": [
         "CMakeLists.txt",
-        "README.md",
         "storyland_imgui_config.h",
         "ffmpeg/CMakeLists.txt"
       ]

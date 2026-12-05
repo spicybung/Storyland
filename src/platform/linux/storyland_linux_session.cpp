@@ -1,5 +1,8 @@
-#include "src/re/reVCS/services/storyland_vcs_service_crew.h"
+#include "src/storyland/storyland_loading_screens.h"
+#include "src/re/reVCS/services/ServiceCrew.h"
 #include "src/platform/linux/storyland_linux_session.h"
+#include "src/platform/linux/storyland_linux_gamepad.h"
+#include "src/storyland/storyland_scm_debugger.h"
 #include "src/storyland/storyland_time.h"
 #include "src/storyland/storyland_ped_water_motion.h"
 #include "src/storyland/storyland_bike_controls.h"
@@ -13,66 +16,75 @@
 #include "src/storyland/storyland_pickups.h"
 #include "src/storyland/storyland_car_generators.h"
 #include "src/storyland/storyland_vehicle_radio.h"
+#include "src/storyland/storyland_ambient_planes.h"
 #include "src/storyland/storyland_radio_stations.h"
 #include "src/storyland/storyland_play_test_spawn.h"
-#include "src/re/reVCS/gangs/storyland_empire_entities.h"
+#include "src/re/reVCS/gangs/EmpireEntities.h"
 #include "src/storyland/storyland_game_files.h"
 #include "src/storyland/storyland_language.h"
-#include "src/re/reVCS/modloader/storyland_vcs_modloader.h"
+#include "src/re/reLCS2/core/FrontendPspText.h"
+#include "src/re/reVCS/modloader/Modloader.h"
 #include "src/storyland/storyland_scenery_log.h"
 #include "src/storyland/storyland_native_scenery_visibility.h"
-#include "src/re/reLCS2/world/storyland_lcs_garages.h"
+#include "src/re/reLCS2/control/Garages.h"
 #include "src/storyland/storyland_vehicle_systems.h"
-#include "src/re/reVCS/world/storyland_vcs_safehouse_garages.h"
+#include "src/re/reVCS/world/SafehouseGarages.h"
 #include "src/storyland/storyland_mission_vehicle_transform.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_coordinates.h"
-#include "src/re/reVCS/camera/storyland_vcs_remote_camera.h"
+#include "src/re/reVCS/vehicles/HelicopterCoordinates.h"
+#include "src/re/reVCS/camera/RemoteCamera.h"
 #include "src/storyland/storyland_script_streaming.h"
 #include "src/storyland/storyland_ped_animation_dependency.h"
 #include "src/leeds/leeds_ped_types.h"
 #include "src/storyland/storyland_service_assets.h"
 #include "src/storyland/storyland_police.h"
-#include "src/re/reVCS/services/storyland_vcs_police_assailant.h"
+#include "src/re/reVCS/services/PoliceAssailant.h"
+#include "src/storyland/storyland_infected_behavior.h"
 #include "src/storyland/storyland_mission_radar.h"
 #include "src/storyland/storyland_script_object.h"
 #include "src/storyland/storyland_script_character_object_contact.h"
 #include "src/storyland/storyland_script_object_contact.h"
-#include "src/re/reVCS/world/storyland_vcs_ferris_wheel.h"
-#include "src/re/reVCS/world/storyland_vcs_ferris_placement.h"
+#include "src/re/reVCS/world/FerrisWheel.h"
+#include "src/re/reVCS/world/FerrisPlacement.h"
 #include "src/storyland/storyland_script_world_query.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_host_queries.h"
-#include "src/re/reLCS2/world/storyland_lcs_crusher_runtime.h"
-#include "src/re/reLCS2/world/storyland_lcs_crane_render.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_messages.h"
+#include "src/re/reLCS2/core/HostQueries.h"
+#include "src/re/reLCS2/control/CrusherRuntime.h"
+#include "src/re/reLCS2/vehicles/CraneRender.h"
+#include "src/re/reLCS2/core/Messages.h"
 #include "src/storyland/storyland_play_test_script.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_vehicle_tasks.h"
+#include "src/re/reLCS2/vehicles/VehicleTasks.h"
 #include "src/storyland/storyland_script_vehicle_animation.h"
 #include "src/storyland/storyland_vehicle_pose_query.h"
 #include "src/storyland/storyland_vehicle_victim_recovery.h"
 #include "src/storyland/storyland_vehicle_bailout.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_appearance.h"
+#include "src/re/reVCS/peds/PedAppearance.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_exit.h"
+#include "src/re/reVCS/vehicles/HelicopterExit.h"
 #include "src/storyland/storyland_vehicle_passengers.h"
 #include "src/leeds/leeds_model_bounds.h"
 #include "src/storyland/storyland_play_test_weapons.h"
 #include "src/storyland/storyland_weapon_attachment.h"
 #include "src/storyland/storyland_swimming_pose.h"
+#include "src/storyland/storyland_ped_routine_pose.h"
 #include "src/storyland/storyland_player_pose_frame.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_population.h"
-#include "src/re/reLCS2/pedestrians/storyland_lcs_wait_animation.h"
+#include "src/re/reLCS2/peds/Population.h"
+#include "src/re/reLCS2/peds/WaitAnimation.h"
 #include "src/storyland/storyland_population.h"
 #include "src/storyland/storyland_vehicle_wheels.h"
 #include "src/storyland/storyland_play_test_hud.h"
 #include "src/storyland/storyland_script_camera.h"
-#include "src/re/reVCS/camera/storyland_vcs_camera_fov.h"
+#include "src/re/reVCS/camera/CameraFOV.h"
 #include "src/storyland/storyland_crouch_pose.h"
 #include "src/storyland/storyland_sa_crouch_motion.h"
-#include "src/re/reLCS2/pedestrians/storyland_lcs_ped_look.h"
-#include "src/re/reVCS/runtime/storyland_vcs_attachment.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_hit.h"
-#include "src/re/reVCS/runtime/storyland_vcs_pad.h"
+#include "src/storyland/storyland_sa_climb_motion.h"
+#include "src/storyland/storyland_climb_visual_alignment.h"
+#include "src/re/reLCS2/peds/PedLook.h"
+#include "src/re/reVCS/runtime/Attachment.h"
+#include "src/re/reVCS/peds/PedHit.h"
+#include "src/re/reVCS/runtime/Pad.h"
 #include "src/storyland/storyland_character_sound_events.h"
+#include "src/storyland/storyland_vehicle_entry_audio_events.h"
+#include "src/storyland/storyland_carjack_impact_audio.h"
+#include "src/re/reLCS2/audio/Footsteps.h"
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -135,6 +147,7 @@ void prepareWeaponPose(StorylandPlayTestAnimation& animation, StorylandAnimation
     const StorylandPlayTestRuntime& runtime, size_t weapon, bool aiming, bool reloading,
     bool moving, uint32_t shotSerial, float seconds, int pedGroup = -1, bool police = false,
     uint32_t meleeSequence = 0) {
+    blend.weaponAnimationTime = -1.0f;
     if (weapon >= runtime.weapons.size()) {
         blend.weaponAiming = false;
         blend.weaponReloading = false;
@@ -186,10 +199,28 @@ std::string StorylandLinuxSession::translateMissionText(const std::string& key, 
     return textUtf8(text);
 }
 
-bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::string& error) {
+std::string StorylandLinuxSession::briefMessageText(const StorylandMissionEnvironment::Message& message) const {
+    return textUtf8(storylandMissionFormattedText(environment,message.key,message.numbers,message.stringKey));
+}
+
+bool StorylandLinuxSession::selectLcsPspLanguage(int index,const std::filesystem::path& directory,
+        bool remember,std::string& error) {
+    if(vcs()||!archive.isPsp()||index<0||size_t(index)>=storylandLcsPspLanguages.size())return false;
+    const auto* filename=storylandLcsPspLanguages[size_t(index)].filename;
+    auto path=storylandFindNativeGameFile(std::filesystem::path(archive.sourcePath()),filename);
+    if(const auto* mods=archive.modloader())
+        path=path.empty()?mods->resolveGameFile(filename):mods->resolveRetailPath(path);
+    if(!storylandLcsPspLoadLanguage(index,path,directory,remember,missionGxt,error))return false;
+    script.applyRetailMissionTitles(missionGxt);
+    return true;
+}
+
+bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::string& error, bool allowFrontendOnly) {
     stopGame();
     worldLoaded = false;
+    missingWorldFiles.clear();
     areas.clear();
+    halloweenHydrants = {};
     sceneryReport={};
     nativeMarkerModels.clear();
     missionAssets.clear();
@@ -197,6 +228,8 @@ bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::str
     missionBlends.clear();
     weaponAssets.clear();
     vehicleAssets.clear();
+    ambientPlaneAssets.clear();
+    ambientPlaneAssetStatus.clear();
     pedestrianAssets.clear();
     pedestrianBlends.clear();
     vehicles.clear();
@@ -211,53 +244,12 @@ bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::str
         statusMessage = error; return false;
     }
     if (!archive.loadFromFile(dtz.wstring(), error)) { statusMessage = error; return false; }
-    const std::array<uint8_t,2> markerTypes=vcs()?
-        std::array<uint8_t,2>{6,7}:std::array<uint8_t,2>{5,0};
-    for(uint8_t type:markerTypes) {
-        if(!type)continue;
-        StorylandModelFile marker;
-        if(!marker.loadNativeMarker(archive.unpackedBytes(),vcs(),type,error)) {
-            statusMessage="Native marker "+std::to_string(type)+": "+error;
-            error=statusMessage;
-            return false;
-        }
-        nativeMarkerModels.emplace(type,std::move(marker));
+    if (!vcs() && archive.isPsp()) {
+        const auto folder = std::filesystem::absolute(dtz).lexically_normal().parent_path();
+        if (lower(folder.filename().string()) == "psphr" &&
+            lower(folder.parent_path().filename().string()) == "chk")
+            gameDirectory = folder.parent_path().parent_path();
     }
-    for(uint8_t type:std::array<uint8_t,3>{1,3,8}) {
-        const uint8_t nativeType=!vcs()&&type==3u?2u:type;
-        StorylandModelFile marker;
-        std::string markerError;
-        if(marker.loadNativeMarker(archive.unpackedBytes(),vcs(),nativeType,markerError))
-            nativeMarkerModels.emplace(type,std::move(marker));
-    }
-    if (!archive.hasCompanionImg()) {
-        error = "The matching GTA3PSP.IMG or GTA3PS2.IMG companion is missing or does not match GAME.DTZ.";
-        if (!archive.companionStatus().empty()) error += " " + archive.companionStatus();
-        statusMessage = error; return false;
-    }
-    const auto areaFiles = storylandFindNativeWorldAreas(dtz);
-    for (const auto& lvz : areaFiles) {
-        auto area = std::make_unique<StorylandArchiveBrowser>();
-        if (!area->loadLvzWithCompanionImg(lvz.wstring(), error,archive.modloader())) {
-            error = "World area " + lvz.filename().string() + ": " + error;
-            statusMessage = error; return false;
-        }
-        areas.push_back(std::move(area));
-    }
-    if (areas.empty()) {
-        error = "No native world LVZ/IMG area pairs were found in the game folders.";
-        statusMessage = error; return false;
-    }
-    auto scenery=std::make_unique<StorylandArchiveBrowser>();
-    if(!scenery->loadNativeScenery(archive,sceneryReport,error)) {
-        statusMessage="Vegetation and objects: "+error;
-        return false;
-    }
-    nativeSceneryNeedsRefresh=false;
-    storylandWriteSceneryReport(std::clog,sceneryReport,archive.companionImgPath());
-    storylandSaveSceneryReport(sceneryReport,archive.companionImgPath(),
-        gameDirectory/"Storyland-Scenery.log");
-    if(!scenery->placements().empty())areas.push_back(std::move(scenery));
     const auto* mods=archive.modloader();
     const auto retailScm=storylandFindNativeGameFile(dtz,"MAIN.SCM");
     const auto scm=mods?(retailScm.empty()?mods->resolveGameFile("MAIN.SCM"):
@@ -283,6 +275,67 @@ bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::str
         script.applyRetailMissionTitles(missionGxt);
         break;
     }
+    const auto areaFiles = storylandFindNativeWorldAreas(dtz);
+    if (!vcs() && archive.isPsp()) {
+        const bool pairedArea = std::any_of(areaFiles.begin(), areaFiles.end(), [&](const auto& lvz) {
+            return !StorylandArchiveBrowser::resolveLvzCompanionImg(lvz, archive.modloader()).empty();
+        });
+        const auto missing = storylandMissingLcsPspWorldFiles(archive.hasCompanionImg(), pairedArea);
+        if (!missing.empty()) {
+            if (!allowFrontendOnly) { statusMessage = error = missing; return false; }
+            missingWorldFiles = missing;
+            statusMessage = "Liberty City Stories PSP frontend loaded. " + missing;
+            error.clear();
+            return true;
+        }
+    }
+    const std::array<uint8_t,2> markerTypes=vcs()?
+        std::array<uint8_t,2>{6,7}:std::array<uint8_t,2>{5,0};
+    for(uint8_t type:markerTypes) {
+        if(!type)continue;
+        StorylandModelFile marker;
+        if(!marker.loadNativeMarker(archive.unpackedBytes(),vcs(),type,error)) {
+            statusMessage="Map marker "+std::to_string(type)+": "+error;
+            error=statusMessage;
+            return false;
+        }
+        nativeMarkerModels.emplace(type,std::move(marker));
+    }
+    for(uint8_t type:std::array<uint8_t,3>{1,3,8}) {
+        const uint8_t nativeType=!vcs()&&type==3u?2u:type;
+        StorylandModelFile marker;
+        std::string markerError;
+        if(marker.loadNativeMarker(archive.unpackedBytes(),vcs(),nativeType,markerError))
+            nativeMarkerModels.emplace(type,std::move(marker));
+    }
+    if (!archive.hasCompanionImg()) {
+        error = "GTA3PSP.IMG or GTA3PS2.IMG is missing or does not match GAME.DTZ.";
+        if (!archive.companionStatus().empty()) error += " " + archive.companionStatus();
+        statusMessage = error; return false;
+    }
+    for (const auto& lvz : areaFiles) {
+        auto area = std::make_unique<StorylandArchiveBrowser>();
+        if (!area->loadLvzWithCompanionImg(lvz.wstring(), error,archive.modloader())) {
+            error = "World area " + lvz.filename().string() + ": " + error;
+            statusMessage = error; return false;
+        }
+        area->applyVerifiedVcsWorldNames(archive);
+        areas.push_back(std::move(area));
+    }
+    if (areas.empty()) {
+        error = "No matching LVZ and IMG map files were found in the game folders.";
+        statusMessage = error; return false;
+    }
+    auto scenery=std::make_unique<StorylandArchiveBrowser>();
+    if(!scenery->loadNativeScenery(archive,sceneryReport,error)) {
+        statusMessage="Vegetation and objects: "+error;
+        return false;
+    }
+    nativeSceneryNeedsRefresh=false;
+    storylandWriteSceneryReport(std::clog,sceneryReport,archive.companionImgPath());
+    storylandSaveSceneryReport(sceneryReport,archive.companionImgPath(),
+        gameDirectory/"Storyland-Scenery.log");
+    if(!scenery->placements().empty())areas.push_back(std::move(scenery));
     std::vector<std::filesystem::path> cutsceneFiles;
     for (const auto& folder : storylandNativeGameFolders(dtz)) {
         std::error_code scanError;
@@ -298,21 +351,21 @@ bool StorylandLinuxSession::loadGame(const std::filesystem::path& path, std::str
         const auto assets=storylandDiscoverRetailAssets(dtz.wstring(),{},scm.wstring(),mods);
         for(const auto& asset:assets.files)cutsceneFiles.emplace_back(asset.path);
     }
-    const auto cutsceneArchive=storylandFindCutsceneArchive(cutsceneFiles,vcs());
+    const auto cutsceneArchive=storylandFindCutsceneArchive(cutsceneFiles,vcs(),archive.isPsp());
     mocap = StorylandMocapArchive{};
     if (cutsceneArchive.valid() &&
         !mocap.load(cutsceneArchive.directory,cutsceneArchive.image,error)) {
-        statusMessage = "Native cutscene archive: " + error;
+        statusMessage = "Cutscene files: " + error;
         return false;
     }
     if (!vcs() && !cutsceneArchive.image.empty() && !cutsceneArchive.valid() &&
         !mocap.loadLcsEmbeddedDirectory(archive.unpackedBytes(),cutsceneArchive.image,error)) {
-        statusMessage = "Embedded CUTS directory: " + error;
+        statusMessage = "Cutscene file list: " + error;
         return false;
     }
     if (!preparePlayer(error)) { statusMessage = error; return false; }
     worldLoaded = true;
-    statusMessage = std::string(vcs() ? "VCS" : "LCS") + " native game loaded: " +
+    statusMessage = std::string(vcs() ? "VCS" : "LCS") + " game loaded: " +
         std::to_string(areaFiles.size()) + " world area(s), " + std::to_string(script.missions().size()) +
         " missions. " + sceneryReport.summary();
     error.clear();return true;
@@ -324,38 +377,51 @@ bool StorylandLinuxSession::preparePlayer(std::string& error) {
     player = std::move(assets.front());
     if (!playerAnimation.load(archive, true, error)) return false;
     if (!pedestrianAnimation.load(archive, false, error)) return false;
-    extendedCrouchAvailable = false;
     {
         std::vector<std::filesystem::path> folders{std::filesystem::current_path(),gameDirectory};
-        if(char* executable=SDL_GetBasePath()) {folders.emplace_back(executable);SDL_free(executable);}
-        std::string diagnostic;
-        for(auto folder:folders) {
-            for(unsigned level=0;level<5&&!extendedCrouchAvailable;++level) {
-                const auto path=folder/"assets"/"animations"/"vcs_sa"/"crouch_movement.anim";
-                if(std::filesystem::is_regular_file(path))
-                    extendedCrouchAvailable=extendedCrouchAnimations.loadFromFile(path.wstring(),diagnostic);
-                const auto parent=folder.parent_path();if(parent==folder)break;folder=parent;
+        if (char* executable = SDL_GetBasePath()) {
+            folders.emplace_back(executable);
+            SDL_free(executable);
+        }
+        const auto loadBank = [&](StorylandAnimFile& bank, const char* name) {
+            const auto relative = std::filesystem::path("animations") / "vcs_sa" / name;
+            std::string diagnostic;
+            for (auto folder : folders) {
+                for (unsigned level = 0; level < 5; ++level) {
+                    const auto path = folder / "assets" / relative;
+                    if (std::filesystem::is_regular_file(path) &&
+                        bank.loadFromFile(path.wstring(),diagnostic)) return true;
+                    const auto parent = folder.parent_path();
+                    if (parent == folder) break;
+                    folder = parent;
+                }
             }
-            if(extendedCrouchAvailable)break;
-        }
-    }
-    divingAnimations.available=false;
-    if(vcs()) {
-        std::vector<std::filesystem::path> folders{std::filesystem::current_path(),gameDirectory};
-        if(char* executable=SDL_GetBasePath()) {
-            folders.emplace_back(executable);SDL_free(executable);
-        }
-        std::string diagnostic;
-        for(auto folder:folders) {
-            for(unsigned level=0;level<5&&!divingAnimations.available;++level) {
-                const auto path=folder/"assets"/"animations"/"vcs_sa"/"diving.anim";
-                if(std::filesystem::is_regular_file(path))divingAnimations.load(path.wstring(),diagnostic);
-                const auto parent=folder.parent_path();if(parent==folder)break;folder=parent;
+#ifdef __ANDROID__
+            size_t size = 0;
+            auto* data = static_cast<uint8_t*>(SDL_LoadFile(relative.generic_u8string().c_str(),&size));
+            if (data) {
+                std::vector<uint8_t> bytes(data,data+size);
+                SDL_free(data);
+                return bank.loadFromMemory(bytes,relative.wstring(),diagnostic);
             }
-            if(divingAnimations.available)break;
+#endif
+            return false;
+        };
+        std::string climbError;
+        extendedClimbAvailable = loadBank(extendedClimbAnimations,"wall_climb.anim") &&
+            storylandValidateSaClimbBank(extendedClimbAnimations,climbError);
+        std::string crouchError;
+        extendedCrouchAvailable = loadBank(extendedCrouchAnimations,"crouch_movement.anim") &&
+            storylandValidateSaCrouchBank(extendedCrouchAnimations,crouchError);
+        divingAnimations.available=false;
+        divingAnimations.entryDuration=divingAnimations.strokeDuration=0;
+        if(vcs()) {
+            std::string diagnostic;
+            if(!loadBank(divingAnimations.animation,"diving.anim") ||
+                !divingAnimations.validate(diagnostic))
+                statusMessage=diagnostic.empty()?
+                    "Optional SA diving requires assets/animations/vcs_sa/diving.anim.":diagnostic;
         }
-        if(!divingAnimations.available)statusMessage=diagnostic.empty()?
-            "Optional SA diving requires assets/animations/vcs_sa/diving.anim.":diagnostic;
     }
     playerBlend = {};
     playerPoints.clear();
@@ -366,14 +432,17 @@ bool StorylandLinuxSession::preparePlayer(std::string& error) {
 }
 
 bool StorylandLinuxSession::startGame(std::string& error, bool requireCutscenes) {
-    if (!worldLoaded) { error = "Open the native game files before starting Play Game."; return false; }
+    if (!worldLoaded) {
+        error = missingWorldFiles.empty() ? "Open the game files before choosing Play > Game." : missingWorldFiles;
+        return false;
+    }
     if (requireCutscenes && !mocap.available()) {
-        error = vcs() ? "VCS Play Game needs the native MOCAPPS2.DIR/.IMG or MOCAPPSP.DIR/.IMG pair." :
-            "LCS Play Game needs the original ANIM/CUTS.DIR and CUTS.IMG pair.";
+        error = vcs() ? "VCS needs matching MOCAPPS2.DIR and MOCAPPS2.IMG files, or matching MOCAPPSP.DIR and MOCAPPSP.IMG files." :
+            "LCS needs the original ANIM/CUTS.DIR and CUTS.IMG files.";
         statusMessage = error; return false;
     }
     if (requireCutscenes && !vcs() && !mocap.hasScene("INTRO")) {
-        error = "LCS INTRO needs its complete CUT/CAM/ANIM or CUT/DAT/IFP resources in CUTS.IMG.";
+        error = "The LCS opening scene needs all of its CUT, CAM and ANIM files, or CUT, DAT and IFP files, in CUTS.IMG.";
         statusMessage = error; return false;
     }
     if(std::filesystem::path(player.name).stem().u8string()!=(vcs()?"plr":"player")&&
@@ -441,6 +510,20 @@ bool StorylandLinuxSession::startGame(std::string& error, bool requireCutscenes)
         populationModels.insert(int32_t(asset.pedStats.modelId));
     if(!storylandPreparePedModelAnimations(archive,populationModels,{},
         playerAnimation,pedestrianAnimation,error)) {statusMessage=error;return false;}
+    // Pedestrian model streaming and the movement association group are
+    // separate native dependencies. Load each group's bank before its first
+    // ambient or service pedestrian is sampled.
+    pedestrianAnimationStatus.clear();
+    for(const auto& asset:pedestrianAssets)if(asset.pedStats.valid) {
+        std::string groupError;
+        if(!pedestrianAnimation.selectLocomotionGroup(asset.pedStats.animationGroup,groupError)) {
+            pedestrianAnimation.loadAnimationGroup(archive,asset.pedStats.animationGroup,groupError);
+            if(!pedestrianAnimation.selectLocomotionGroup(asset.pedStats.animationGroup,groupError)&&
+                pedestrianAnimationStatus.empty())
+                pedestrianAnimationStatus="Pedestrian "+asset.name+" animation group "+
+                    std::to_string(asset.pedStats.animationGroup)+": "+groupError;
+        }
+    }
     for(const auto& asset:pedestrianAssets) {
         runtime.pedestrianModelStats.push_back(asset.pedStats);
         runtime.pedestrianModelRoles.push_back(storylandServicePedestrianRole(asset.name,vcs(),asset.pedStats));
@@ -450,6 +533,8 @@ bool StorylandLinuxSession::startGame(std::string& error, bool requireCutscenes)
         runtime.lcsPedestrianGroups,error)) {statusMessage=error;return false;}
     auto ambientVehicles=std::move(vehicleAssets);vehicleAssets.clear();
     for(auto& asset:ambientVehicles)registerVehicleAsset(std::move(asset));
+    storylandLoadAmbientPlaneAssets(archive, ambientPlaneAssets, ambientPlaneAssetStatus);
+    storylandConfigureAmbientPlanes(runtime.ambientPlanes, ambientPlaneAssets);
     runtime.pedestrianWalkSpeed=pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Walk);
     runtime.pedestrianRunSpeed=pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Run);
     playerBlend = {};
@@ -463,22 +548,28 @@ bool StorylandLinuxSession::startGame(std::string& error, bool requireCutscenes)
     }
     std::vector<uint32_t> offsets;
     for (const auto& entry : script.missions()) offsets.push_back(entry.binaryOffset);
-    if (!program.start(script.rawBytes(), script.header().mainScriptOffset, offsets, mission, environment, vcs())) {
+    const auto opcodePlatform = archive.isPsp() ? StorylandVcsOpcodePlatform::Psp :
+        StorylandVcsOpcodePlatform::Ps2;
+    if (!program.start(script.rawBytes(), script.header().mainScriptOffset, offsets, mission, environment,
+        vcs(), opcodePlatform)) {
         error = program.status(); statusMessage = error; return false;
     }
     storylandConfigureIntroMission(environment,script,vcs(),true);
     mission.environment = &environment;
     running = playingGame = true;
+    gameSceneReady = false;
     paused = false;
     storylandResetStoriesCamera(camera, playerPosition, playerHeading);
-    statusMessage = "Play Game: running native MAIN.SCM.";
+    statusMessage = "Game is running.";
     if(!escalatorAssetStatus.empty())statusMessage+=" "+escalatorAssetStatus;
+    if(!pedestrianAnimationStatus.empty())statusMessage+=" "+pedestrianAnimationStatus;
+    if(runtime.extendedAndSaFeatures&&!ambientPlaneAssetStatus.empty())statusMessage+=" "+ambientPlaneAssetStatus;
     error.clear();return true;
 }
 
 bool StorylandLinuxSession::setZombiePedestrians(bool enabled,std::string& error) {
     if(enabled&&(!worldLoaded||!vcs())) {
-        error="Zombie Pedestrians requires Vice City Stories and its Brawn of the Dead assets.";
+        error="Zombie pedestrians need Vice City Stories and its Brawn of the Dead files.";
         statusMessage=error;return false;
     }
     if(!running) {
@@ -495,13 +586,18 @@ bool StorylandLinuxSession::setZombiePedestrians(bool enabled,std::string& error
 bool StorylandLinuxSession::startTest(std::string& error) {
     if (!startGame(error, false)) return false;
     program.stop(); playingGame = false;
-    if(vcs() && !storylandInitializeFreeplayScm(script,true,environment,error)) {
-        fail(error);return false;
+    const auto opcodePlatform = archive.isPsp() ? StorylandVcsOpcodePlatform::Psp :
+        StorylandVcsOpcodePlatform::Ps2;
+    std::string placementWarning;
+    if(!storylandInitializeFreeplayScm(script,vcs(),environment,error,opcodePlatform,&program,&mission)) {
+        if(vcs()) {fail(error);return false;}
+        placementWarning=error;
+        error.clear();
     }
     storylandConfigureIntroMission(environment,script,vcs(),false);
     std::string restartCatalogWarning;
     if(!storylandLoadPlayerRestartDefinitions(environment,script.rawBytes(),script.header().mainScriptOffset,
-        script.header().mainScriptSize,vcs(),error)) {
+        script.header().mainScriptSize,vcs(),error,opcodePlatform)) {
         restartCatalogWarning=error;
         error.clear();
     }
@@ -512,7 +608,7 @@ bool StorylandLinuxSession::startTest(std::string& error) {
     StorylandPlayTestSpawn spawn;
     if (!archive.ensureNativeCollision(origin,error) ||
         !storylandFindPlayTestSpawn(archive.nativeWorld(),origin,spawn)) {
-        if (error.empty()) error = "No walkable native pedestrian path with ground collision was found.";
+        if (error.empty()) error = "Could not find a safe place for the player to stand.";
         fail(error);return false;
     }
     playerPosition = spawn.position;
@@ -524,7 +620,9 @@ bool StorylandLinuxSession::startTest(std::string& error) {
     runtime.playerPosition = playerPosition;
     environment.currentWorldLevel=archive.nativeWorld().zones.worldLevelAt(playerPosition,environment.currentWorldLevel);
     storylandResetStoriesCamera(camera, playerPosition, playerHeading);
-    statusMessage = "Play Test: native world and player simulation.";
+    statusMessage = "Test is running.";
+    if(!placementWarning.empty())statusMessage+=" World placements unavailable: "+placementWarning;
+    if(!pedestrianAnimationStatus.empty())statusMessage+=" "+pedestrianAnimationStatus;
     if(!restartCatalogWarning.empty())
         statusMessage += " Restart points unavailable: " + restartCatalogWarning;
     error.clear();return true;
@@ -537,8 +635,8 @@ bool StorylandLinuxSession::canStartDyom(std::string* error) const {
         return false;
     };
     if (!worldLoaded || !vcs()) return reject("Open Vice City Stories game data to play a DYOM mission.");
-    if (running && playingGame) return reject("Stop Play Game before testing an authored mission.");
-    if (network && network->connected()) return reject("Disconnect co-op before testing an authored mission.");
+    if (running && playingGame) return reject("Stop Game before testing a custom mission.");
+    if (network && network->connected()) return reject("Disconnect co-op before testing a custom mission.");
     return true;
 }
 
@@ -548,7 +646,7 @@ bool StorylandLinuxSession::startDyom(const StorylandDyomProject& project, std::
     if (!storylandCompileDyomVcs(project, compiled, error)) return false;
     for (const auto& requirement : compiled.requiredModels) {
         if (!storylandNativeModelAvailable(archive, requirement.model)) {
-            error = "Entity " + requirement.entityId + " uses unavailable native model " +
+            error = "Object " + requirement.entityId + " needs a model that is unavailable: " +
                 std::to_string(requirement.model) + ".";
             return false;
         }
@@ -560,7 +658,7 @@ bool StorylandLinuxSession::startDyom(const StorylandDyomProject& project, std::
             (requirement.kind == StorylandDyomEntityKind::Vehicle && !vehicle) ||
             ((requirement.kind == StorylandDyomEntityKind::Object ||
               requirement.kind == StorylandDyomEntityKind::Pickup) && (pedestrian || vehicle))) {
-            error = "Entity " + requirement.entityId + " has a model of the wrong type for " +
+            error = "Object " + requirement.entityId + " has a model of the wrong type for " +
                 storylandDyomEntityKindName(requirement.kind) + ".";
             return false;
         }
@@ -603,7 +701,7 @@ bool StorylandLinuxSession::startDyom(const StorylandDyomProject& project, std::
         const auto& models = archive.nativeWorld().collisionModels;
         const auto collision = models.find(uint32_t(requirement.model));
         if (collision == models.end() || !std::isfinite(collision->second.minimum.z)) {
-            error = "Object " + requirement.entityId + " requires decoded native collision for model " +
+            error = "Object " + requirement.entityId + " has no collision data for model " +
                 std::to_string(requirement.model) + ".";
             stopGame();
             return false;
@@ -701,6 +799,8 @@ const StorylandPlayTestAsset* StorylandLinuxSession::coopCharacterAsset() {
 }
 
 void StorylandLinuxSession::stopGame() {
+    runtime.ambientPlanes.stop();
+    pspPedLookBehindActive = false;
     std::string dyomCleanupError;
     if (dyomSession) {
         storylandAbortDyomVcs(dyomMission, mission, dyomCleanupError);
@@ -711,10 +811,11 @@ void StorylandLinuxSession::stopGame() {
     updateCoopCharacter();
     archive.bindScriptCollisionWorld(nullptr);
     running = playingGame = false;
+    gameSceneReady = false;
     dyomSession = false;
     dyomMission = {};
     paused = false;
-    program.stop(); cutscene.clear();
+    cleo.clear();program.stop(); cutscene.clear();
     environment.introMissionProtected = environment.introMissionRestartQueued = false;
     const bool modelsChanged=std::any_of(archive.nativeWorld().instances.begin(),
         archive.nativeWorld().instances.end(),[](const auto& instance) {
@@ -752,11 +853,11 @@ bool StorylandLinuxSession::restartIntroMission(std::string& error) {
     playerMotion = StorylandPlayTestMotion::Idle;
     if(!program.restartMission(slot,mission)) {
         error = program.status();
-        if(error.empty()) error = "The native intro mission could not restart.";
+        if(error.empty()) error = "The opening mission could not restart.";
         return false;
     }
     storylandResetStoriesCamera(camera,playerPosition,playerHeading);
-    statusMessage = "Restarted the native intro mission.";
+    statusMessage = "Restarted the opening mission.";
     resetCoopAfterRestart();
     error.clear();
     return true;
@@ -802,6 +903,7 @@ bool StorylandLinuxSession::updatePlayerRestart() {
 }
 
 void StorylandLinuxSession::fail(const std::string& error) {
+    storylandReleaseFailedMissionPresentation(environment);
     statusMessage = error;
     mission.state = StorylandMissionState::Unsupported;
     mission.diagnostic = error;
@@ -832,7 +934,7 @@ void StorylandLinuxSession::registerVehicleAsset(StorylandPlayTestAsset asset) {
 bool StorylandLinuxSession::constructMissionVehicle(int32_t handle, std::string& error) {
     const auto found = environment.missionVehicles.find(handle);
     if (found == environment.missionVehicles.end() || found->second.deleted || found->second.model < 0) {
-        error = "Physical construction requires a live native script vehicle.";
+        error = "The mission vehicle is missing or has been deleted.";
         return false;
     }
     auto& state = found->second;
@@ -858,7 +960,7 @@ bool StorylandLinuxSession::constructMissionVehicle(int32_t handle, std::string&
             [&](const auto& item) { return item.modelId == uint32_t(state.model); });
     }
     if (definition == runtime.modelDefinitions.end()) {
-        error = "Script vehicle has no decoded native definition.";
+        error = "Could not read the mission vehicle settings.";
         return false;
     }
     StorylandNativeTrafficActor actor;
@@ -903,11 +1005,12 @@ bool StorylandLinuxSession::constructMissionVehicle(int32_t handle, std::string&
     if (slot >= runtime.vehicles.size())
         slot = storylandMissionVehicleSlot(runtime, vehicles, environment, playerPosition);
     if (slot >= runtime.vehicles.size()) {
-        error = "Native vehicle pool is full.";
+        error = "The game has reached its vehicle limit.";
         return false;
     }
     storylandBindMissionCarGenerator(runtime, vehicles, environment, inheritedGenerator, slot);
     vehicle.generator = inheritedGenerator;
+    if (vcs()) storylandInitializeVcsVehicleComponents(vehicle, environment);
     if (slot == vehicles.size()) vehicles.push_back(actor);
     else vehicles[slot] = actor;
     runtime.vehicles[slot] = std::move(vehicle);
@@ -921,6 +1024,21 @@ bool StorylandLinuxSession::constructMissionVehicle(int32_t handle, std::string&
     }
     error.clear();
     return true;
+}
+
+bool StorylandLinuxSession::prepareTestObjectModel(int32_t model,std::string& error) {
+    if(!active()||isPlayingGame()) {error="Choose Play > Test to edit objects.";return false;}
+    if(model<0||!archive.nativeWorld().collisionModels.count(uint32_t(model))) {
+        error="Collision data is missing for the selected model.";return false;
+    }
+    const bool inserted=environment.requestedModels.insert(model).second;
+    const bool prepared=prepareRequestedModels(error);
+    if(inserted)environment.requestedModels.erase(model);
+    if(!prepared)return false;
+    if(!missionAssets.count(model)&&!compiledWorldAssets.count(model)) {
+        error="The selected object has no model to display.";return false;
+    }
+    error.clear();return true;
 }
 
 bool StorylandLinuxSession::prepareRequestedModels(std::string& error) {
@@ -939,6 +1057,11 @@ bool StorylandLinuxSession::prepareRequestedModels(std::string& error) {
         missionAssets.erase(changed);compiledWorldAssets.erase(changed);environment.residentModels.erase(changed);
     }
     environment.changedSpecialModels.clear();
+    if (vcs() && environment.residentPlayerModel) {
+        const int32_t model = environment.residentPlayerModel();
+        if (storylandVcsLivePlayerModel(environment, model) &&
+            !storylandVcsNeedsSeparateModelAsset(environment, model)) requested.erase(model);
+    }
     if (!storylandPreparePedModelAnimations(archive, requested, environment.residentModels,
         playerAnimation, pedestrianAnimation, error)) return false;
     for (int32_t model : requested) {
@@ -976,7 +1099,7 @@ bool StorylandLinuxSession::prepareRequestedModels(std::string& error) {
             if(vcs()&&!requiredModels.count(model)&&special==environment.specialModelNames.end()&&
                 storylandNativeModelAvailable(archive,model)) {error.clear();continue;}
             if(error.empty())error=compiledError;
-            error = "Requested native model " + std::to_string(model) + " (" + name + ") could not be decoded: " + error;
+            error = "Model " + std::to_string(model) + " (" + name + ") could not be read: " + error;
             return false;
         }
         missionAssets.emplace(model,std::move(assets.front()));
@@ -1161,7 +1284,8 @@ void StorylandLinuxSession::bindEnvironment() {
         storylandClearMissionVehicleSpace(runtime,vehicles,environment,archive.nativeWorld(),handle);
     };
     environment.characterReactionOwned=[this](int32_t handle) {
-        if (vcs() && environment.vcsPedFalls.count(handle)) return true;
+        const auto fall=environment.vcsPedFalls.find(handle);
+        if(fall!=environment.vcsPedFalls.end()&&storylandVehicleFallSupported(fall->second,vcs()))return true;
         if (storylandMissionBulletReactionActive(runtime,handle)) return true;
         const auto found=environment.missionCharacters.find(handle);
         return found!=environment.missionCharacters.end()&&storylandPlayerReactionHoldsTarget(
@@ -1182,14 +1306,27 @@ void StorylandLinuxSession::bindEnvironment() {
             size_t(reaction.target.handle)<runtime.pedestrians.size()&&
             runtime.pedestrians[size_t(reaction.target.handle)].scriptHandle==handle;
     };
+    runtime.extendedClimbRootProgress = {};
+    if (extendedClimbAvailable) {
+        runtime.extendedClimbRootProgress = [this](StorylandExtendedAction action,float seconds) {
+            return storylandSaClimbRootProgress(extendedClimbAnimations,action,seconds);
+        };
+    }
     runtime.playerCrouchRootDistance = {};
+    runtime.extendedRollRootDelta = {};
     if (extendedCrouchAvailable) {
         runtime.playerCrouchRootDistance=[this](bool backward,float begin,float end) {
             return storylandSaCrouchRootDistance(extendedCrouchAnimations,
                 backward?"GunCrouchBwd":"GunCrouchFwd",begin,end)*storylandSaCrouchModelScale(player.model);
         };
+        runtime.extendedRollRootDelta=[this](StorylandExtendedAction action,float begin,float end) {
+            const auto delta=storylandSaCrouchRollRootDelta(extendedCrouchAnimations,action,begin,end);
+            const float scale=storylandSaCrouchModelScale(player.model);
+            return StorylandNativePoint{delta.x*scale,delta.y*scale,delta.z*scale};
+        };
     }
     runtime.playerDivingAvailable=vcs()&&divingAnimations.available;
+    runtime.playerDiveEntryDuration=divingAnimations.available?divingAnimations.entryDuration:0;
     runtime.playerDiveRootDistance=[this](float begin,float end) {return divingAnimations.rootDistance(begin,end);};
     runtime.reactionBindings.duration=[this](int32_t id,int32_t group) {return playerAnimation.retailAnimationDuration(id,group);};
     runtime.reactionBindings.associationFlags=[this](int32_t id,int32_t group,uint16_t& flags) {
@@ -1200,6 +1337,15 @@ void StorylandLinuxSession::bindEnvironment() {
     };
     runtime.reactionBindings.contactTime=[this](int32_t id,int32_t group,uint32_t bone) {
         return playerAnimation.retailAnimationContactTime(player.model,id,group,bone);
+    };
+    runtime.reactionBindings.fightMove=[this](uint32_t entry) {
+        return storylandPlayerNativePairedMove(runtime,entry);
+    };
+    runtime.sampleVehicleExitPosition=[this](const StorylandPlayTestRuntime& state,
+        const std::vector<StorylandNativeTrafficActor>& cars,StorylandNativePoint& position) {
+        StorylandAnimationBlendState query;StorylandVehicleMatrix frame;std::string error;
+        return storylandSamplePlayerVehicleQueryPose(playerAnimation,player.model,state,cars,
+            state.elapsed,query,frame,error,&position);
     };
     runtime.vehicleExitRootDelta=[this](int32_t id,int32_t group,float from,float to) {
         return playerAnimation.retailAnimationExtractedRootDelta(id,group,from,to);
@@ -1282,6 +1428,9 @@ void StorylandLinuxSession::bindEnvironment() {
         return storylandMoveMissionPedestrian(runtime,archive.nativeWorld(),handle,desired,result);
     };
     environment.modelIdByName = [this](const std::string& name) { uint32_t id=0; return archive.findModelIdByName(name,id)?int32_t(id):-1; };
+    environment.modelIdsByNames = [this](const std::vector<std::string>& names) {
+        return archive.findModelIdsByNames(names);
+    };
     environment.findPayphone = [this](const std::array<float,2>& target,
         const std::set<uint64_t>& claimed,uint64_t& worldKey,std::array<float,3>& position) {
         uint32_t model=0;
@@ -1317,17 +1466,17 @@ void StorylandLinuxSession::bindEnvironment() {
         const int32_t source=environment.resolveObjectModel(oldModel);
         const int32_t replacement=environment.resolveObjectModel(newModel);
         if(source<0||replacement<0) {
-            error="Building swap could not resolve an SCM object model name.";
+            error="Could not replace the building because its model name was not found.";
             return false;
         }
         if(!std::isfinite(radius)||radius<0||
             !std::all_of(point.begin(),point.end(),[](float value) {return std::isfinite(value);})) {
-            error="Building swap received an invalid search range.";
+            error="Could not replace the building because the search area is invalid.";
             return false;
         }
         const auto& instances=archive.nativeWorld().instances;
         if(instances.empty()) {
-            error="Building swap requires loaded native placements.";
+            error="Load the map before replacing buildings.";
             return false;
         }
         const StorylandNativeCollisionInstance* nearest=nullptr;
@@ -1346,7 +1495,7 @@ void StorylandLinuxSession::bindEnvironment() {
         if(!nearest)return true;
         const uint64_t owner=(uint64_t(nearest->poolHeader)<<32)|nearest->poolIndex;
         if(!environment.buildingModelSwaps.count(owner)&&environment.buildingModelSwaps.size()>=80) {
-            error="Native building swap table is full.";
+            error="The game has reached its limit for replaced buildings.";
             return false;
         }
         StorylandMissionEnvironment::BuildingModelSwap swap;
@@ -1384,7 +1533,7 @@ void StorylandLinuxSession::bindEnvironment() {
                 !definition.twoWheels();
             if(!environment.vehicleAttachmentFrame||!environment.vehicleAttachmentFrame(handle,result.matrix)||
                 (result.automobile&&!definition.collision)) {
-                error="Crane vehicle has no native body transform or collision bounds.";return false;
+                error="The crane cannot move this vehicle because its position or size is unavailable.";return false;
             }
             result.health=scripted.healthChangedByScript?scripted.health:vehicle.health;
             result.wrecked=result.health<=0||scripted.scriptStatus==5;
@@ -1411,7 +1560,7 @@ void StorylandLinuxSession::bindEnvironment() {
             });
             if(found==instances.end()||int32_t(found->modelId)!=definition.model||
                 !storylandLcsCraneFiniteMatrix(matrix)) {
-                error="Crane native building identity or transform is invalid.";return false;
+                error="The crane model or position is invalid.";return false;
             }
             const auto previous=found->matrix;
             struct RenderBinding {
@@ -1427,7 +1576,7 @@ void StorylandLinuxSession::bindEnvironment() {
                     *found,definition.originalMatrix,binding.placements,error))return false;
                 for(const auto& placement:binding.placements) {
                     if(placement.placement>=area->placements().size()) {
-                        error="Crane render placement is no longer present.";return false;
+                        error="The crane is no longer on the map.";return false;
                     }
                     StorylandLcsCraneMatrix old{};
                     std::copy_n(area->placements()[placement.placement].matrix,16,old.begin());
@@ -1437,17 +1586,17 @@ void StorylandLinuxSession::bindEnvironment() {
                 render.push_back(std::move(binding));
             }
             if(count==0&&definition.status!=StorylandLcsCrane::None) {
-                error="The active crane's native render geometry is not loaded.";return false;
+                error="The active crane model is not loaded.";return false;
             }
             if(!archive.setNativeInstanceTransform(definition.worldKey,matrix)) {
-                error="Crane native collision transform was rejected.";return false;
+                error="Could not move the crane collision shape.";return false;
             }
             for(auto& binding:render)
                 if(!storylandApplyLcsDynamicTransform(*binding.browser,binding.placements,matrix)) {
                     for(auto& rollback:render)for(size_t index=0;index<rollback.placements.size();++index)
                         rollback.browser->setPlacementTransform(rollback.placements[index].placement,rollback.previous[index]);
                     archive.setNativeInstanceTransform(definition.worldKey,previous);
-                    error="Crane render transform was rejected.";return false;
+                    error="Could not move the crane model.";return false;
                 }
             return true;
         };
@@ -1455,17 +1604,17 @@ void StorylandLinuxSession::bindEnvironment() {
             bool carried,bool crusher,std::string& error) {
             StorylandLcsCraneVehicle current;
             if(!environment.lcsCranes.bindings.readVehicle(handle,current,error)) {
-                if(error.empty())error="Crane vehicle disappeared before its transform was applied.";
+                if(error.empty())error="The vehicle disappeared before the crane could move it.";
                 return false;
             }
-            if(!storylandLcsCraneFiniteMatrix(matrix)) {error="Crane vehicle transform is invalid.";return false;}
+            if(!storylandLcsCraneFiniteMatrix(matrix)) {error="The vehicle position or rotation is invalid.";return false;}
             auto& scripted=environment.missionVehicles.at(handle);
             const size_t slot=size_t(scripted.spawnedSlot);
             auto& vehicle=runtime.vehicles[slot];
             auto& actor=vehicles[slot];
             StorylandVehiclePose pose;
             if(!storylandVehiclePoseFromNativeFrame(vehicle.nativeDefinition,matrix,vehicle.suspension,pose)) {
-                error="Crane vehicle frame cannot be restored to native physics.";return false;
+                error="Could not return the vehicle to normal movement after the crane released it.";return false;
             }
             actor.yaw=pose.heading;vehicle.bodyRoll=pose.roll;vehicle.bodyPitch=pose.pitch;
             vehicle.roadRoll=vehicle.roadPitch=0;
@@ -1486,7 +1635,7 @@ void StorylandLinuxSession::bindEnvironment() {
         crane.findVehicles=[this](const std::array<float,4>& bounds,
             std::vector<StorylandLcsCraneVehicle>& result,std::string& error) {
             error.clear();result.clear();
-            if(!environment.findScriptVehiclesInArea) {error="Crane vehicle pool scan is unavailable.";return false;}
+            if(!environment.findScriptVehiclesInArea) {error="The crane could not find the game vehicle list.";return false;}
             const auto handles=environment.findScriptVehiclesInArea(bounds,-1,StorylandMissionEnvironment::VehicleAreaRoad);
             for(int32_t handle:handles) {
                 StorylandLcsCraneVehicle vehicle;
@@ -1499,7 +1648,7 @@ void StorylandLinuxSession::bindEnvironment() {
         crane.removeVehicle=[this](int32_t handle,std::string& error) {
             StorylandLcsCraneVehicle vehicle;
             if(!environment.lcsCranes.bindings.readVehicle(handle,vehicle,error)) {
-                if(error.empty())error="Military crane vehicle is no longer present.";
+                if(error.empty())error="The vehicle for the military crane is no longer available.";
                 return false;
             }
             auto& scripted=environment.missionVehicles.at(handle);
@@ -1532,7 +1681,7 @@ void StorylandLinuxSession::bindEnvironment() {
             return ((uint64_t(item.poolHeader)<<32)|item.poolIndex)==door.worldKey;
         });
         if(instance==instances.end()) {
-            error="Garage door native instance is no longer present.";
+            error="The garage door is no longer on the map.";
             return false;
         }
         const auto current=instance->matrix;
@@ -1545,13 +1694,13 @@ void StorylandLinuxSession::bindEnvironment() {
                 bindings[index],error,&current))return false;
         }
         if(!archive.setNativeInstanceTransform(door.worldKey,matrix)) {
-            error="Garage door native collision transform was rejected.";
+            error="Could not move the garage door collision shape.";
             return false;
         }
         for(size_t index=0;index<areas.size();++index) {
             if(ferris&&!storylandApplyVcsFerrisPlacements(*areas[index],matrix,error))return false;
             if(!storylandApplyLcsDynamicTransform(*areas[index],bindings[index],matrix)) {
-                error="Garage door render transform was rejected.";
+                error="Could not move the garage door model.";
                 return false;
             }
             areas[index]->synchronizeNativeSceneryTransforms(archive.nativeWorld());
@@ -1589,25 +1738,32 @@ void StorylandLinuxSession::bindEnvironment() {
         uint32_t model=0;
         return archive.findModelIdByName(std::filesystem::path(player.name).stem().u8string(),model)?int32_t(model):-1;
     };
+    environment.residentPlayerModel = [this]() -> int32_t {
+        if (!vcs() || !playerLoaded || player.model.previewPoints().empty() ||
+            player.model.previewTriangles().empty()) return -1;
+        if (player.pedStats.valid && player.pedStats.modelId <= uint32_t(INT32_MAX))
+            return int32_t(player.pedStats.modelId);
+        return environment.currentPlayerModel ? environment.currentPlayerModel() : -1;
+    };
     environment.replaceCharacterSkin = [this](int32_t handle,const std::string& requested,
         bool dressed,std::string& error) {
         const bool isPlayer=handle==(vcs()?0:1);
         const auto character=environment.missionCharacters.find(handle);
         if(!isPlayer&&character==environment.missionCharacters.end()) {
-            error="Native clothing replacement requires an existing pedestrian.";return false;
+            error="The character is missing, so their clothes cannot be changed.";return false;
         }
         int32_t model=isPlayer?0:character->second.model;
         std::string name=requested;
         if(vcs()) {
             uint32_t namedModel=0;
             if(!dressed||!archive.findModelIdByName(name,namedModel)||namedModel>INT32_MAX) {
-                error="VCS clothing requires an existing named pedestrian model.";return false;
+                error="Choose an available VCS character model before changing clothes.";return false;
             }
             model=int32_t(namedModel);
         } else if(name.empty()) {
             size_t index=0;
             if(!archive.findModelDirEntryByModelId(uint32_t(model),index,name)) {
-                error="Character clothing has no native model name.";return false;
+                error="The clothing model has no name.";return false;
             }
             name=std::filesystem::path(name).stem().u8string();
         }
@@ -1700,6 +1856,9 @@ void StorylandLinuxSession::bindEnvironment() {
         runtime.soundEvents.push_back(sound);
     };
     environment.animationDuration = [this](int32_t group,int32_t animation) { return playerAnimation.retailAnimationDuration(animation,group); };
+    environment.weaponAnimationDuration = [this](int32_t group,int32_t animation) {
+        return pedestrianAnimation.weaponAnimationDuration(group,animation);
+    };
     environment.animationLoops = [this](int32_t group,int32_t animation) { return playerAnimation.retailAnimationLoops(animation,group); };
     environment.animationMovementSpeed = [this](int32_t group,int32_t movement) {
         std::string diagnostic;
@@ -1711,7 +1870,7 @@ void StorylandLinuxSession::bindEnvironment() {
     environment.setLcsAnimationBankLoaded = [this](const std::string& bank,bool loaded,std::string& error) {
         if(bank=="ped")return playerAnimation.hasNamedClip("idle_stance")&&pedestrianAnimation.hasNamedClip("idle_stance");
         const auto clips=storylandLcsAnimationBankClips(bank);
-        if(clips.empty()) {error="Unknown LCS wait-state animation bank: "+bank;return false;}
+        if(clips.empty()) {error="Unknown LCS waiting animation set: "+bank;return false;}
         if(!loaded) {
             playerAnimation.unloadNamedAnimationBank(bank);
             pedestrianAnimation.unloadNamedAnimationBank(bank);
@@ -1755,7 +1914,7 @@ void StorylandLinuxSession::bindEnvironment() {
             }
         }
         playerAnimation.removeAnimationBank(bank);
-        if(!runtime.zombiePedestrians||
+        if(!(runtime.zombiePedestrians||(vcs()&&runtime.cheats.halloween))||
             pedestrianAnimation.animationGroupBank(StorylandBrawnZombie::animationGroup)!=bank)
             pedestrianAnimation.removeAnimationBank(bank);
         playerBlend.boneFrames.clear();
@@ -1793,7 +1952,7 @@ void StorylandLinuxSession::bindEnvironment() {
     environment.loadScene = [this](const std::array<float,3>& point,std::string& error) {
         if(!applyBuildingSwaps(error))return false;
         if(!environment.requestCollision(point,error))return false;
-        if(!preloadWorldScene) {error="LOAD_SCENE requires the native renderer's residency binding.";return false;}
+        if(!preloadWorldScene) {error="Storyland is not ready to load a map section.";return false;}
         return preloadWorldScene(point,error);
     };
     environment.worldStreamingComplete = [this] {
@@ -1977,7 +2136,7 @@ void StorylandLinuxSession::bindEnvironment() {
         options.rightHandSide=ped.passengerSeat>=0&&ped.passengerSeat%2==0;options.boat=traffic.water;
         options.steering=state.steeringAngle/std::max(1.0f,state.handlingSteerLock);
         options.reversing=state.speed<-.2f;options.elapsedSeconds=animationTime;
-        options.transition=&blend.poseTransition;
+        options.transition=&blend.poseTransition;options.skinGeometry=false;
         StorylandVehicleRootMotion root;
         std::vector<StorylandModelPoint> points;
         if(!pedestrianAnimation.sampleVehicleAction(model,"sit",0,options,points,error,&root,
@@ -2067,7 +2226,7 @@ void StorylandLinuxSession::bindEnvironment() {
             const auto& state=runtime.vehicles[size_t(runtime.transitionVehicle)];
             const auto& traffic=vehicles[size_t(runtime.transitionVehicle)];
             auto options=animation.vehicleAnimationOptions(state.nativeDefinition,&state.vcsJetSkiPose.sample,&runtime.vehiclePhysicsError);
-            options.variant=runtime.vehicleEntryVariant;options.rootMotion=true;
+            options.variant=runtime.vehicleEntryVariant;options.rootMotion=true;options.skinGeometry=false;
             if(!animation.sampleVehicleAction(*model,"exit",runtime.vehiclePhase.fraction,options,
                 points,error,nullptr,&blend.boneFrames))return false;
             StorylandVehicleMatrix parent;
@@ -2091,7 +2250,7 @@ void StorylandLinuxSession::bindEnvironment() {
             options.rightHandSide=seat>=0&&seat%2==0;options.boat=traffic.water;
             options.steering=state.steeringAngle/std::max(1.0f,state.handlingSteerLock);
             options.reversing=state.speed<-.2f;options.elapsedSeconds=animationTime;
-            options.transition=&blend.poseTransition;
+            options.transition=&blend.poseTransition;options.skinGeometry=false;
             std::array<float,16> driveByFrame{};
             const bool driveBy=isPlayer&&vcs()&&runtime.equippedWeapon<runtime.weapons.size()&&
                 storylandPlayerSeatedDriveByVehicle(environment,runtime.weapons[runtime.equippedWeapon].nativeId,&driveByFrame);
@@ -2119,12 +2278,17 @@ void StorylandLinuxSession::bindEnvironment() {
         }
         if(isPlayer) {
             const auto association=environment.scriptedCharacterAnimations.find(handle);
-            if(runtime.playerWater.diving&&divingAnimations.available) {
+            const bool surfaceWaterPose=vcs()&&runtime.occupiedVehicle<0&&runtime.playerWater.active&&
+                storylandSampleSurfaceSwimmingPose(animation,*model,runtime.playerWater,
+                    runtime.health>0,animationTime,blend,points,error,false);
+            if(surfaceWaterPose) {
+                // The shared water pose supplies the queried bone frames.
+            } else if(runtime.health>0&&!runtime.playerWater.drowning&&runtime.playerWater.diving&&divingAnimations.available) {
                 if(!storylandSampleSaDivingPose(animation,*model,divingAnimations,runtime.playerWater,
-                    points,error,&blend.boneFrames))return false;
+                    points,error,&blend.boneFrames,&blend.poseTransition,animationTime))return false;
             } else if(runtime.playerJetSkiFallActive) {
                 const auto& fall=runtime.playerJetSkiFall;
-                const bool ready=storylandVcsCarjackedContinuation(fall)?
+                const bool ready=storylandCarjackedContinuation(fall,vcs())?
                     storylandSampleVcsCarjackedContinuation(animation,*model,runtime,vehicles,fall,
                         playerPosition,playerHeading,animationTime,blend,points,error,false):
                     animation.sampleRetailAnimationId(*model,fall.animation(),fall.time,points,error,0,
@@ -2134,11 +2298,48 @@ void StorylandLinuxSession::bindEnvironment() {
             } else if(association!=environment.scriptedCharacterAnimations.end()) {
                 if(!animation.sampleScriptAnimation(*model,association->second.animation,association->second.group,
                     environment.characterAnimationTime(handle,0),association->second.weight,blend,points,error,false))return false;
+            } else if(runtime.playerReaction.active()) {
+                const auto pose=storylandPlayerReactionPose(runtime.playerReaction);
+                if(!animation.sampleScriptAnimation(*model,pose.animation,pose.group,pose.seconds,
+                    1,blend,points,error,false))return false;
+            } else if(runtime.extendedMovement.busy()) {
+                const auto& movement=runtime.extendedMovement;
+                if(movement.climbing()) {
+                    if(!extendedClimbAvailable || !animation.sampleExternalClimbPose(*model,
+                        extendedClimbAnimations,storylandExtendedActionClip(movement.action),
+                        movement.elapsed,storylandExtendedActionLoops(movement.action),animationTime,
+                        blend,points,error))return false;
+                    storylandAlignClimbVisual(*model,movement,playerPosition,playerHeading,
+                        points,blend.boneFrames);
+                } else {
+                    if(!vcs() || !extendedCrouchAvailable || !animation.sampleExternalNamedClip(*model,
+                        extendedCrouchAnimations,storylandExtendedActionClip(movement.action),
+                        movement.elapsed,false,points,error,&blend.boneFrames,true,
+                        &blend.poseTransition,animationTime))return false;
+                }
+            } else if(extendedCrouchAvailable &&
+                (runtime.extendedMovement.crouched || runtime.extendedMovement.crouchStanceBlend>0) &&
+                runtime.grounded && !runtime.jumpLaunching && runtime.landingTime<=0) {
+                const auto& crouch=runtime.extendedMovement;
+                if(!animation.sampleExternalCrouchPose(*model,extendedCrouchAnimations,
+                    crouch.crouchMotionDirection<0?"GunCrouchBwd":"GunCrouchFwd",
+                    crouch.crouchAnimationTime,crouch.crouchStanceBlend,crouch.crouchMoveBlend,
+                    points,error,&blend.boneFrames,&blend,animationTime))return false;
             } else if(!animation.sampleTree(*model,playerMotion,animationTime,blend,points,error,false))return false;
         } else {
             const auto fall=environment.vcsPedFalls.find(handle);
-            if(vcs()&&character->second.alive&&character->second.health>0&&fall!=environment.vcsPedFalls.end()) {
-                const bool ready=storylandVcsCarjackedContinuation(fall->second)?
+            const auto combat=runtime.missionCombat.find(handle);
+            const auto terminalPose=character->second.health<=0&&combat!=runtime.missionCombat.end()?
+                combat->second.pairedDeathPose:StorylandPlayerReactionPose{};
+            const auto pairedPose=storylandHeldVictimPose(runtime,StorylandReactionTargetKind::Mission,
+                handle,uint32_t(character->second.model),terminalPose);
+            if(pairedPose.animation>=0) {
+                blend.upperActive=false;blend.weaponAimBlend=0;blend.weaponAiming=false;
+                if(!animation.sampleScriptAnimation(*model,pairedPose.animation,pairedPose.group,
+                    pairedPose.seconds,1,blend,points,error,false))return false;
+            } else if(character->second.alive&&character->second.health>0&&fall!=environment.vcsPedFalls.end()&&
+                storylandVehicleFallSupported(fall->second,vcs())) {
+                const bool ready=storylandCarjackedContinuation(fall->second,vcs())?
                     storylandSampleVcsCarjackedContinuation(animation,*model,runtime,vehicles,fall->second,
                         {character->second.x,character->second.y,character->second.z},character->second.heading+90,
                         animationTime,blend,points,error,false):
@@ -2181,19 +2382,20 @@ void StorylandLinuxSession::bindEnvironment() {
         return true;
     };
     environment.vehicleBasis = [this](int32_t handle,std::array<float,9>& basis) {
-        const auto found=environment.missionVehicles.find(handle);if(found==environment.missionVehicles.end()||found->second.deleted)return false;
-        const auto& car=found->second;
-        if(car.rotationChangedByScript) {
-            const auto frame=storylandVehicleMeshFrame(StorylandVehicleDefinition{},
-                {car.x,car.y,car.z},car.heading+90,0,0,car.rotation[0],car.rotation[1]);
-            basis={frame[0],frame[1],frame[2],frame[4],frame[5],frame[6],frame[8],frame[9],frame[10]};
-        } else if(car.spawnedSlot>=0&&size_t(car.spawnedSlot)<vehicles.size()) {
-            const auto& actor=vehicles[size_t(car.spawnedSlot)];const auto& vehicle=runtime.vehicles[size_t(car.spawnedSlot)];
-            auto frame=storylandVehicleMeshFrame(vehicle.nativeDefinition,{actor.position.x,actor.position.y,actor.position.z},
-                car.headingChangedByScript?car.heading+90:actor.yaw,
-                vehicle.nativeDefinition.previewMinimumZ,vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,actor.water);
-            basis={frame[0],frame[1],frame[2],frame[4],frame[5],frame[6],frame[8],frame[9],frame[10]};
-        } else {const float a=car.heading*radians,c=std::cos(a),s=std::sin(a);basis={c,s,0,-s,c,0,0,0,1};}
+        const auto found=environment.missionVehicles.find(handle);
+        if(found==environment.missionVehicles.end()||found->second.deleted)return false;
+        const auto& scripted=found->second;
+        const int32_t slot=scripted.spawnedSlot;
+        StorylandVehicleMatrix frame;
+        if(slot>=0&&size_t(slot)<vehicles.size()&&size_t(slot)<runtime.vehicles.size()&&
+            runtime.vehicles[size_t(slot)].scriptHandle==handle) {
+            frame=storylandMissionVehicleWorldMatrix(runtime.vehicles[size_t(slot)],vehicles[size_t(slot)],scripted);
+        } else {
+            frame=storylandVehicleMeshFrame(StorylandVehicleDefinition{},
+                {scripted.x,scripted.y,scripted.z},scripted.heading+90.0f,0,0,
+                scripted.rotation[0],scripted.rotation[1]);
+        }
+        basis={frame[0],frame[1],frame[2],frame[4],frame[5],frame[6],frame[8],frame[9],frame[10]};
         return true;
     };
     environment.nativeRopeDefinition = [this](int32_t type,float& length,int32_t& model) {
@@ -2374,7 +2576,7 @@ void StorylandLinuxSession::bindEnvironment() {
     environment.configureCarMission = [this](int32_t handle,int32_t mission,std::string& error) {
         const auto car=environment.missionVehicles.find(handle);
         if(car==environment.missionVehicles.end()||car->second.deleted||car->second.model<0) {
-            error="Car mission requires a live native vehicle.";return false;
+            error="The mission vehicle is missing or has been deleted.";return false;
         }
         const StorylandVehicleDefinition* definition=nullptr;
         for(const auto& candidate:runtime.modelDefinitions)
@@ -2388,20 +2590,20 @@ void StorylandLinuxSession::bindEnvironment() {
         if(mission==14) {
             if(definition->nativeType!=1||!definition->hasNativeHandling||
                 !definition->hasNativeBoatHandling||!definition->collision) {
-                error="Boat control requires decoded native boat propulsion, handling and collision hull.";
+                error="The boat settings or collision shape are missing, so it cannot be controlled.";
                 return false;
             }
             error.clear();return true;
         }
-        if((definition->handlingFlags&0x60000u)||definition->domain==StorylandVehicleDomain::Other) {
-            error="Car mission requires implemented ground or boat physics.";return false;
+        if(definition->domain!=StorylandVehicleDomain::Road&&definition->domain!=StorylandVehicleDomain::Water) {
+            error="Storyland does not support this vehicle type for mission driving yet.";return false;
         }
         if(mission==1) {
             StorylandNativeTrafficActor route;
             route.vehicle=true;route.water=definition->domain!=StorylandVehicleDomain::Road;
             route.position={car->second.x,car->second.y,car->second.z};route.yaw=car->second.heading+90;
             if(!storylandJoinMissionCarWithRoad(archive.nativeWorld().paths,route)) {
-                error="Cruise mission has no connected native traffic route.";return false;
+                error="The vehicle could not find a connected route to follow.";return false;
             }
         }
         error.clear();return true;
@@ -2437,7 +2639,7 @@ void StorylandLinuxSession::bindEnvironment() {
         const auto car=environment.missionVehicles.find(task.vehicle);
         const auto ped=environment.missionCharacters.find(handle);
         if(car==environment.missionVehicles.end()||ped==environment.missionCharacters.end()) {
-            error="Vehicle transition actor or car is unavailable.";return false;
+            error="The character or vehicle is missing.";return false;
         }
         auto asset=missionAssets.find(ped->second.model);
         if(asset==missionAssets.end()) {
@@ -2445,11 +2647,11 @@ void StorylandLinuxSession::bindEnvironment() {
             const auto special=environment.specialModelNames.find(ped->second.model);
             if(special!=environment.specialModelNames.end())name=special->second;
             else if(!archive.findModelDirEntryByModelId(uint32_t(ped->second.model),index,name)) {
-                error="Vehicle transition pedestrian model directory entry is unavailable.";return false;
+                error="The character model was not found in the game file list.";return false;
             }
             std::vector<StorylandPlayTestAsset> loaded;
             if(!storylandLoadPlayTestModels(archive,{name},loaded,error)||loaded.empty()) {
-                if(error.empty())error="Vehicle transition pedestrian model is unavailable.";
+                if(error.empty())error="The character model is unavailable.";
                 return false;
             }
             asset=missionAssets.emplace(ped->second.model,std::move(loaded.front())).first;
@@ -2457,7 +2659,7 @@ void StorylandLinuxSession::bindEnvironment() {
         const auto definition=std::find_if(runtime.modelDefinitions.begin(),runtime.modelDefinitions.end(),
             [&](const auto& vehicle) {return vehicle.modelId==uint32_t(car->second.model);});
         if(definition==runtime.modelDefinitions.end()) {
-            error="Vehicle transition definition is unavailable.";return false;
+            error="The settings needed to enter or leave this vehicle are unavailable.";return false;
         }
         return storylandVerifyScriptVehicleTaskAnimations(pedestrianAnimation,
             asset->second.model,task,*definition,error);
@@ -2466,16 +2668,29 @@ void StorylandLinuxSession::bindEnvironment() {
         const auto found=environment.missionVehicles.find(handle);if(found==environment.missionVehicles.end())return;
         const int slot=found->second.spawnedSlot;if(slot<0||size_t(slot)>=vehicles.size())return;
         bool right=seat>=0&&seat%2==0;
-        for(const auto& entry:environment.characterVehicleTasks)if(entry.second.vehicle==handle&&entry.second.seat==seat&&entry.second.animating) {right=entry.second.rightHandSide;break;}
+        bool quick=false;
+        for(const auto& entry:environment.characterVehicleTasks)
+            if(entry.second.vehicle==handle&&entry.second.seat==seat&&entry.second.animating) {
+                right=entry.second.rightHandSide;quick=entry.second.quickJack;break;
+            }
         storylandUpdatePlayTestVehicleDoor(runtime,size_t(slot),vehicles[size_t(slot)].position,
-            seat<0?0u:unsigned(seat+1),right,StorylandVehiclePhase(phase),seconds);
+            seat<0?0u:unsigned(seat+1),right,StorylandVehiclePhase(phase),seconds,quick);
     };
-    if(vcs())environment.acquireVehicleDriver = [this](int32_t handle)->int32_t {
+    environment.queueVehicleCarjackSpeech = [this](int32_t speaker,const std::array<float,3>& position,bool victim) {
+        const int runtimeSpeaker=speaker==(vcs()?0:1)?-1:int(runtime.pedestrians.size())+speaker;
+        storylandQueueCarjackSpeech(runtime,runtimeSpeaker,{position[0],position[1],position[2]},victim);
+    };
+    environment.queueVehicleCarjackImpact = [this](int32_t speaker,const std::array<float,3>& position,bool kick) {
+        const int runtimeSpeaker=speaker==(vcs()?0:1)?-1:int(runtime.pedestrians.size())+speaker;
+        storylandQueueVehicleCarjackImpact(runtime,{position[0],position[1],position[2]},kick,runtimeSpeaker);
+    };
+    environment.acquireVehicleDriver = [this](int32_t handle)->int32_t {
         const auto found=environment.missionVehicles.find(handle);
         if(found==environment.missionVehicles.end()||found->second.deleted)return -2;
         auto& car=found->second;
         if(car.driver>=0)return car.driver;
-        if(environment.inVehicle&&environment.occupiedMissionVehicle==handle&&environment.playerPassengerSeat<0)return 0;
+        if(environment.inVehicle&&environment.occupiedMissionVehicle==handle&&environment.playerPassengerSeat<0)
+            return vcs()?0:1;
         if(car.spawnedSlot<0||size_t(car.spawnedSlot)>=runtime.vehicles.size()||
             size_t(car.spawnedSlot)>=vehicles.size())return -1;
         const size_t slot=size_t(car.spawnedSlot);auto& vehicle=runtime.vehicles[slot];
@@ -2483,25 +2698,11 @@ void StorylandLinuxSession::bindEnvironment() {
         if(!vehicle.hasDriver)return -1;
         const int32_t driver=storylandPromoteCarjackDriver(runtime,slot,vehicles[slot],{car.x,car.y,car.z});
         if(driver<0)return -2;
-        car.driver=driver;vehicle.hasDriver=false;vehicle.missionDriver=true;
+        car.driver=driver;vehicle.missionDriver=true;
         return driver;
     };
     environment.removeVehicleDriver = [this](int32_t handle,const std::array<float,3>& door) {
-        const auto car=environment.missionVehicles.find(handle);
-        if(car==environment.missionVehicles.end()||car->second.spawnedSlot<0)return;
-        const size_t slot=size_t(car->second.spawnedSlot);
-        if(slot>=runtime.vehicles.size()||runtime.vehicles[slot].scriptHandle!=handle)return;
-        auto& vehicle=runtime.vehicles[slot];
-        bool right=false;
-        for(const auto& entry:environment.characterVehicleTasks)
-            if(entry.second.vehicle==handle&&entry.second.hijacking&&entry.second.animating) {
-                right=entry.second.rightHandSide;break;
-            }
-        storylandBeginVcsCarjackedPlayerGetUp(runtime,slot,right,door,playerPosition);
-        if(vehicle.hasDriver&&!vehicle.missionDriver&&car->second.driver<0) {
-            vehicle.displacedDriverTime=4;vehicle.displacedDriverPosition={door[0],door[1],door[2]};
-        }
-        vehicle.hasDriver=false;vehicle.missionDriver=false;vehicle.parked=true;vehicle.speed=0;
+        storylandRemoveScriptCarjackDriver(runtime,vehicles,handle,door,playerPosition,playerHeading);
     };
     environment.anyPickupInSphere = [this](const std::array<float,3>& point,float radius) {
         return storylandAnyPickupInSphere(environment,runtime,point,radius);
@@ -2538,9 +2739,12 @@ void StorylandLinuxSession::bindEnvironment() {
         return storylandCreatePlayTestExplosion(runtime,archive.nativeWorld(),vehicles,pedestrians,
             playerPosition,explosion,error);
     };
+    environment.wreckMissionVehicleWithoutExplosion = [this](int32_t handle) {
+        return storylandWreckMissionVehicleWithoutExplosion(runtime,vehicles,handle);
+    };
     environment.prepareCredits = [this](int32_t group,
         std::vector<StorylandMissionEnvironment::CreditsLine>& lines,std::string& error) {
-        if(!prepareCredits) {error="Credits require the native HUD font.";return false;}
+        if(!prepareCredits) {error="The font needed to display the credits is unavailable.";return false;}
         return prepareCredits(group,lines,error);
     };
     environment.activeMissionScriptName = [this] {return program.activeMissionName(mission);};
@@ -2548,24 +2752,27 @@ void StorylandLinuxSession::bindEnvironment() {
         if (storylandOccupiedVehicleUsesPoliceRadio(runtime)) return storylandPoliceRadioChannel(vcs());
         return currentRadioChannel ? currentRadioChannel() : (vcs() ? 9 : 10);
     };
+    environment.currentRadioChannelPosition = [this](int32_t channel) {
+        return currentRadioChannelPosition ? currentRadioChannelPosition(channel) : 0;
+    };
     environment.musicStreamPlaying = [this](int32_t stream) {return musicStreamPlaying&&musicStreamPlaying(stream);};
     environment.musicStreamPositionMilliseconds = [this]() {
         return musicStreamPositionMilliseconds?musicStreamPositionMilliseconds():uint64_t(0);
     };
     environment.playMissionPassedTune = [this](int32_t stream,bool looping,std::string& error) {
-        if (!playMissionTune) { error="Mission tune requires a live retail stream consumer."; return false; }
+        if (!playMissionTune) { error="The audio player is not ready to play mission music."; return false; }
         return playMissionTune(stream,looping,error);
     };
     environment.playLcsMissionPassedTune = [this](int32_t selector,std::string& error) {
         if(vcs()||selector!=1) {
-            error="Mission completion music requires the verified LCS tune selector 1.";return false;
+            error="This mission-complete music option is only supported in LCS with track 1.";return false;
         }
         error.clear();
         if(!environment.audioSubsystemEnabled)return true;
         const int32_t stream=selector+63;
         if(environment.missionPassedTune==stream)return true;
         if(!playMissionTune) {
-            error="Mission completion music requires a live native MISCOM2 stream consumer.";return false;
+            error="The audio player is not ready to play MISCOM2 mission-complete music.";return false;
         }
         if(!playMissionTune(stream,false,error))return false;
         environment.missionPassedTune=stream;
@@ -2639,14 +2846,30 @@ void StorylandLinuxSession::bindEnvironment() {
         return storylandScriptLineOfSightHit(runtime,archive.nativeWorld(),vehicles,pedestrians,{a[0],a[1],a[2]},{b[0],b[1],b[2]},mask);
     };
     environment.objectSegmentCollision = [this](const std::array<float,3>& a,const std::array<float,3>& b) {return storylandTraceNativeSegment(archive.nativeWorld(),{a[0],a[1],a[2]},{b[0],b[1],b[2]});};
-    environment.objectSlideCollision = [this](int32_t handle,const std::array<float,3>& position) {
+    const auto objectCollision = [this](int32_t handle,const std::array<float,3>& position,
+        const std::array<float,16>* fromFrame,const std::array<float,16>* toFrame) -> int {
         const auto found=std::find_if(environment.objects.begin(),environment.objects.end(),[&](const auto& item){return item.handle==handle;});
         if(found==environment.objects.end())return -1;
         const auto& models=archive.nativeWorld().collisionModels;const auto bounds=models.find(uint32_t(found->model));if(bounds==models.end())return -1;
-        const StorylandScriptObjectBox moving{bounds->second.minimum,bounds->second.maximum,{position[0],position[1],position[2]},found->heading,found->rotationX,found->rotationY};
+        StorylandScriptObjectBox moving{bounds->second.minimum,bounds->second.maximum,{position[0],position[1],position[2]},found->heading,found->rotationX,found->rotationY};
+        auto original=moving;
+        original.position={found->x,found->y,found->z};
+        if(fromFrame&&toFrame&&
+            (!storylandScriptObjectBoxFromFrame(bounds->second.minimum,bounds->second.maximum,*fromFrame,original)||
+             !storylandScriptObjectBoxFromFrame(bounds->second.minimum,bounds->second.maximum,*toFrame,moving)))return 1;
         const auto overlap=[&](int32_t model,StorylandNativePoint p,float heading,bool ped) {
-            const auto box=models.find(uint32_t(model));if(box!=models.end())return storylandScriptBoxesOverlap(moving,{box->second.minimum,box->second.maximum,p,heading});
-            return ped&&storylandScriptBoxesOverlap(moving,{{-.35f,-.35f,0},{.35f,.35f,1.8f},p,heading});
+            const auto box=models.find(uint32_t(model));
+            StorylandScriptObjectBox other;
+            if(box!=models.end())other={box->second.minimum,box->second.maximum,p,heading};
+            else if(ped)other={{-.35f,-.35f,0},{.35f,.35f,1.8f},p,heading};
+            else return false;
+            const bool noRotation=std::all_of(found->rotationVelocity.begin(),found->rotationVelocity.end(),
+                [](float value){return value==0.0f;});
+            if(ped&&found->dynamic&&((fromFrame&&toFrame)||noRotation)) {
+                if(storylandScriptBoxesOverlap(original,other))
+                    return !storylandScriptBoxesSeparating(original,moving,other);
+            }
+            return storylandScriptBoxesOverlap(moving,other);
         };
         const auto recordVehicle=[&](int32_t handle) {
             if(found->recordsCollisions) {
@@ -2661,13 +2884,17 @@ void StorylandLinuxSession::bindEnvironment() {
             const auto& vehicle=runtime.vehicles[slot];
             const auto& actor=vehicles[slot];
             if(!vehicle.collisionEnabled||(found->ignoredVehicle>=0&&vehicle.scriptHandle==found->ignoredVehicle))continue;
-            if(models.count(vehicle.nativeDefinition.modelId)) {
-                if(overlap(int32_t(vehicle.nativeDefinition.modelId),actor.position,actor.yaw-90,false))
-                    return recordVehicle(vehicle.scriptHandle);
-            } else if(storylandScriptBoxesOverlap(moving,
-                {{-vehicle.halfWidth,-vehicle.halfLength,0},
-                 {vehicle.halfWidth,vehicle.halfLength,vehicle.bodyHeight},actor.position,actor.yaw-90}))
-                return recordVehicle(vehicle.scriptHandle);
+            const bool overlapsVehicle=found->dynamic&&vehicle.nativeDefinition.collision?
+                storylandDynamicObjectTouchesVehicle(*found,position,bounds->second,vehicle,actor):
+                models.count(vehicle.nativeDefinition.modelId)?
+                    overlap(int32_t(vehicle.nativeDefinition.modelId),actor.position,actor.yaw-90,false):
+                    storylandScriptBoxesOverlap(moving,{{-vehicle.halfWidth,-vehicle.halfLength,0},
+                        {vehicle.halfWidth,vehicle.halfLength,vehicle.bodyHeight},actor.position,actor.yaw-90});
+            const auto& impactSweep=vehicle.pedestrianSweep;
+            const uint64_t impactIdentity=impactSweep.model==vehicle.nativeDefinition.modelId?
+                impactSweep.identity:0;
+            if(storylandIgnoreSeparatingImpactVehicle(*found,int32_t(slot),impactIdentity,overlapsVehicle))continue;
+            if(overlapsVehicle)return recordVehicle(vehicle.scriptHandle);
         }
         for(const auto& entry:environment.missionVehicles) {
             const auto& vehicle=entry.second;
@@ -2685,6 +2912,13 @@ void StorylandLinuxSession::bindEnvironment() {
         }
         for(const auto& entry:environment.missionCharacters)if(entry.second.vehicle<0&&!entry.second.attached&&overlap(entry.second.model,{entry.second.x,entry.second.y,entry.second.z},entry.second.heading,true))return 1;
         return vcs()&&storylandScriptObjectContact(environment,models,*found,position)?1:0;
+    };
+    environment.objectSlideCollision=[objectCollision](int32_t handle,const std::array<float,3>& position) {
+        return objectCollision(handle,position,nullptr,nullptr);
+    };
+    environment.objectPhysicalCollision=[objectCollision](int32_t handle,const std::array<float,16>& from,
+        const std::array<float,16>& to) {
+        return objectCollision(handle,{to[12],to[13],to[14]},&from,&to);
     };
     environment.clearAmbientArea = [this](const std::array<float,6>& bounds,bool cars) {storylandClearMissionArea(runtime,vehicles,pedestrians,environment,bounds,cars);};
     environment.randomCharacterModel = [this](int32_t vehicle,int32_t& model,int32_t& type) {
@@ -2735,12 +2969,23 @@ void StorylandLinuxSession::bindEnvironment() {
 
 void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& input,
     const StorylandPlayTestCameraInput& rawCameraInput,bool jump,bool interact,
-    bool aimHeld,bool fireHeld,bool reloadPressed,const std::array<int16_t,20>* padInput) {
+    bool aimHeld,bool fireHeld,bool reloadPressed,const std::array<int16_t,20>* padInput,uint8_t pspShoulders) {
     auto cameraInput=rawCameraInput;
-    if(!running)return;
+    runtime.psychicInput=input.psychic;
+    if(rawCameraInput.suspended)storylandCancelIdleCamera(camera,playerPosition);
+    if(!running||storylandScmDebugger.paused) {
+        storylandReleasePsychicTarget(runtime);
+        runtime.psychicInput={};
+        storylandCancelIdleCamera(camera,playerPosition);
+        return;
+    }
     if(paused && !coop) {
+        storylandReleasePsychicTarget(runtime);
+        runtime.psychicInput={};
+        storylandCancelIdleCamera(camera,playerPosition);
         runtime.playerReaction.clearAction();
         runtime.pcGrabHeld=false;runtime.pcCancelAim=true;
+        runtime.pcGrabCharge=false;runtime.pcGrabQuickStrike=false;runtime.pcGrabBodyStrike=false;
         runtime.equalizerScope=false;runtime.equalizerScopeHeld=false;
         storylandClearPlayTestTarget(runtime);
         camera.aimLocked = false;
@@ -2750,7 +2995,19 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         return;
     }
     seconds=std::clamp(seconds,0.0f,.1f);
-    if(seconds<=0)return;
+    if(seconds<=0) {
+        if(!input.psychic.aim)storylandReleasePsychicTarget(runtime);
+        return;
+    }
+    if(vcs()&&runtime.cheats.halloween&&
+       !pedestrianAnimation.hasAnimationGroup(StorylandBrawnZombie::animationGroup)) {
+        std::string error;
+        if(!pedestrianAnimation.loadAnimationGroup(archive,StorylandBrawnZombie::animationGroup,error)||
+           !pedestrianAnimation.selectLocomotionGroup(StorylandBrawnZombie::animationGroup,error)) {
+            runtime.cheats.halloween=false;
+            pedestrianAnimationStatus="Halloween: "+error;
+        }
+    }
     std::array<int16_t,20> derivedPad{};
     if(!padInput) {
         const bool motorcycle=storylandControlledVehicleIsMotorcycle(runtime);
@@ -2760,12 +3017,21 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             int16_t(128*(int(input.backward)-int(input.forward)));
         derivedPad[2]=int16_t(128*(int(cameraInput.right)-int(cameraInput.left)));
         derivedPad[3]=int16_t(128*(int(cameraInput.down)-int(cameraInput.up)));
-        derivedPad[6]=aimHeld||cameraInput.freeAim?255:0;
+        derivedPad[4]=(pspShoulders&1)?255:0;
+        derivedPad[6]=aimHeld||cameraInput.freeAim||(pspShoulders&2)?255:0;
         derivedPad[14]=motorcycle?int16_t(pedals[1]):(runtime.occupiedVehicle>=0?input.backward:jump)?255:0;
         derivedPad[15]=interact?255:0;
         derivedPad[16]=motorcycle?int16_t(pedals[0]):(runtime.occupiedVehicle>=0?input.forward:input.sprinting)?255:0;
         derivedPad[17]=fireHeld?255:0;
         padInput=&derivedPad;
+    }
+    if(vcs()&&archive.isPsp()) {
+        environment.padLookInverted=pspPreferences.invertLook;
+        environment.controllerMode=uint16_t(pspPreferences.controllerMode());
+        if(pspPreferences.invertLook) {
+            std::swap(cameraInput.up,cameraInput.down);
+            cameraInput.pitchDelta=-cameraInput.pitchDelta;
+        }
     }
     const bool previousStart=environment.padState[12]!=0;
     storylandPublishMissionPad(environment,*padInput);
@@ -2819,8 +3085,17 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             StorylandNativePoint{entry.second.x, entry.second.y, entry.second.z});
     if(playingGame && storylandHoldIntroMissionForRestart(environment,program,mission))
         storylandAdvanceIntroRestartClock(environment,vcs(),elapsed);
-    else if(playingGame)program.tick(elapsed,mission);
+    else if(program.active())program.tick(elapsed,mission);
     else mission.tick(elapsed);
+    if(storylandScmDebugger.paused) {
+        storylandCancelIdleCamera(camera,playerPosition);
+        return;
+    }
+    if(!runtime.coopGuest) {
+        if(!cleo.initialized())cleo.initialize(gameRoot(),vcs(),archive.isPsp()?
+            StorylandVcsOpcodePlatform::Psp:StorylandVcsOpcodePlatform::Ps2,environment);
+        cleo.tick(elapsed,program,mission);
+    }
     if(playingGame)storylandHoldIntroMissionForRestart(environment,program,mission);
     runtime.statistics=environment.statistics;
     runtime.modelsKilledByPlayer=environment.modelsKilledByPlayer;
@@ -2932,11 +3207,16 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         unsigned(std::max<int16_t>(0,environment.weatherState.current)),environment.weatherState.interpolation,
         windDirectionDegrees);
     runtime.windVelocity={wind[0],wind[1],wind[2]};
+    if(vcs()&&archive.isPsp())
+        archive.nativeWorld().pspWaterSurface.update(environment.gameMilliseconds,
+            std::hypot(wind[0],wind[1]),environment.vcsSwimmingBoundary.waveStrength);
     if(environment.wantedResetRequested) {
         storylandSetPlayTestWantedLevel(runtime,std::clamp(environment.wanted,0,runtime.maxWanted));
         environment.wantedResetRequested=false;
     }
     storylandApplyMissionClock(runtime,environment);
+    if(runtime.cheats.unlimitedHealth&&runtime.health>0&&environment.health<runtime.health)
+        environment.health=runtime.health;
     runtime.health=environment.health;runtime.armour=environment.armour;
     runtime.walkSpeed=playerAnimation.locomotionSpeed(StorylandPlayTestMotion::Walk);
     runtime.runSpeed=playerAnimation.locomotionSpeed(StorylandPlayTestMotion::Run);
@@ -2947,6 +3227,10 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     runtime.jumpLandingDuration=playerAnimation.movementActionDuration(StorylandPlayTestMotion::Land);
     if(runtime.jumpLandingDuration<=0)runtime.jumpLandingDuration=.35f;
 
+    // Script road switches must update the same mutable path graph consumed
+    // by both ambient traffic and mission autopilots on every platform.
+    runtime.appliedRoadChanges=storylandApplyNativeRoadChanges(runtime.livePaths,
+        environment.roadChanges,runtime.appliedRoadChanges);
     if(!vcs())storylandApplyMissionVehicleAutopilot(runtime,vehicles,environment,runtime.livePaths);
     storylandUpdateEscalators(runtime.escalators,archive.nativeWorld(),camera.eye,environment.gameMilliseconds,
         storylandEscalatorFreeObjectSlots(runtime.escalators,environment.objects.size()),bool(escalatorStepAsset),
@@ -2958,7 +3242,8 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         // Decode at most one missing native group model per frame.
         if(environment.streamingEnabled&&environment.pedDensityMultiplier>0) {
             const auto population=storylandNativePopulationAt(environment,playerPosition,runtime.clockHour);
-            for(uint32_t id:storylandPopulationPedestrianModels(environment,population,runtime.lcsPedestrianGroups)) {
+            for(uint32_t id:storylandPopulationPedestrianModels(environment,population,runtime.lcsPedestrianGroups,
+                runtime.cheats.halloween)) {
                     if(std::any_of(pedestrianAssets.begin(),pedestrianAssets.end(),
                         [id](const auto& asset){return asset.pedStats.valid&&asset.pedStats.modelId==id;})||
                         !runtime.lcsPopulationModelsAttempted.insert(id).second)continue;
@@ -2969,6 +3254,15 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
                         for(auto& asset:decoded)if(asset.pedStats.valid&&asset.pedStats.modelId==id) {
                             if(!storylandPreparePedModelAnimations(archive,{int32_t(id)},{},
                                 playerAnimation,pedestrianAnimation,diagnostic)) {fail(diagnostic);return;}
+                            if(!pedestrianAnimation.selectLocomotionGroup(
+                                asset.pedStats.animationGroup,diagnostic)) {
+                                pedestrianAnimation.loadAnimationGroup(archive,
+                                    asset.pedStats.animationGroup,diagnostic);
+                                if(!pedestrianAnimation.selectLocomotionGroup(
+                                    asset.pedStats.animationGroup,diagnostic))
+                                    pedestrianAnimationStatus="Pedestrian "+asset.name+" animation group "+
+                                        std::to_string(asset.pedStats.animationGroup)+": "+diagnostic;
+                            }
                             runtime.pedestrianModelStats.push_back(asset.pedStats);
                             runtime.pedestrianModelRoles.push_back(storylandServicePedestrianRole(asset.name,vcs(),asset.pedStats));
                             pedestrianAssets.push_back(std::move(asset));
@@ -2983,6 +3277,8 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             previousModels.push_back(runtime.pedestrians[i].model);
         storylandRefreshLcsPedestrians(runtime,runtime.livePaths,archive.nativeWorld(),
             pedestrians,playerPosition,camera.yaw);
+        const int halloweenBaxterPed=storylandPopulateHalloweenBaxterCivilians(
+            runtime,archive.nativeWorld(),pedestrians,playerPosition,camera.yaw);
         storylandCarryEscalatorActors(runtime,archive.nativeWorld(),pedestrians,playerPosition);
         pedestrianBlends.resize(pedestrians.size());
         std::vector<StorylandNativePoint> beforeTraffic;
@@ -2993,6 +3289,13 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
                 position.x!=previous[i].position.x||position.y!=previous[i].position.y||position.z!=previous[i].position.z)
                 pedestrianBlends[i]={};
             beforeTraffic.push_back(position);
+        }
+        if(halloweenBaxterPed>=0) {
+            auto& blend=pedestrianBlends[size_t(halloweenBaxterPed)];
+            blend={};
+            blend.walkSpeed=runtime.pedestrianWalkSpeed;
+            blend.runSpeed=runtime.pedestrianRunSpeed;
+            blend.distanceDrivenPhase=true;
         }
         std::string garageError;
         if(!storylandAdvanceVcsSafehouseGarages(runtime,vehicles,seconds,garageError)) {
@@ -3012,28 +3315,71 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             const float deltaY=pedestrians[i].position.y-beforeTraffic[i].y;
             const float travelled=std::hypot(deltaX,deltaY);
             setLocomotionMovement(blend,deltaX,deltaY,pedestrians[i].yaw,seconds);
-            const auto motion=(ped.patrol.running||(ped.state==StorylandPedState::Flee&&(vcs()||!ped.fleeWalking)))?
+            const auto motion=ped.zombie.sprinting?StorylandPlayTestMotion::Sprint:
+                (ped.patrol.running||(ped.state==StorylandPedState::Flee&&(vcs()||!ped.fleeWalking)))?
                 StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk;
             std::string diagnostic;
             const int32_t nativeWeapon=ped.weapon<runtime.weapons.size()?
                 runtime.weapons[ped.weapon].nativeId:-1;
             const int32_t group=storylandNativePedWeaponLocomotionGroup(vcs(),
                 nativeWeapon,ped.stats.animationGroup);
-            if(!pedestrianAnimation.advanceLocomotionDistance(group,motion,
-                travelled,seconds,blend,diagnostic))
-                pedestrianAnimation.advanceLocomotionDistance(0,motion,travelled,seconds,blend,diagnostic);
+            const float previousPhase=blend.locomotionPhase;
+            bool advanced=pedestrianAnimation.advanceLocomotionDistance(group,motion,
+                travelled,seconds,blend,diagnostic);
+            if(!advanced)advanced=pedestrianAnimation.advanceLocomotionDistance(0,motion,
+                travelled,seconds,blend,diagnostic);
+            if(advanced&&travelled>0&&!ped.water.active&&ped.health>0&&
+                (!vcs()||ped.stats.statIndex!=39)) {
+                const float stride=pedestrianAnimation.locomotionStrideAtSpeed(blend.measuredSpeed);
+                const float phaseAdvance=stride>0?travelled/stride:0;
+                const float duration=vcs()?pedestrianAnimation.locomotionDuration(motion):0;
+                const unsigned foot=vcs()?storylandVcsFootstepCrossing(blend.locomotionPhase*duration,
+                    phaseAdvance*duration,duration):storylandLcsFootstepCrossing(previousPhase,phaseAdvance);
+                if(foot) {
+                    const auto& position=pedestrians[i].position;
+                    const StorylandNativePoint top{position.x,position.y,position.z+1.0f};
+                    const StorylandNativePoint bottom{position.x,position.y,position.z-2.0f};
+                    uint8_t surface=0;
+                    if(storylandTraceNativeGround(archive.nativeWorld(),top,bottom,surface)<1.0f)
+                        storylandQueuePedFootstepSound(runtime,int(i),position,surface,foot,
+                            motion==StorylandPlayTestMotion::Run?4:2);
+                }
+            }
         }
     }
     if(environment.cutscene.playing) {
         runtime.playerReaction.reset();runtime.vehicleExitPose={};environment.playerWalkTask.clear();
     }
     const StorylandNativePoint beforeMovement = playerPosition;
+    const bool psychicAim=input.psychic.aim&&runtime.psychicMode!=StorylandPsychicMode::None&&
+        runtime.health>0&&runtime.playerControl&&runtime.occupiedVehicle<0&&
+        runtime.vehicleAction==StorylandVehicleAction::None&&!environment.cutscene.playing&&
+        !environment.camera.active&&!paused&&!rawCameraInput.suspended;
+    if(psychicAim) {
+        aimHeld=fireHeld=reloadPressed=false;
+        cameraInput.freeAim=false;
+        runtime.playerAiming=false;
+        runtime.manualAimActive=false;runtime.manualAimMode=0;
+        runtime.freeAimActive=false;
+        runtime.pcGrabHeld=false;runtime.pcGrabCharge=false;
+        runtime.pcGrabQuickStrike=false;runtime.pcGrabBodyStrike=false;
+        runtime.playerReaction.clearAction();
+        storylandClearPlayTestTarget(runtime);
+        storylandCancelIdleCamera(camera,playerPosition);
+    } else if(runtime.psychicMode!=StorylandPsychicMode::None&&!runtime.freeAimActive)
+        camera.freeAimActive=false;
     if (input.pcControls && cameraInput.freeAim && storylandPlayerUsesBareHands(runtime)) {
         aimHeld = true;
         cameraInput.freeAim = false;
     }
-    const bool aimingInput=(aimHeld||cameraInput.freeAim)&&!input.cancelAim;
-    storylandUpdatePlayerCombatControls(runtime,input,aimingInput);
+    const bool aimingInput=!psychicAim&&(aimHeld||cameraInput.freeAim)&&!input.cancelAim;
+    auto combatInput=input;
+    if(psychicAim) {
+        combatInput.grab=false;combatInput.grabCharge=false;
+        combatInput.grabQuickStrike=false;combatInput.grabBodyStrike=false;
+        combatInput.scopeToggle=false;combatInput.cancelAim=true;
+    }
+    storylandUpdatePlayerCombatControls(runtime,combatInput,aimingInput);
     if(input.cancelAim) {aimHeld=false;cameraInput.freeAim=false;}
     if(aimingInput&&storylandEqualizerUsesNormalAim(runtime))cameraInput.freeAim=true;
     runtime.playerAiming = (aimingInput||runtime.playerReaction.holding()) && storylandCanAimPlayTestWeapon(runtime);
@@ -3047,7 +3393,9 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         const bool reactionMovement=!runtime.vehicleExitPose.active&&storylandUpdatePlayerCombatReactions(runtime,
             runtime.playerReaction,runtime.reactionBindings,archive.nativeWorld(),pedestrians,vehicles,
             playerPosition,playerHeading,jump,interact,aimingInput,fireHeld,reloadPressed,input.forward,seconds);
-        const StorylandPlayTestInput movementInput=reactionMovement?StorylandPlayTestInput{}:input;
+        StorylandPlayTestInput movementInput=reactionMovement?StorylandPlayTestInput{}:input;
+        movementInput.weaponFireHeld=!reactionMovement&&fireHeld;
+        movementInput.weaponAimHeld=!reactionMovement&&aimingInput;
         storylandUpdatePlayTestPlayer(runtime,archive.nativeWorld(),playerPosition,playerHeading,camera.yaw,
             movementInput,reactionMovement?false:jump,reactionMovement?false:interact,vehicles,seconds);
         storylandUpdateVcsJetSkiOccupants(runtime,vehicles,playerPosition,playerHeading,seconds);
@@ -3055,6 +3403,7 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         if(reactionMovement)runtime.jumpButtonHeld=rawJump;
         for(size_t i=0;i<vehicles.size()&&i<runtime.vehicles.size();++i)
             storylandUpdateVehicleWheelTravel(runtime.vehicles[i],vehicles[i],seconds);
+        storylandUpdatePlayerVehicleStunts(runtime,vehicles);
         environment.x=playerPosition.x;environment.y=playerPosition.y;environment.z=playerPosition.z;environment.heading=playerHeading-90;
         const auto pickupModelName=[this](int32_t model) {
             if(model<0)return script.scriptObjectName(model);
@@ -3132,9 +3481,10 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             const int32_t group=storylandNativePedWeaponLocomotionGroup(vcs(),
                 nativeWeapon,ped.stats.animationGroup);
             std::string diagnostic;
-            if(!pedestrianAnimation.advanceLocomotionDistance(group,StorylandPlayTestMotion::Walk,
+            const auto gait=ped.zombie.sprinting?StorylandPlayTestMotion::Sprint:StorylandPlayTestMotion::Walk;
+            if(!pedestrianAnimation.advanceLocomotionDistance(group,gait,
                 travelled,seconds,pedestrianBlends[index],diagnostic))
-                pedestrianAnimation.advanceLocomotionDistance(0,StorylandPlayTestMotion::Walk,
+                pedestrianAnimation.advanceLocomotionDistance(0,gait,
                     travelled,seconds,pedestrianBlends[index],diagnostic);
         }
         environment.heading = playerHeading - 90;
@@ -3152,7 +3502,7 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         playerPosition,playerHeading,taxiError)) {fail(taxiError);return;}
     const bool wasPlaying=environment.cutscene.playing;
     const uint32_t cutsceneElapsed=wasPlaying&&cutsceneElapsedMilliseconds?cutsceneElapsedMilliseconds(elapsed):elapsed;
-    if(!cutscene.update(cutsceneElapsed,mocap,archive,environment,error)) {fail("Native cutscene: "+error);return;}
+    if(!cutscene.update(cutsceneElapsed,mocap,archive,environment,error)) {fail("Cutscene: "+error);return;}
     const auto translate = [this](const std::string& key, const std::string& table) {
         return translateMissionText(key, table);
     };
@@ -3176,6 +3526,7 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         }
     }
     if (environment.cutscene.playing) runtime.missionText.clear();
+    storylandUpdateLevelSplash(runtime,environment,!vcs()&&archive.isPsp(),environment.currentWorldLevel);
     runtime.missionHelp = textUtf8(storylandMissionFormattedText(
         environment, environment.helpMessage, environment.helpMessageNumbers));
     const bool pagerDisplaySuppressed = environment.widescreen || environment.cutscene.playing ||
@@ -3208,7 +3559,26 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     camera.aimTarget = runtime.targetPosition;
     const bool vehicleCamera=runtime.occupiedVehicle>=0&&
         size_t(runtime.occupiedVehicle)<runtime.vehicles.size()&&size_t(runtime.occupiedVehicle)<vehicles.size();
+    const bool pspCameraControls = vcs() && archive.isPsp();
+    const bool pspPedLookBehind = pspCameraControls && !vehicleCamera &&
+        environment.cameraControlEnabled && !environment.camera.active &&
+        !environment.cutscene.playing && !psychicAim &&
+        storylandLinuxPspNativeCamera(environment.padState, false, false, pspPreferences).lookBehind;
+    if (pspPedLookBehind)
+        storylandResetStoriesCamera(camera, playerPosition, playerHeading + 180.0f);
+    else if (pspPedLookBehindActive)
+        storylandResetStoriesCamera(camera, playerPosition, playerHeading);
+    pspPedLookBehindActive = pspPedLookBehind;
+    const bool idleCamera=storylandUpdateIdleCamera(camera,runtime,environment,
+        playerPosition,playerHeading,input,cameraInput,
+        jump||interact||aimHeld||fireHeld||reloadPressed||psychicAim,!paused&&!pspPedLookBehind,
+        seconds,archive.nativeWorld());
+    const StorylandNativePoint psychicAnchor=runtime.playerHeadValid?runtime.playerHead:
+        StorylandNativePoint{playerPosition.x,playerPosition.y,playerPosition.z+1.45f};
+    const bool psychicCamera=psychicAim&&storylandUpdateFreeAimCamera(camera,
+        playerPosition,psychicAnchor,playerHeading,cameraInput,seconds,80.0f,archive.nativeWorld());
     runtime.vehicleEffectsLookingForward=true;
+    runtime.nativeParticleLookDirection=pspPedLookBehind?3:0;
     if(vehicleCamera) {
         const auto& vehicle=runtime.vehicles[size_t(runtime.occupiedVehicle)];
         const auto& actor=vehicles[size_t(runtime.occupiedVehicle)];
@@ -3231,6 +3601,13 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
                 vehicleInput.lookLeft=storylandVcsPadState(environment,8)!=0;
                 vehicleInput.lookRight=storylandVcsPadState(environment,9)!=0;
                 vehicleInput.lookBehind=storylandVcsPadState(environment,10)!=0;
+                if (pspCameraControls) {
+                    const auto pspLook = storylandLinuxPspNativeCamera(environment.padState, true,
+                        vehicle.nativeDefinition.domain == StorylandVehicleDomain::Air, pspPreferences);
+                    vehicleInput.lookLeft = pspLook.vehicleLeft;
+                    vehicleInput.lookRight = pspLook.vehicleRight;
+                    vehicleInput.lookBehind = pspLook.vehicleBehind;
+                }
                 if(!cameraInput.left&&!cameraInput.right&&cameraInput.yawDelta==0)
                     vehicleInput.look.yawDelta=-float(environment.padState[2])/128*100*seconds;
                 if(!cameraInput.up&&!cameraInput.down&&cameraInput.pitchDelta==0)
@@ -3239,11 +3616,13 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             vehicleInput.scriptedZoom=environment.cameraZoom.vehicle;
             vehicleInput.zoom=environment.cameraZoom.vehicleCurrent;
             runtime.vehicleEffectsLookingForward=!(vehicleInput.lookBehind||vehicleInput.lookLeft||vehicleInput.lookRight);
+            runtime.nativeParticleLookDirection=vehicleInput.lookBehind?3:
+                vehicleInput.lookLeft?1:vehicleInput.lookRight?2:0;
             storylandUpdateVehicleCamera(camera,vehicle,actor,vehicleInput,seconds,archive.nativeWorld());
         }
     } else {
         camera.requestedDistance=storylandScriptCameraDistance(environment,3.5f,false);
-        if(!environment.camera.active&&!runtime.manualAimActive&&!runtime.freeAimActive)
+        if(!psychicCamera&&!idleCamera&&!environment.camera.active&&!runtime.manualAimActive&&!runtime.freeAimActive)
             storylandUpdateStoriesCamera(camera,playerPosition,playerHeading,
                 environment.cameraControlEnabled?cameraInput:StorylandPlayTestCameraInput{},
                 seconds,archive.nativeWorld(),true,vcs()&&!archive.isPsp()&&
@@ -3283,6 +3662,12 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             !environment.camera.active&&!environment.cutscene.playing&&!environment.widescreen&&
             camera.vehicleCameraActive&&camera.vehicleMode>=0&&camera.vehicleMode<=3);
     } else storylandResetVehicleSpeedCamera(camera);
+    auto psychicInput=input.psychic;
+    psychicInput.aim=psychicCamera;
+    storylandPsychicCameraRay(psychicInput,{camera.eye.x,camera.eye.y,camera.eye.z},
+        {camera.target.x,camera.target.y,camera.target.z});
+    storylandAdvancePsychicPowers(runtime,archive.nativeWorld(),pedestrians,vehicles,psychicInput,seconds);
+    if(runtime.playerRagdoll.active)playerPosition=runtime.playerPosition;
     animationTime+=seconds;
     const float velocityX = (playerPosition.x - beforeMovement.x) / seconds;
     const float velocityY = (playerPosition.y - beforeMovement.y) / seconds;
@@ -3293,6 +3678,9 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     playerBlend.walkSpeed = runtime.walkSpeed;
     playerBlend.runSpeed = runtime.runSpeed;
     playerBlend.nativeMoveRatio=runtime.playerMoveBlend;
+    if(storylandVehicleApproachLocomotion(runtime.vehicleAction,
+        runtime.vehicleTransitionPrepared,runtime.vehiclePhase.phase))
+        playerBlend.nativeMoveRatio=runtime.vehicleApproachMoveRatio;
     playerBlend.nativeSprintWeight=runtime.playerSprintBlend;
     playerBlend.nativeStopVariant=runtime.playerStopVariant;
     playerBlend.nativeStopTime=runtime.playerStopTime;
@@ -3300,16 +3688,17 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     runtime.jumpSprintBlend=playerBlend.gaitWeights[3];
     if (runtime.health <= 0) playerMotion = StorylandPlayTestMotion::Dead;
     else if (runtime.playerWater.active) {
-        playerMotion = runtime.playerWater.drowning ? StorylandPlayTestMotion::Drown :
-            runtime.movementSpeed > .1f ? (input.sprinting ? StorylandPlayTestMotion::SwimFast :
-                StorylandPlayTestMotion::Swim) : StorylandPlayTestMotion::SwimIdle;
+        playerMotion=storylandPedWaterMotion(vcs(),runtime.playerWater,runtime.movementSpeed);
     } else if ((runtime.jumpLaunching || !runtime.grounded) && runtime.occupiedVehicle < 0) {
         playerMotion = runtime.jumpLaunching || runtime.jumpFromLaunch ?
             StorylandPlayTestMotion::Jump : StorylandPlayTestMotion::Fall;
     } else if (runtime.landingTime > 0) playerMotion = StorylandPlayTestMotion::Land;
-    else if (storylandPlayTestAimBlocksMovement(runtime)) playerMotion = StorylandPlayTestMotion::Idle;
+    else if (storylandPlayTestAimBlocksMovement(runtime,fireHeld,aimingInput)) playerMotion = StorylandPlayTestMotion::Idle;
     else if (playerBlend.measuredSpeed > .1f && runtime.occupiedVehicle < 0) {
-        playerMotion = runtime.playerSprintActive ? StorylandPlayTestMotion::Sprint :
+        playerMotion = storylandVehicleApproachLocomotion(runtime.vehicleAction,
+            runtime.vehicleTransitionPrepared,runtime.vehiclePhase.phase)?
+                (runtime.vehicleApproachMoveRatio>1.0f?StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk):
+            runtime.playerSprintActive ? StorylandPlayTestMotion::Sprint :
             environment.playerWalkTask.active?
                 (vcs()&&environment.playerWalkTask.moveMode!=StorylandScriptPlayerMoveMode::Walk?
                     StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk):
@@ -3319,7 +3708,8 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         const float distance=std::hypot(playerPosition.x-beforeMovement.x,playerPosition.y-beforeMovement.y);
         const float stride=playerAnimation.locomotionStrideAtSpeed(playerBlend.measuredSpeed);
         const float phaseAdvance=distance/std::max(.05f,stride);
-        playerBlend.locomotionPhase=std::fmod(playerBlend.locomotionPhase+phaseAdvance,1.0f);
+        const float previousPhase=playerBlend.locomotionPhase;
+        playerBlend.locomotionPhase=std::fmod(previousPhase+phaseAdvance,1.0f);
         playerBlend.distanceDrivenPhase=true;
         if(vcs()&&playerMotion>=StorylandPlayTestMotion::Walk&&playerMotion<=StorylandPlayTestMotion::Sprint) {
             const float duration=playerAnimation.locomotionDuration(playerMotion);
@@ -3327,6 +3717,11 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
                 playerBlend.locomotionPhase,phaseAdvance,duration);
             storylandObserveVcsFootstepMarks(environment.playerVcsFootstepMarks,runtime.playerStats.statIndex,
                 playerBlend.locomotionPhase*duration,phaseAdvance*duration,duration);
+        } else if(!vcs()&&playerMotion>=StorylandPlayTestMotion::Walk&&
+            playerMotion<=StorylandPlayTestMotion::Sprint) {
+            const unsigned foot=storylandLcsFootstepCrossing(previousPhase,phaseAdvance);
+            storylandQueuePedFootstepSound(runtime,-1,playerPosition,runtime.groundSurface,foot,
+                uint8_t(runtime.playerSprint.movementState));
         }
     }
     const bool reloading = runtime.equippedWeapon < runtime.inventory.size() &&
@@ -3338,8 +3733,15 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     playerBlend.allowAimedLocomotion=runtime.extendedAndSaFeatures||runtime.extendedLcsCrouch;
     prepareWeaponPose(playerAnimation, playerBlend, runtime, runtime.equippedWeapon,
         targetAiming || firing, reloading,
-        playerBlend.measuredSpeed > .1f, runtime.playerShotSerial, animationTime,
+        runtime.playerMelee.active?runtime.playerMelee.moving:playerBlend.measuredSpeed>.1f,
+        runtime.playerShotSerial, animationTime,
         -1, false, runtime.playerMelee.sequence);
+    if(runtime.equippedWeapon<runtime.weapons.size()&&runtime.weapons[runtime.equippedWeapon].fireType==0) {
+        playerBlend.weaponAnimationTime=runtime.playerMelee.active?runtime.playerMelee.elapsed:-1.0f;
+        playerBlend.upperActive=runtime.playerMelee.active&&
+            playerAnimation.selectWeaponAction(runtime.weapons[runtime.equippedWeapon],"fire",
+                runtime.playerMelee.moving,runtime.playerMelee.sequence,-1,true,false);
+    }
     playerBlend.weaponAimYaw = playerBlend.weaponAimPitch = 0;
     playerBlend.weaponAimDirectionValid = false;
     if (runtime.playerShoulderValid && targetAiming) {
@@ -3376,13 +3778,16 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             (std::isfinite(duration)&&duration>0&&waitAnimationTime<duration);
     }
     bool sampled=true;
-    if(runtime.health<=0&&runtime.occupiedVehicle<0)
+    if(vcs()&&runtime.occupiedVehicle<0&&runtime.playerWater.active&&
+        storylandSampleSurfaceSwimmingPose(playerAnimation,player.model,runtime.playerWater,
+            runtime.health>0,animationTime,playerBlend,playerPoints,error))sampled=true;
+    else if(runtime.health<=0&&runtime.occupiedVehicle<0)
         sampled=playerAnimation.sampleDeathAnimation(player.model,runtime.playerDeath.animation,
             runtime.playerDeathTime,playerPoints,error,&playerBlend.boneFrames,true,
             &playerBlend.poseTransition,runtime.playerDeath.blendRate,runtime.playerDeath.speed);
-    else if(vcs()&&runtime.playerWater.diving&&divingAnimations.available)
+    else if(vcs()&&runtime.health>0&&!runtime.playerWater.drowning&&runtime.playerWater.diving&&divingAnimations.available)
         sampled=storylandSampleSaDivingPose(playerAnimation,player.model,divingAnimations,
-            runtime.playerWater,playerPoints,error,&playerBlend.boneFrames);
+            runtime.playerWater,playerPoints,error,&playerBlend.boneFrames,&playerBlend.poseTransition,animationTime);
     else if(vcs()&&!environment.inVehicle&&!storylandPlayerBulletReactionActive(runtime)&&
         (environment.playerCrouch.active||environment.playerCrouch.poseFade.present))
         sampled=storylandSampleCrouchPose(environment,runtime,0,playerAnimation,player.model,
@@ -3392,10 +3797,11 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
             environment.characterAnimationTime(vcs() ? 0 : 1,0),association->second.weight,playerBlend,playerPoints,error);
     else if(waitAnimationActive)
         sampled=playerAnimation.sampleScriptAnimation(player.model,waitAnimation->second.animationId,
-            waitAnimation->second.animationGroup,waitAnimationTime,1,playerBlend,playerPoints,error);
+            waitAnimation->second.animationGroup,waitAnimationTime,1,playerBlend,playerPoints,error,true,
+            waitAnimation->second.vcsOpcodePartial);
     else if(runtime.playerJetSkiFallActive) {
         const auto& fall=runtime.playerJetSkiFall;
-        sampled=storylandVcsCarjackedContinuation(fall)?
+        sampled=storylandCarjackedContinuation(fall,vcs())?
             storylandSampleVcsCarjackedContinuation(playerAnimation,player.model,runtime,vehicles,
                 fall,playerPosition,playerHeading,animationTime,playerBlend,playerPoints,error):
             playerAnimation.sampleRetailAnimationId(player.model,fall.animation(),fall.time,
@@ -3420,6 +3826,18 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         const auto pose=storylandPlayerReactionPose(runtime.playerReaction);
         sampled=playerAnimation.sampleScriptAnimation(player.model,pose.animation,pose.group,pose.seconds,
             1,playerBlend,playerPoints,error);
+    } else if(runtime.extendedMovement.climbing() && extendedClimbAvailable) {
+        const auto& climb = runtime.extendedMovement;
+        sampled = playerAnimation.sampleExternalClimbPose(player.model,extendedClimbAnimations,
+            storylandExtendedActionClip(climb.action),climb.elapsed,storylandExtendedActionLoops(climb.action),
+            animationTime,playerBlend,playerPoints,error);
+        if (sampled) storylandAlignClimbVisual(player.model,climb,playerPosition,playerHeading,
+            playerPoints,playerBlend.boneFrames);
+    } else if(vcs() && runtime.extendedMovement.rolling() && extendedCrouchAvailable) {
+        const auto& roll=runtime.extendedMovement;
+        sampled=playerAnimation.sampleExternalNamedClip(player.model,extendedCrouchAnimations,
+            storylandExtendedActionClip(roll.action),roll.elapsed,false,playerPoints,error,
+            &playerBlend.boneFrames,true,&playerBlend.poseTransition,animationTime);
     } else if(runtime.occupiedVehicle<0 && !runtime.playerWater.active && !runtime.extendedMovement.busy() &&
         runtime.grounded && !runtime.jumpLaunching && runtime.landingTime<=0 &&
         (runtime.extendedMovement.crouched||runtime.extendedMovement.crouchStanceBlend>0) &&
@@ -3451,7 +3869,7 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
         storylandVehicleApproachLocomotion(runtime.vehicleAction,
             runtime.vehicleTransitionPrepared,runtime.vehiclePhase.phase))) {
         const auto motion=runtime.vehicleAction!=StorylandVehicleAction::None?
-            (runtime.vehicleApproachSpeed>runtime.walkSpeed?StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk):playerMotion;
+            (runtime.vehicleApproachMoveRatio>1.0f?StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk):playerMotion;
         sampled=playerAnimation.sampleTree(player.model,motion,animationTime,playerBlend,playerPoints,error);
     }
     // The renderer owns the seated/entry/exit association. Sampling an on-foot
@@ -3459,21 +3877,23 @@ void StorylandLinuxSession::tick(float seconds,const StorylandPlayTestInput& inp
     if(sampled&&!vcs()&&runtime.occupiedVehicle<0)
         sampled=storylandApplyLcsStandingLook(environment,1,player.model,playerPosition,
             playerHeading,playerBlend,playerPoints,error);
-    if(!sampled) {fail("Player native animation: "+error);return;}
-    statusMessage=dyomSession?dyomStatus():playingGame?program.status():"Play Test: native world and player simulation.";
+    if(!sampled) {fail("Player animation: "+error);return;}
+    gameSceneReady = true;
+    statusMessage=dyomSession?dyomStatus():playingGame?program.status():"Test is running.";
+    if(!pedestrianAnimationStatus.empty())statusMessage+=" "+pedestrianAnimationStatus;
 }
 
 bool StorylandLinuxSession::samplePedestrian(size_t index,
     std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry) {
     points.clear();
     if(index>=pedestrians.size()||index>=runtime.pedestrians.size()) {
-        error="Pedestrian pose references an unavailable native actor.";
+        error="The pedestrian is no longer available to animate.";
         return false;
     }
     const auto& actor=pedestrians[index];
     const auto& ped=runtime.pedestrians[index];
     if(ped.model>=pedestrianAssets.size()||ped.scriptHandle>=0) {
-        error="Pedestrian pose requires its original resident model and ambient owner.";
+        error="This pedestrian cannot be animated here because its model is missing or it belongs to a mission.";
         return false;
     }
     pedestrianBlends.resize(pedestrians.size());
@@ -3491,30 +3911,53 @@ bool StorylandLinuxSession::samplePedestrian(size_t index,
             nullptr,&blend.boneFrames);
     }
     const int32_t group=ped.stats.valid?ped.stats.animationGroup:asset.pedStats.animationGroup;
-    blend.allowAimedLocomotion=runtime.extendedAndSaFeatures;
+    if(blend.ambientAnimationGroup!=group) {
+        const float measured=blend.measuredSpeed,forward=blend.movementForward,right=blend.movementRight;
+        blend={};blend.ambientAnimationGroup=group;
+        blend.measuredSpeed=measured;blend.movementForward=forward;blend.movementRight=right;
+    }
+    const bool lawGun=ped.isPolice(vcs())&&ped.weapon<runtime.weapons.size()&&
+        runtime.weapons[ped.weapon].fireType!=0;
+    const bool lawReload=lawGun&&storylandPoliceReloadPose(ped);
+    blend.allowAimedLocomotion=runtime.extendedAndSaFeatures&&!lawGun;
     StorylandNativePoint assailantAim{};
-    const bool hasAssailantAim=storylandVcsPoliceAssailantAimTarget(runtime,pedestrians,index,assailantAim);
+    const bool hasAssailantAim=storylandVcsPoliceAssailantAimTarget(runtime,pedestrians,index,assailantAim)||
+        storylandHalloweenAimTarget(runtime,pedestrians,index,assailantAim);
     const bool combatTarget=ped.hostile||hasAssailantAim;
-    if(!pedestrianAnimation.selectLocomotionGroup(group,error))return false;
+    const bool aimCombat=combatTarget&&(!lawGun||ped.lawCombatAim);
+    if(!pedestrianAnimation.selectLocomotionGroup(group,error)) {
+        if(vcs()&&ped.zombie.active&&group==StorylandBrawnZombie::animationGroup) {
+            if(!pedestrianAnimation.loadAnimationGroup(archive,group,error)||
+               !pedestrianAnimation.selectLocomotionGroup(group,error))return false;
+        } else if(!pedestrianAnimation.selectLocomotionGroup(0,error))return false;
+    }
     const float seconds=animationTime+float(index)*.17f;
     prepareWeaponPose(pedestrianAnimation,blend,runtime,ped.weapon,
-        combatTarget&&ped.health>0,ped.reloading>0,
+        aimCombat&&ped.health>0,ped.reloading>0&&(!lawGun||ped.lawCombatAim||lawReload),
         ped.melee.active?ped.melee.moving:ped.combatSpeed>.15f,
         ped.shotSerial,seconds,group,ped.isPolice(vcs()),ped.melee.sequence);
-    const bool nativeRanged=!vcs()&&ped.ranged.active&&ped.ranged.weapon==ped.weapon&&
-        ped.health>0&&!ped.water.active&&ped.weapon<runtime.weapons.size();
-    blend.weaponAnimationTime=nativeRanged?ped.ranged.time:-1.0f;
+    const bool nativeRanged=ped.ranged.active&&ped.ranged.weapon==ped.weapon&&
+        ped.health>0&&!ped.water.active&&ped.weapon<runtime.weapons.size()&&
+        (!lawGun||ped.lawCombatAim||lawReload);
+    blend.weaponAnimationTime=nativeRanged?ped.ranged.time:ped.melee.active?ped.melee.elapsed:-1.0f;
+    if(ped.weapon<runtime.weapons.size()&&runtime.weapons[ped.weapon].fireType==0)
+        blend.upperActive=ped.melee.active&&pedestrianAnimation.selectWeaponAction(runtime.weapons[ped.weapon],
+            "fire",ped.melee.moving,ped.melee.sequence,group,combatTarget,ped.isPolice(vcs()));
     blend.weaponAnimationWeight=nativeRanged?ped.ranged.blend:1.0f;
     if(nativeRanged) {
         blend.upperActive=true;
         blend.weaponReloading=ped.ranged.reloading;
-        blend.weaponAiming=ped.hostile;
+        blend.weaponAiming=aimCombat&&ped.state==StorylandPedState::Combat;
         if(!pedestrianAnimation.selectWeaponAction(runtime.weapons[ped.weapon],
             ped.ranged.reloading?"reload":"fire",ped.combatSpeed>.15f,
-            ped.melee.sequence,group,ped.hostile,ped.isPolice(false))) {
-            error="The pedestrian's native weapon association is unavailable.";
+            ped.melee.sequence,group,combatTarget,ped.isPolice(vcs()))) {
+            error="The pedestrian weapon animation is unavailable.";
             return false;
         }
+    }
+    if(lawGun&&!ped.lawCombatAim&&!lawReload) {
+        blend.upperActive=false;blend.weaponAiming=false;blend.weaponReloading=false;
+        blend.weaponAimBlend=0;blend.weaponAnimationTime=-1.0f;
     }
     blend.walkSpeed=pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Walk);
     blend.runSpeed=pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Run);
@@ -3537,13 +3980,18 @@ bool StorylandLinuxSession::samplePedestrian(size_t index,
             blend.weaponAimDirectionValid=true;
         }
     }
-    const auto motion=ped.state==StorylandPedState::Dead?StorylandPlayTestMotion::Dead:
+    const float combatVelocity=lawGun?ped.combatSpeed:std::max(ped.combatSpeed,blend.measuredSpeed>=0?blend.measuredSpeed:0.0f);
+    const auto requestedMotion=ped.state==StorylandPedState::Dead?StorylandPlayTestMotion::Dead:
         ped.water.active?storylandPedWaterMotion(vcs(),ped.water,ped.combatSpeed):
         ped.coughTime>0?StorylandPlayTestMotion::Cough:
-        (ped.state==StorylandPedState::Idle||
-            (ped.state==StorylandPedState::Combat&&ped.combatSpeed<.1f))?StorylandPlayTestMotion::Idle:
+        ped.zombie.sprinting&&!ped.melee.active?StorylandPlayTestMotion::Sprint:
         (ped.patrol.running||(ped.state==StorylandPedState::Flee&&(vcs()||!ped.fleeWalking)))?
+            StorylandPlayTestMotion::Run:
+        (ped.state==StorylandPedState::Idle||
+            (ped.state==StorylandPedState::Combat&&combatVelocity<.12f))?StorylandPlayTestMotion::Idle:
+        ped.state==StorylandPedState::Combat&&combatVelocity>=blend.runSpeed*.75f?
             StorylandPlayTestMotion::Run:StorylandPlayTestMotion::Walk;
+    const auto motion=storylandZombieResolvedMotion(ped.zombie.active,requestedMotion,blend.measuredSpeed);
     const auto pairedPose = storylandHeldVictimPose(runtime, StorylandReactionTargetKind::Ambient,
         int32_t(index), ped.stats.modelId, ped.health <= 0 ? ped.pairedDeathPose : StorylandPlayerReactionPose{});
     if (pairedPose.animation >= 0) {
@@ -3551,6 +3999,14 @@ bool StorylandLinuxSession::samplePedestrian(size_t index,
         return pedestrianAnimation.sampleScriptAnimation(asset.model, pairedPose.animation, pairedPose.group,
             pairedPose.seconds, 1, blend, points, error, skinGeometry);
     }
+    if(runtime.busted&&runtime.arrestOfficer==int(index)&&ped.lawArrestTime>=0&&ped.health>0&&!ped.water.active) {
+        const float duration=pedestrianAnimation.retailAnimationDuration(151,0);
+        if(duration>0&&pedestrianAnimation.sampleRetailAnimationId(asset.model,151,
+            std::min(std::max(0.0f,runtime.elapsed-ped.lawArrestTime),std::max(0.0f,duration-.001f)),
+            points,error,0,&blend.boneFrames,StorylandPlayTestMotion::Idle,-1,1,skinGeometry,&blend.poseTransition,4))return true;
+    }
+    if(vcs()&&ped.water.active&&storylandSampleSurfaceSwimmingPose(pedestrianAnimation,
+        asset.model,ped.water,ped.health>0,animationTime,blend,points,error,skinGeometry))return true;
     if(ped.state==StorylandPedState::Dead)
         return pedestrianAnimation.sampleDeathAnimation(asset.model,ped.death.animation,ped.deathTime,
             points,error,&blend.boneFrames,skinGeometry,&blend.poseTransition,
@@ -3579,6 +4035,11 @@ bool StorylandLinuxSession::samplePedestrian(size_t index,
         pedestrianAnimation.sampleRetailAnimationId(asset.model,ped.contact.animation,
             ped.contact.animationTime,points,error,0,&blend.boneFrames,motion,
             blend.locomotionPhase,ped.contact.weight(),skinGeometry,&blend.poseTransition,8))return true;
+    if(!vcs()&&ped.lawCoverDuck&&ped.health>0&&!ped.water.active&&ped.coughTime<=0) {
+        const float duration=pedestrianAnimation.retailAnimationDuration(154,0);
+        if(duration>0&&pedestrianAnimation.sampleCrouchPose(asset.model,154,0,
+            std::max(0.0f,duration-.001f),1,blend,points,error,skinGeometry))return true;
+    }
     if(ped.extendedCrouchBlend>0&&ped.health>0&&!ped.water.active&&ped.coughTime<=0&&
         ped.weapon<runtime.weapons.size()) {
         const auto& weapon=runtime.weapons[ped.weapon];
@@ -3591,6 +4052,10 @@ bool StorylandLinuxSession::samplePedestrian(size_t index,
         if(pedestrianAnimation.sampleCrouchPose(asset.model,animationId,animationGroup,elapsed,
             ped.extendedCrouchBlend,blend,points,error,skinGeometry))return true;
     }
+    if(ped.state==StorylandPedState::Idle&&ped.health>0&&!ped.water.active&&ped.coughTime<=0&&
+        !ped.hostile&&!ped.fleeActive&&!ped.melee.active&&!ped.ranged.active&&
+        storylandSamplePedRoutinePose(pedestrianAnimation,asset.model,ped.routine,vcs(),
+            animationTime,blend,points,error,skinGeometry))return true;
     return pedestrianAnimation.sampleTree(asset.model,motion,seconds,blend,points,error,skinGeometry);
 }
 
@@ -3626,8 +4091,9 @@ bool StorylandLinuxSession::sampleMissionCharacterBasePose(int32_t handle,
             pairedPose.seconds, 1, blend, points, error, skinGeometry);
     }
     const auto fall=environment.vcsPedFalls.find(handle);
-    if(vcs()&&character.alive&&character.health>0&&fall!=environment.vcsPedFalls.end())
-        return storylandVcsCarjackedContinuation(fall->second)?
+    if(character.alive&&character.health>0&&fall!=environment.vcsPedFalls.end()&&
+        storylandVehicleFallSupported(fall->second,vcs()))
+        return storylandCarjackedContinuation(fall->second,vcs())?
             storylandSampleVcsCarjackedContinuation(pedestrianAnimation,asset.model,runtime,vehicles,
                 fall->second,{character.x,character.y,character.z},character.heading+90,
                 animationTime,blend,points,error,skinGeometry):
@@ -3635,6 +4101,9 @@ bool StorylandLinuxSession::sampleMissionCharacterBasePose(int32_t handle,
             fall->second.time,points,error,0,&blend.boneFrames,StorylandPlayTestMotion::Idle,
             -1,1,skinGeometry,&blend.poseTransition,
             storylandVcsPedFallPoseBlend(fall->second,character.alive&&character.health>0));
+    if(vcs()&&combat.water.active&&storylandSampleSurfaceSwimmingPose(pedestrianAnimation,
+        asset.model,combat.water,character.alive&&character.health>0,
+        animationTime,blend,points,error,skinGeometry))return true;
     if(!character.alive||character.health<=0) {
         const float elapsed=character.deathRecorded?
             float(environment.gameMilliseconds-character.deathStartedAt)*.001f:0.0f;
@@ -3663,8 +4132,13 @@ bool StorylandLinuxSession::sampleMissionCharacterBasePose(int32_t handle,
         !pedestrianAnimation.selectLocomotionGroup(0,error))return false;
     blend.measuredSpeed = character.movementSpeed;
     prepareWeaponPose(pedestrianAnimation, blend, runtime, combat.weapon, aiming,
-        combat.reloading > 0, character.walkingToTarget, combat.shotSerial,
+        combat.reloading > 0, combat.melee.active?combat.melee.moving:character.walkingToTarget, combat.shotSerial,
         animationTime, locomotionGroup, character.type == 6, combat.melee.sequence);
+    if(combat.weapon<runtime.weapons.size()&&runtime.weapons[combat.weapon].fireType==0) {
+        blend.weaponAnimationTime=combat.melee.active?combat.melee.elapsed:-1.0f;
+        blend.upperActive=combat.melee.active&&pedestrianAnimation.selectWeaponAction(runtime.weapons[combat.weapon],
+            "fire",combat.melee.moving,combat.melee.sequence,locomotionGroup,aiming,character.type==6);
+    }
     blend.walkSpeed = pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Walk);
     blend.runSpeed = pedestrianAnimation.locomotionSpeed(StorylandPlayTestMotion::Run);
     blend.weaponAimDirectionValid = false;
@@ -3753,7 +4227,8 @@ bool StorylandLinuxSession::sampleMissionCharacterBasePose(int32_t handle,
         return pedestrianAnimation.sampleScriptAnimation(asset.model, character.animationId,
             character.animationGroup, environment.characterAnimationTime(handle, character.animationStartedAt),
             character.animationBlend, blend, points, error, skinGeometry,
-            vcs() ? motion : StorylandPlayTestMotion::Idle, blend.locomotionPhase);
+            vcs() ? motion : StorylandPlayTestMotion::Idle, blend.locomotionPhase,
+            character.vcsOpcodePartialGroup==character.animationGroup && character.vcsOpcodePartialAnimation==character.animationId);
     }
     if (combat.gravityPositionValid && (!combat.grounded || combat.landingTime > 0)) {
         if(vcs()) {
@@ -3776,7 +4251,6 @@ bool StorylandLinuxSession::sampleMissionCharacterBasePose(int32_t handle,
 }
 
 void StorylandLinuxSession::updateCombatPoseAnchors() {
-    storylandAdvanceVcsCarjackVictims(pedestrianAnimation,runtime,vehicles,playerPosition);
     runtime.playerHeadValid = runtime.playerTorsoValid = runtime.playerShoulderValid = false;
     runtime.playerMuzzleValid = false;
     const auto muzzle = [&](const StorylandPlayTestAsset& asset,
@@ -3857,7 +4331,7 @@ void StorylandLinuxSession::updateCombatPoseAnchors() {
     if (runtime.health > 0 && runtime.occupiedVehicle < 0 &&
         runtime.vehicleAction == StorylandVehicleAction::None) {
         const bool continuation=runtime.playerJetSkiFallActive&&
-            storylandVcsCarjackedContinuation(runtime.playerJetSkiFall);
+            storylandCarjackedContinuation(runtime.playerJetSkiFall,vcs());
         StorylandAnimationBlendState query;
         if(continuation)query=playerBlend;
         auto& anchorBlend=continuation?query:playerBlend;
@@ -3881,6 +4355,7 @@ void StorylandLinuxSession::updateCombatPoseAnchors() {
         runtime.playerMuzzleValid = standingValid&&muzzle(player,anchorBlend,standingFrame,
             runtime.equippedWeapon,runtime.playerMuzzle);
     }
+    storylandCaptureAmbientDriverAnchors(runtime,vehicles,pedestrianAssets,pedestrianAnimation,animationTime);
     for(size_t index=0;index<runtime.pedestrians.size();++index) {
         auto& ped=runtime.pedestrians[index];
         ped.headValid=ped.torsoValid=ped.nativeRootValid=ped.weaponMuzzleValid=false;
@@ -4007,6 +4482,14 @@ void StorylandLinuxSession::updateCombatPoseAnchors() {
     }
 }
 
+void StorylandLinuxSession::synchronizeHalloweenHydrants() {
+    std::string error;
+    if (!halloweenHydrants.update(active() && runtime.cheats.halloween, archive, error))
+        pedestrianAnimationStatus = error;
+    for (auto& area : areas)
+        if (area->setHalloweenHydrants(halloweenHydrants.active())) ++sceneryRevision;
+}
+
 bool StorylandLinuxSession::refreshNativeScenery(std::string& error) {
     auto scenery=std::make_unique<StorylandArchiveBrowser>();
     StorylandNativeSceneryReport report;
@@ -4040,7 +4523,7 @@ bool StorylandLinuxSession::applyBuildingSwaps(std::string& error) {
             });
             if(instance!=instances.end()&&instance->modelId==entry.second.replacementModel)continue;
             if (!archive.replaceBuildingModel(entry.first,entry.second.replacementModel)) {
-                error = "Building swap references an unavailable native instance.";
+                error = "The building to replace is no longer on the map.";
                 return false;
             }
             nativeSceneryNeedsRefresh=true;
@@ -4066,8 +4549,10 @@ bool StorylandLinuxSession::applyBuildingSwaps(std::string& error) {
     if(refresh&&!refreshNativeScenery(error))return false;
     if(refresh)environment.nativeObjectVisibilityChanged=true;
     if(refresh||environment.nativeObjectVisibilityChanged) {
+        const StorylandArchiveBrowser* scenery=nullptr;
+        for(const auto& area:areas)if(area->hasNativeScenery()) {scenery=area.get();break;}
         for(const auto& area:areas)
-            if(!storylandApplyNativeObjectVisibility(*area,archive,environment.invisibleNativeObjects,error))
+            if(!storylandApplyNativeObjectVisibility(*area,archive,environment.invisibleNativeObjects,error,scenery))
                 return false;
         environment.nativeObjectVisibilityChanged=false;
     }

@@ -12,7 +12,7 @@ function(storyland_stage_pc_artwork target)
     endif()
     foreach(artwork IN LISTS artwork_files)
         if(NOT artwork MATCHES "^[A-Za-z0-9_./-]+$" OR
-            NOT artwork MATCHES "\\.xtx$" OR
+            NOT artwork MATCHES "\\.(xtx|txd)$" OR
             artwork MATCHES "(^|/)\\.\\.(/|$)" OR IS_ABSOLUTE "${artwork}" OR
             NOT EXISTS "${artwork_directory}/${artwork}" OR
             IS_DIRECTORY "${artwork_directory}/${artwork}")

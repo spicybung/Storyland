@@ -9,11 +9,14 @@ inline double storylandSimulationFrameSeconds(StorylandPlayFrameMode mode) {
     return mode == StorylandPlayFrameMode::Fps30 ? 1.0 / 30.0 : 1.0 / 60.0;
 }
 
-inline double storylandPresentationFrameSeconds(StorylandPlayFrameMode mode) {
+inline double storylandPresentationFrameSeconds(StorylandPlayFrameMode mode, bool disableFrameLimiter=false) {
+    if(disableFrameLimiter)return 0.0;
     return mode == StorylandPlayFrameMode::Fps60Hz120 ? 1.0 / 120.0 : storylandSimulationFrameSeconds(mode);
 }
 
-inline int storylandPresentationSwapInterval(StorylandPlayFrameMode mode, double refreshRate) {
+inline int storylandPresentationSwapInterval(StorylandPlayFrameMode mode, double refreshRate,
+    bool disableFrameLimiter=false) {
+    if(disableFrameLimiter)return 0;
     if (!std::isfinite(refreshRate) || refreshRate < 1) return 0;
     const double ratio = refreshRate * storylandPresentationFrameSeconds(mode);
     if (ratio < 1) return 1;

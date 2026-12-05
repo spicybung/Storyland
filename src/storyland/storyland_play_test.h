@@ -1,4 +1,6 @@
 #pragma once
+#include "src/storyland/storyland_psychic_controls.h"
+#include "src/storyland/storyland_halloween_appearance.h"
 #include "src/leeds/leeds_vehicle.h"
 #include "src/leeds/leeds_ped_stats.h"
 #include "src/storyland/storyland_weapon_types.h"
@@ -19,6 +21,16 @@
 
 enum class StorylandPlayTestMotion { Idle, Walk, Run, Sprint, Jump, Fall, Land, Cough, Dead, SwimIdle, Swim, SwimFast, Drown };
 
+inline StorylandPlayTestMotion storylandZombieResolvedMotion(bool zombie,
+    StorylandPlayTestMotion requested, float measuredSpeed) {
+    if (!zombie || !std::isfinite(measuredSpeed) || measuredSpeed < 0.0f || measuredSpeed >= 0.06f)
+        return requested;
+    if (requested == StorylandPlayTestMotion::Walk || requested == StorylandPlayTestMotion::Run ||
+        requested == StorylandPlayTestMotion::Sprint)
+        return StorylandPlayTestMotion::Idle;
+    return requested;
+}
+
 bool storylandNativeModelAvailable(const StorylandDtzArchive& archive, int32_t model);
 bool storylandValidateSpecialModelAsset(const StorylandDtzArchive& archive, int32_t model,
     const std::string& name, std::string& error);
@@ -37,6 +49,7 @@ struct StorylandAnimationBlendState {
     float startedAt = 0;
     float duration = 0.24f;
     bool initialized = false;
+    int32_t ambientAnimationGroup = -1;
     float speed = 0;
     float measuredSpeed = -1;
     float nativeMoveRatio=-1,nativeSprintWeight=-1;
@@ -55,6 +68,8 @@ struct StorylandAnimationBlendState {
     float upperStartedAt = 0;
     bool upperActive = false;
     float actionStartedAt = 0;
+    float presentationTime = -1;
+    float waterDeathStartedAt = -1, waterDeathAnimationTime = 0;
     bool weaponAiming=false,weaponReloading=false;
     bool allowAimedLocomotion=false;
     float weaponAnimationTime=-1,weaponAnimationWeight=1;
@@ -176,18 +191,20 @@ public:
         StorylandPlayTestMotion baseMotion=StorylandPlayTestMotion::Idle,float basePhase=-1,
         float associationWeight=1,bool skinGeometry=true,StorylandAnimationTransition* transition=nullptr,
         float blendRate=8,int32_t associationFlags=-1,float transitionSeconds=-1,
-        bool retainAuthoredRoot=false);
+        bool retainAuthoredRoot=false,bool forceNativePartial=false);
     bool sampleDeathAnimation(const StorylandModelFile& model,int32_t animationId,float seconds,
         std::vector<StorylandModelPoint>& points,std::string& error,
         std::vector<std::array<float,16>>* frames=nullptr,bool skinGeometry=true,
-        StorylandAnimationTransition* transition=nullptr,float blendRate=4,float speed=1);
+        StorylandAnimationTransition* transition=nullptr,float blendRate=4,float speed=1,
+        float presentationSeconds=-1);
     bool sampleScriptAnimation(const StorylandModelFile& model,int32_t animationId,int32_t group,
         float seconds,float weight,StorylandAnimationBlendState& blend,
-        std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry=true);
+        std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry=true,
+        bool forceNativePartial=false);
     bool sampleScriptAnimation(const StorylandModelFile& model,int32_t animationId,int32_t group,
         float seconds,float weight,StorylandAnimationBlendState& blend,
         std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry,
-        StorylandPlayTestMotion baseMotion,float basePhase);
+        StorylandPlayTestMotion baseMotion,float basePhase,bool forceNativePartial=false);
     bool sampleCrouchPose(const StorylandModelFile& model,int32_t animationId,int32_t group,
         float seconds,float weight,StorylandAnimationBlendState& blend,
         std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry=true);
@@ -197,7 +214,8 @@ public:
         const std::string& clipName,float seconds,bool loop,
         std::vector<StorylandModelPoint>& points,std::string& error,
         std::vector<std::array<float,16>>* frames=nullptr,
-        bool preserveRootVertical=false);
+        bool preserveRootVertical=false,StorylandAnimationTransition* transition=nullptr,
+        float transitionTime=0.0f);
     bool sampleExternalClimbPose(const StorylandModelFile& model,StorylandAnimFile& external,
         const std::string& clipName,float seconds,bool loop,float sampleTime,
         StorylandAnimationBlendState& blend,std::vector<StorylandModelPoint>& points,std::string& error);
@@ -235,10 +253,12 @@ private:
     std::map<uint32_t,uint32_t> vehicleAnimationGroups;
     bool playerAnimation=false,fullBodyAction=false,weaponUsesArmAim=false;
     bool weaponUsesMovingAim=false,weaponUsesRocketLocomotion=false,weaponIsMelee=false;
+    bool reloadUsesAimHold=false;
     uint32_t sprint=UINT32_MAX;
     int locomotionGroup=-1;
     float aimPoseTime=0,firePoseStart=0,firePoseEnd=0,reloadDuration=1;
     uint32_t aimAction=UINT32_MAX;
+    uint16_t upperAssociationFlags=0,aimAssociationFlags=0;
     StorylandAnimFile animation;
     StorylandAnimFile secondaryAnimation;
     StorylandAnimFile upperAnimation;
@@ -267,6 +287,9 @@ struct StorylandPlayTestInput {
     int acceleratorPressure = -1, brakePressure = -1;
     float bikeLean=0;
     bool pcControls=false, grab=false, scopeToggle=false, cancelAim=false;
+    bool grabCharge=false,grabQuickStrike=false,grabBodyStrike=false;
+    StorylandPsychicInput psychic;
+    bool weaponFireHeld=false,weaponAimHeld=false;
     std::array<uint8_t,2> vehiclePedalPressures() const {
         if(acceleratorPressure>=0 && brakePressure>=0)
             return {uint8_t(std::clamp(acceleratorPressure,0,255)),
@@ -306,6 +329,7 @@ struct StorylandPlayTestCameraInput {
     bool up = false, down = false, left = false, right = false, refocus = false;
     bool freeAim = false;
     float yawDelta = 0, pitchDelta = 0;
+    bool suspended = false, activity = false;
 };
 // A reflected view keeps WASD, camera orbit and the analog stick aligned with the screen.
 inline void storylandInvertPlayControls(StorylandPlayTestInput& player,
@@ -331,11 +355,14 @@ struct StorylandPlayTestAsset {
     std::string name;
     std::vector<RgbaImage> images;
     std::vector<std::string> textureNames;
+    StorylandPedSkinTextures halloweenSkinTextures;
     uint64_t geometryIdentity = 0;
     std::vector<uint32_t> materialColors;
 };
 bool storylandLoadPlayTestVehicle(const StorylandDtzArchive& archive,uint32_t modelId,
     StorylandPlayTestAsset& asset,std::string& error);
+bool storylandLoadAmbientPlaneAssets(const StorylandDtzArchive& archive,
+    std::vector<StorylandPlayTestAsset>& assets, std::string& error);
 bool storylandLoadPlayTestPopulation(const StorylandDtzArchive& archive,
     const StorylandModelFile& player, const std::string& playerName,
     std::vector<StorylandPlayTestAsset>& pedestrians,

@@ -217,7 +217,7 @@ bool StorylandModelFile::parseManhuntPsp() {
         if (!buildPspNativeVertexLayout(flags, layout) || !strips || strips > 4096 || !vertices ||
             vertices > 10000000)
             continue;
-        if (buffer != 0x50 + strips * 0x20 || uint64_t(buffer) + uint64_t(vertices) * layout.stride != size ||
+        if (buffer < 0x50 + strips * 0x20 || uint64_t(buffer) + uint64_t(vertices) * layout.stride > size ||
             !modelRangeFits(header, size, payloadEnd))
             continue;
         uint32_t sum = 0;
@@ -277,8 +277,13 @@ bool StorylandModelFile::parseManhuntPsp() {
                 points.push_back(point);
                 StorylandModelTexcoord uv;
                 if (layout.uvOffset != SIZE_MAX) {
-                    uv.u = data[row + layout.uvOffset] / 128.f * us;
-                    uv.v = data[row + layout.uvOffset + 1] / 128.f * vs;
+                    if (layout.uvFormat == 3u) {
+                        uv.u = modelReadF32(data, row + layout.uvOffset) * us;
+                        uv.v = modelReadF32(data, row + layout.uvOffset + 4) * vs;
+                    } else {
+                        uv.u = data[row + layout.uvOffset] / 128.f * us;
+                        uv.v = data[row + layout.uvOffset + 1] / 128.f * vs;
+                    }
                 }
                 texcoords.push_back(uv);
                 StorylandModelSkinWeights weights;
@@ -290,7 +295,7 @@ bool StorylandModelFile::parseManhuntPsp() {
                     std::stable_sort(order.begin(), order.end(),
                                      [](const auto &a, const auto &b) { return a.first > b.first; });
                     for (const auto &item : order) {
-                        if (!item.first || weights.influenceCount == 4)
+                        if (!item.first || weights.influenceCount == StorylandModelSkinWeights::MaxInfluences)
                             continue;
                         const uint32_t token = data[descriptor + 0x18 + item.second];
                         const uint32_t id = token < mesh.palette.size() ? mesh.palette[token] : 0xFFFFFFFFu;
@@ -314,13 +319,21 @@ bool StorylandModelFile::parseManhuntPsp() {
                                                                          : 0xFFFFFFFFu);
                 StorylandModelPrelight color;
                 if (layout.colorOffset != SIZE_MAX) {
+                    if (layout.colorFormat == 7u) {
+                        color.red = data[row + layout.colorOffset];
+                        color.green = data[row + layout.colorOffset + 1];
+                        color.blue = data[row + layout.colorOffset + 2];
+                        color.alpha = data[row + layout.colorOffset + 3];
+                        color.encoding = StorylandPrelightEncoding::Rgba8888;
+                    } else {
                     const uint16_t packed = modelReadU16(data, row + layout.colorOffset);
                     color.red = uint8_t((packed & 31) * 255 / 31);
                     color.green = uint8_t(((packed >> 5) & 31) * 255 / 31);
                     color.blue = uint8_t(((packed >> 10) & 31) * 255 / 31);
                     color.alpha = (packed & 0x8000) ? 255 : 0;
-                    color.fileOffset = uint32_t(row + layout.colorOffset);
                     color.encoding = StorylandPrelightEncoding::Psp5551;
+                    }
+                    color.fileOffset = uint32_t(row + layout.colorOffset);
                     color.valid = true;
                 }
                 prelights.push_back(color);

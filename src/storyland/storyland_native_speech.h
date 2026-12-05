@@ -14,7 +14,7 @@ struct StorylandSpeechRange {
     uint16_t model,event,variant,first,count;
 };
 inline constexpr StorylandSpeechRange StorylandVcsSpeechRanges[]={
-#include "src/re/reVCS/audio/storyland_vcs_speech_data.inc"
+#include "src/re/reVCS/audio/SpeechData.inc"
 };
 inline const StorylandSpeechRange* storylandVcsSpeechRange(uint16_t model,uint16_t event,unsigned variant=0) {
     const auto find=[&](unsigned selected)->const StorylandSpeechRange* {

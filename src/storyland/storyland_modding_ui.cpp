@@ -1,6 +1,7 @@
 #include "src/storyland/storyland_modding_ui.h"
 #include "src/storyland/storyland_scm_workbench.h"
 #include "src/storyland/storyland_dyom.h"
+#include "src/storyland/storyland_dyom_authoring.h"
 #include "imgui.h"
 #include "vendors/nlohmann/json.hpp"
 
@@ -93,12 +94,12 @@ const char* operandKindName(StorylandScmOperandKind kind) {
 
 const char* entityLabel(StorylandDyomEntityKind kind) {
     switch (kind) {
-    case StorylandDyomEntityKind::Actor: return "Actor";
+    case StorylandDyomEntityKind::Actor: return "Character";
     case StorylandDyomEntityKind::Vehicle: return "Vehicle";
     case StorylandDyomEntityKind::Object: return "Object";
     case StorylandDyomEntityKind::Pickup: return "Pickup";
     }
-    return "Entity";
+    return "Item";
 }
 
 const char* objectiveLabel(StorylandDyomObjectiveKind kind) {
@@ -107,7 +108,7 @@ const char* objectiveLabel(StorylandDyomObjectiveKind kind) {
     case StorylandDyomObjectiveKind::ReachPointOnFoot: return "Reach checkpoint on foot";
     case StorylandDyomObjectiveKind::ReachPointInVehicle: return "Drive to checkpoint";
     case StorylandDyomObjectiveKind::EnterVehicle: return "Enter vehicle";
-    case StorylandDyomObjectiveKind::DefeatActor: return "Defeat actor";
+    case StorylandDyomObjectiveKind::DefeatActor: return "Defeat character";
     case StorylandDyomObjectiveKind::DestroyVehicle: return "Destroy vehicle";
     case StorylandDyomObjectiveKind::CollectPickup: return "Collect pickup";
     case StorylandDyomObjectiveKind::Wait: return "Wait";
@@ -138,7 +139,24 @@ bool positionFields(StorylandDyomPosition& position, const StorylandModdingServi
     }
     ImGui::EndDisabled();
     if (!services.playerAvailable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Start Play Test to capture a position from the world.");
+        ImGui::SetTooltip("Choose Play > Test to use a position from the map.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!services.selectedMapModelAvailable);
+    if (ImGui::Button("Use map selection position")) {
+        position.x = services.selectedMapPlacement[0];
+        position.y = services.selectedMapPlacement[1];
+        position.z = services.selectedMapPlacement[2];
+        if (includeHeading) position.heading = services.selectedMapPlacement[3];
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Select an item in the Viewer or Live Test map, then copy its position here. Check that the position is on walkable ground.");
+    if (services.focusMapPosition) {
+        ImGui::SameLine();
+        if (ImGui::Button("Show on map"))
+            services.focusMapPosition({position.x, position.y, position.z, position.heading});
+    }
     return changed;
 }
 
@@ -152,7 +170,7 @@ std::filesystem::path defaultProjectPath(const StorylandModdingServices& service
 }
 
 struct StorylandModdingUi::Workspace {
-    enum class Action { None, LoadScm, ImportPatch, RevertScm, NewDyom, LoadDyom };
+    enum class Action { None, LoadScm, ImportPatch, RevertScm, NewDyom, NewDyomStarter, LoadDyom };
     struct Revision {
         StorylandDyomProject project;
         uint64_t number = 0;
@@ -165,6 +183,16 @@ struct StorylandModdingUi::Workspace {
     bool focusScm = false;
     bool focusDyom = false;
     bool dyomInitialized = false;
+    bool dyomHasSavedFile = false;
+    bool dyomContinuousEdit = false;
+    bool dyomReturnAfterPreview = false;
+    bool dyomKeepEditorOpen = false;
+    bool selectDyomPage = true;
+    StorylandDyomEditorPage requestedDyomPage = StorylandDyomEditorPage::Overview;
+    ImGuiTextFilter dyomEntityFilter, dyomObjectiveFilter;
+    std::string dyomModelFilter;
+    int dyomEntityIdEditingIndex = -1;
+    std::string dyomEntityIdDraft, dyomEntityIdSource;
     std::string scmPath, scmOutputPath, scmPatchPath, scmTextPath;
     std::string dyomPath, dyomSaveAsPath, scmStatus, dyomStatus;
     bool scmError = false, dyomError = false;
@@ -185,6 +213,7 @@ struct StorylandModdingUi::Workspace {
     size_t selectedVoiceProfile = 0;
     int selectedVoiceLanguage = 0;
     std::string selectedVoiceLine, selectedVoiceEmotion, voiceStatus;
+    std::string voiceReferenceSelection, voiceReferencePath, voiceReferenceLoaded;
     bool voiceError = false;
     Action pending = Action::None;
     std::filesystem::path pendingPath;
@@ -222,6 +251,29 @@ struct StorylandModdingUi::Workspace {
         scmIssues.clear();
     }
 
+    void requestDyomPage(StorylandDyomEditorPage page) {
+        requestedDyomPage = page;
+        selectDyomPage = true;
+    }
+
+    void refreshDyomChecks(const StorylandModdingServices& services) {
+        dyomIssues = storylandValidateDyomProject(dyom, true);
+        if (!services.gameLoaded || !services.vcs || !services.dyomModelMatchesKind) return;
+        for (size_t index = 0; index < dyom.entities.size(); ++index) {
+            const auto& entity = dyom.entities[index];
+            if (entity.model <= 0 || services.dyomModelMatchesKind(entity.model, entity.kind)) continue;
+            dyomIssues.push_back({"entities[" + std::to_string(index) + "].model",
+                "Choose a " + std::string(entityLabel(entity.kind)) + " model from the loaded game.", false});
+        }
+    }
+
+    void goToDyomIssue(const StorylandDyomIssue& issue) {
+        const auto location = storylandDyomIssueLocation(issue.field);
+        if (location.page == StorylandDyomEditorPage::Entities) selectedEntity = location.index;
+        if (location.page == StorylandDyomEditorPage::Objectives) selectedObjective = location.index;
+        requestDyomPage(location.page);
+    }
+
     void initializeDyom(const StorylandModdingServices& services) {
         dyom = {};
         if (services.playerAvailable) {
@@ -230,6 +282,9 @@ struct StorylandModdingUi::Workspace {
         }
         dyomPath = defaultProjectPath(services).u8string();
         dyomInitialized = true;
+        dyomHasSavedFile = false;
+        dyomContinuousEdit = false;
+        requestDyomPage(StorylandDyomEditorPage::Overview);
         dyomRevision = ++nextDyomRevision;
         savedDyomRevision = dyomRevision;
         undoDyom.clear();
@@ -248,7 +303,7 @@ struct StorylandModdingUi::Workspace {
         std::string error;
         if (action == Action::LoadScm) {
             StorylandScmWorkbench candidate;
-            if (!candidate.load(path, error)) {
+            if (!candidate.load(path, error, services.vcsOpcodePlatform)) {
                 scmResult(false, error, {});
                 return;
             }
@@ -270,8 +325,13 @@ struct StorylandModdingUi::Workspace {
             scm.revert();
             changedScm();
             scmResult(true, {}, "Restored the opened SCM bytes.");
-        } else if (action == Action::NewDyom) {
+        } else if (action == Action::NewDyom || action == Action::NewDyomStarter) {
             initializeDyom(services);
+            if (action == Action::NewDyomStarter) {
+                dyom = storylandDyomCheckpointStarter(dyom.player.position);
+                dyomRevision = ++nextDyomRevision;
+                dyomStatus = "Checkpoint starter created. Check its position on the map, then play.";
+            }
         } else if (action == Action::LoadDyom) {
             StorylandDyomProject candidate;
             if (!storylandLoadDyomProject(path, candidate, error)) {
@@ -281,6 +341,9 @@ struct StorylandModdingUi::Workspace {
             dyom = std::move(candidate);
             dyomPath = path.u8string();
             dyomInitialized = true;
+            dyomHasSavedFile = true;
+            dyomContinuousEdit = false;
+            requestDyomPage(StorylandDyomEditorPage::Overview);
             dyomRevision = ++nextDyomRevision;
             savedDyomRevision = dyomRevision;
             undoDyom.clear();
@@ -294,7 +357,7 @@ struct StorylandModdingUi::Workspace {
     void drawPending(const StorylandModdingServices& services) {
         if (pending == Action::None) return;
         const bool scmAction = pending == Action::LoadScm || pending == Action::RevertScm;
-        const bool dyomAction = pending == Action::NewDyom || pending == Action::LoadDyom;
+        const bool dyomAction = pending == Action::NewDyom || pending == Action::NewDyomStarter || pending == Action::LoadDyom;
         const bool needsDecision = (scmAction && unsavedScm()) || (dyomAction && unsavedDyom());
         if (!needsDecision) {
             perform(services);
@@ -365,13 +428,13 @@ struct StorylandModdingUi::Workspace {
             return;
         }
         const auto& instruction = *found;
-        ImGui::Text("%s | opcode %04X%s | %zu bytes", hexOffset(instruction.offset).c_str(),
+        ImGui::Text("%s | command %04X%s | %zu bytes", hexOffset(instruction.offset).c_str(),
             unsigned(instruction.opcode), instruction.inverted ? " (NOT)" : "", instruction.end - instruction.offset);
         ImGui::TextWrapped("%s", instruction.text.c_str());
         ImGui::TextWrapped("Bytes: %s", instruction.hex.c_str());
         if (!instruction.diagnostic.empty())
             ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "%s", instruction.diagnostic.c_str());
-        if (ImGui::Button("Copy instruction")) ImGui::SetClipboardText(instruction.text.c_str());
+        if (ImGui::Button("Copy command")) ImGui::SetClipboardText(instruction.text.c_str());
         ImGui::SameLine();
         if (ImGui::Button("Find jumps here")) references = scm.referencesTo(instruction.offset);
         if (ImGui::BeginTable("Operands", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
@@ -459,7 +522,7 @@ struct StorylandModdingUi::Workspace {
             return;
         }
         ImGui::Separator();
-        ImGui::Text("%s | %zu bytes | %zu script ranges%s",
+        ImGui::Text("%s | %zu bytes | %zu scripts%s",
             scm.dialect() == StorylandScmDialect::Vcs ? "VCS" : "LCS", scm.bytes().size(),
             scm.scopes().size(), scm.dirty() ? " | modified" : "");
         ImGui::TextWrapped("%s", scm.sourcePath().u8string().c_str());
@@ -481,9 +544,9 @@ struct StorylandModdingUi::Workspace {
         ImGui::BeginDisabled(!scm.dirty());
         if (ImGui::Button("Revert to opened file")) request(Action::RevertScm);
         ImGui::EndDisabled(); ImGui::SameLine();
-        if (ImGui::Button("Validate SCM")) {
+        if (ImGui::Button("Check SCM")) {
             const bool valid = scm.validate(scmIssues);
-            scmResult(valid, "Validation found issues listed below.", "All decoded script ranges and edited operands validated.");
+            scmResult(valid, "The check found the problems listed below.", "All decoded script ranges and edited operands validated.");
         }
         scopeFilter.Draw("Find script", 250);
         const auto& scopes = scm.scopes();
@@ -559,7 +622,7 @@ struct StorylandModdingUi::Workspace {
             }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("%zu matching instructions | native decoding does not imply engine support for every opcode", visibleCount);
+        ImGui::TextDisabled("%zu matching commands | Some commands can be viewed but cannot run in Storyland yet.", visibleCount);
         if (ImGui::BeginTabBar("SCM inspection")) {
             if (ImGui::BeginTabItem("Instruction")) {
                 drawScmInstruction();
@@ -675,6 +738,66 @@ bool StorylandModdingUi::Workspace::drawCharacterVoices(const StorylandModdingSe
     ImGui::TextWrapped("Accent direction: %s", profile->accentDirection.data());
     ImGui::TextWrapped("Performance: %s", profile->performanceDirection.data());
 
+    if (services.missionVoiceSetupInfo) {
+        const auto setup = services.missionVoiceSetupInfo(profile->id, language);
+        if (ImGui::CollapsingHeader("Chatterbox setup", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::TextWrapped("%s", setup.message.c_str());
+            ImGui::BeginDisabled(services.missionVoiceBusy || !services.openMissionVoiceSetup);
+            if (ImGui::Button("Open Chatterbox setup")) {
+                std::string error;
+                voiceError = !services.openMissionVoiceSetup(error);
+                voiceStatus = voiceError ? error :
+                    "Setup opened. When it finishes, choose Check setup.";
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(services.missionVoiceBusy || !services.checkMissionVoiceSetup);
+            if (ImGui::Button("Check setup")) {
+                voiceError = !services.checkMissionVoiceSetup(profile->id, language);
+                voiceStatus = voiceError ? "The voice player could not start the setup check." : "";
+            }
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("Setup installs Chatterbox and its models. Check setup loads the model and checks the recording for this character and language.");
+            const std::string selection = std::string(profile->id) + ":" + std::string(language);
+            const std::string savedReference = setup.referencePath.u8string();
+            if (voiceReferenceSelection != selection ||
+                (voiceReferenceLoaded != savedReference && voiceReferencePath == voiceReferenceLoaded)) {
+                voiceReferenceSelection = selection;
+                voiceReferencePath = savedReference;
+                voiceReferenceLoaded = savedReference;
+            }
+            ImGui::BeginDisabled(services.missionVoiceBusy);
+            ImGui::SetNextItemWidth(std::max(240.0f, ImGui::GetContentRegionAvail().x - 100.0f));
+            textField<32768>("Reference WAV", voiceReferencePath);
+            if (services.chooseFile) {
+                if (ImGui::Button("Browse recording")) {
+                    const auto path = services.chooseFile(StorylandModdingFileKind::VoiceReference, false);
+                    if (!path.empty()) voiceReferencePath = path.u8string();
+                }
+                ImGui::SameLine();
+            }
+            ImGui::BeginDisabled(!services.bindMissionVoiceReference || voiceReferencePath.empty());
+            if (ImGui::Button("Use recording for this language")) {
+                std::string error;
+                voiceError = !services.bindMissionVoiceReference(profile->id, language,
+                    std::filesystem::u8path(voiceReferencePath), error);
+                voiceStatus = voiceError ? error :
+                    "Recording saved. Choose Check setup or Preview voice.";
+                if (!voiceError) voiceReferenceLoaded = voiceReferencePath;
+            }
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("Use a clear recording of this character: mono, 16-bit WAV, 1 to 30 seconds. You can use a different recording for English and Russian. Setup also lets you choose one recording for both languages.");
+            if (ImGui::TreeNode("Setup files")) {
+                ImGui::TextWrapped("Folder: %s", setup.runtimeDirectory.u8string().c_str());
+                ImGui::TextWrapped("Settings: %s", setup.configurationPath.u8string().c_str());
+                ImGui::TextWrapped("Python: %s", setup.pythonPath.u8string().c_str());
+                ImGui::TreePop();
+            }
+        }
+    }
+    ImGui::Separator();
+
     const auto* line = storylandFindMissionVoiceLine(selectedVoiceLine);
     if (!line || line->profileId != profile->id || line->language != language) {
         line = nullptr;
@@ -727,8 +850,8 @@ bool StorylandModdingUi::Workspace::drawCharacterVoices(const StorylandModdingSe
     ImGui::TextWrapped("Dialogue: %s", prepared.text.data());
     ImGui::Text("Voice directions: rate %.2fx | pitch %+.2f semitones | energy %.2f | roughness %.2f",
         prepared.speakingRateMultiplier, prepared.pitchOffsetSemitones, prepared.energy, prepared.roughness);
-    ImGui::TextDisabled("Applied controls depend on the selected speech engine.");
-    ImGui::TextWrapped("Only complete catalogue lines can be requested. Add new wording to the voice catalogue and rebuild before using it for speech.");
+    ImGui::TextWrapped("Chatterbox applies rate, pitch and energy. Roughness is not supported by Chatterbox.");
+    ImGui::TextWrapped("Choose a complete line from the list. To add new dialogue, update the voice list and rebuild Storyland.");
 
     if (ImGui::Button("Copy voice request")) {
         const nlohmann::json document = {
@@ -742,7 +865,7 @@ bool StorylandModdingUi::Workspace::drawCharacterVoices(const StorylandModdingSe
                 {"energy", prepared.energy}, {"roughness", prepared.roughness}}}
         };
         ImGui::SetClipboardText(document.dump(2).c_str());
-        voiceStatus = "Copied the exact catalogue request and resolved voice controls.";
+        voiceStatus = "Copied the dialogue and voice settings.";
         voiceError = false;
     }
     ImGui::SameLine();
@@ -757,20 +880,20 @@ bool StorylandModdingUi::Workspace::drawCharacterVoices(const StorylandModdingSe
         auto& text = dyom.objectives[size_t(selectedObjective)].text;
         changed = text != prepared.text;
         text = std::string(prepared.text);
-        voiceStatus = "The selected objective now displays this catalogue line.";
+        voiceStatus = "The selected objective now displays this dialogue.";
         voiceError = false;
     }
     ImGui::Separator();
     if (!services.previewMissionVoice)
-        ImGui::TextWrapped("Voice playback is unavailable: no speech synthesis backend is connected.");
-    else ImGui::TextWrapped("Speech backend: %s", services.missionVoiceBackendName.empty() ?
+        ImGui::TextWrapped("No voice player is available.");
+    else ImGui::TextWrapped("Voice player: %s", services.missionVoiceBackendName.empty() ?
         "Connected" : services.missionVoiceBackendName.c_str());
     ImGui::BeginDisabled(!services.previewMissionVoice || services.missionVoiceBusy);
     if (ImGui::Button("Preview voice")) {
         const auto result = storylandDispatchMissionVoice(request, services.previewMissionVoice);
         voiceError = !result.accepted();
         voiceStatus = voiceError ? result.message : (services.missionVoicePlaybackStatus.empty() ?
-            "The speech backend accepted this catalogue request." : "");
+            "The voice player accepted this line for playback." : "");
     }
     ImGui::EndDisabled();
     if (services.stopMissionVoice) {
@@ -792,16 +915,37 @@ bool StorylandModdingUi::Workspace::drawCharacterVoices(const StorylandModdingSe
 }
 
 void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& services) {
+    const bool previewStopped = dyomReturnAfterPreview && !services.dyomActive &&
+        !services.dyomFinished && !services.dyomFailed && services.dyomStatus.empty();
+    if (dyomReturnAfterPreview && (services.dyomFinished || services.dyomFailed || previewStopped)) {
+        dyomOpen = true;
+        focusDyom = true;
+        dyomReturnAfterPreview = false;
+        if (previewStopped) dyomResult(true, {}, "Mission preview stopped. Your project is ready to edit.");
+        else dyomResult(!services.dyomFailed, services.dyomStatus, services.dyomStatus);
+        requestDyomPage(StorylandDyomEditorPage::Overview);
+    }
     if (!dyomOpen) return;
     if (!dyomInitialized) initializeDyom(services);
+    refreshDyomChecks(services);
     if (focusDyom && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
         ImGui::SetNextWindowFocus();
         focusDyom = false;
     }
     ImGui::SetNextWindowSize(ImVec2(940, 730), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("DYOM Mission Designer", &dyomOpen, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
-    ImGui::TextUnformatted("Do Your Own Mission");
-    ImGui::TextWrapped("Create a mission project, place its cast and vehicles, order the objectives, then play it through Storyland's native mission engine.");
+    ImGui::TextUnformatted(dyom.title.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("VCS %s | %zu items | %zu objectives",
+        services.vcsOpcodePlatform == StorylandVcsOpcodePlatform::Psp ? "PSP" : "PS2",
+        dyom.entities.size(), dyom.objectives.size());
+    const size_t problemCount = size_t(std::count_if(dyomIssues.begin(), dyomIssues.end(),
+        [](const auto& issue) { return !issue.warning; }));
+    const bool shortcuts = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const auto& input = ImGui::GetIO();
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Tab, false))
+        dyomContinuousEdit = false;
     ImGui::SetNextItemWidth(std::max(200.0f, ImGui::GetContentRegionAvail().x - 170));
     textField<8192>("Project file", dyomPath);
     choosePath(dyomPath, StorylandModdingFileKind::Dyom, true, services, "Browse##DyomSave");
@@ -816,10 +960,10 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Save project")) {
+    if (ImGui::Button("Save project") || (shortcuts && input.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))) {
         std::string error;
         const bool success = storylandSaveDyomProject(std::filesystem::u8path(dyomPath), dyom, error);
-        if (success) savedDyomRevision = dyomRevision;
+        if (success) { savedDyomRevision = dyomRevision; dyomHasSavedFile = true; }
         dyomResult(success, error, "Saved mission project: " + dyomPath);
     }
     ImGui::SameLine();
@@ -839,6 +983,7 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             if (success) {
                 dyomPath = dyomSaveAsPath;
                 savedDyomRevision = dyomRevision;
+                dyomHasSavedFile = true;
                 ImGui::CloseCurrentPopup();
             }
             dyomResult(success, error, "Saved mission project: " + dyomSaveAsPath);
@@ -849,43 +994,49 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
         ImGui::EndPopup();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled(unsavedDyom() ? "Unsaved changes" : "Saved / unchanged");
+    ImGui::TextDisabled(unsavedDyom() ? "Unsaved changes" : dyomHasSavedFile ? "Saved" : "New draft");
     ImGui::BeginDisabled(undoDyom.empty());
-    if (ImGui::Button("Undo##Dyom")) {
+    if (ImGui::Button("Undo##Dyom") || (shortcuts && !input.WantTextInput && input.KeyCtrl &&
+        !input.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false) && !undoDyom.empty())) {
         redoDyom.push_back({std::move(dyom), dyomRevision});
         auto previous = std::move(undoDyom.back());
         undoDyom.pop_back();
         dyom = std::move(previous.project);
         dyomRevision = previous.number;
         dyomIssues.clear();
+        dyomContinuousEdit = false;
         selectedEntity = selectedObjective = -1;
     }
     ImGui::EndDisabled(); ImGui::SameLine();
     ImGui::BeginDisabled(redoDyom.empty());
-    if (ImGui::Button("Redo##Dyom")) {
+    if (ImGui::Button("Redo##Dyom") || (shortcuts && !input.WantTextInput && input.KeyCtrl &&
+        ((input.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) || ImGui::IsKeyPressed(ImGuiKey_Y, false)) &&
+        !redoDyom.empty())) {
         undoDyom.push_back({std::move(dyom), dyomRevision});
         auto next = std::move(redoDyom.back());
         redoDyom.pop_back();
         dyom = std::move(next.project);
         dyomRevision = next.number;
         dyomIssues.clear();
+        dyomContinuousEdit = false;
         selectedEntity = selectedObjective = -1;
     }
     ImGui::EndDisabled(); ImGui::SameLine();
-    if (ImGui::Button("Validate mission")) {
-        dyomIssues = storylandValidateDyomProject(dyom, true);
+    if (ImGui::Button("Check mission")) {
+        refreshDyomChecks(services);
+        requestDyomPage(StorylandDyomEditorPage::Checks);
         const bool valid = std::none_of(dyomIssues.begin(), dyomIssues.end(), [](const auto& issue) {
             return !issue.warning;
         });
-        dyomResult(valid, "Complete the fields listed in Validation before playing.",
-            "The authored mission is valid. Models and weapons are checked against the loaded game when playing.");
+        dyomResult(valid, "Fix the items listed under Checks before playing.",
+            "The mission passed these checks. Models and weapons are checked against the loaded game when you play.");
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!services.canStartDyom || !services.playDyom);
     if (ImGui::Button(services.dyomActive || services.dyomFinished || services.dyomFailed ?
         "Retry mission" : "Play mission")) {
         std::string error;
-        dyomIssues = storylandValidateDyomProject(dyom, true);
+        refreshDyomChecks(services);
         const bool valid = std::none_of(dyomIssues.begin(), dyomIssues.end(), [](const auto& issue) {
             return !issue.warning;
         });
@@ -893,11 +1044,15 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             const bool started = services.playDyom(dyom, error);
             dyomResult(started, error, "Playing: " + dyom.title);
             if (started) {
-                dyomOpen = false;
+                dyomReturnAfterPreview = true;
+                dyomOpen = dyomKeepEditorOpen;
                 scmOpen = false;
-                ImGui::SetWindowFocus(nullptr);
+                if (!dyomKeepEditorOpen) ImGui::SetWindowFocus(nullptr);
             }
-        } else dyomResult(false, "Complete the fields listed in Validation before playing.", {});
+        } else {
+            requestDyomPage(StorylandDyomEditorPage::Checks);
+            dyomResult(false, "Fix the highlighted mission checks before playing.", {});
+        }
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !services.canStartDyom)
@@ -906,10 +1061,12 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
     ImGui::BeginDisabled(!services.stopDyom ||
         !(services.dyomActive || services.dyomFinished || services.dyomFailed));
     if (ImGui::Button("Stop mission")) {
+        dyomReturnAfterPreview = false;
         services.stopDyom();
         dyomResult(true, {}, "Stopped mission preview. The project remains open.");
     }
     ImGui::EndDisabled();
+    ImGui::Checkbox("Keep editor open while testing", &dyomKeepEditorOpen);
     if (!services.canStartDyom && !services.playRestriction.empty())
         ImGui::TextDisabled("%s", services.playRestriction.c_str());
     if (!services.dyomStatus.empty()) ImGui::TextWrapped("%s", services.dyomStatus.c_str());
@@ -921,24 +1078,59 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
 
     Revision before{dyom, dyomRevision};
     bool changed = false;
-    const auto uniqueEntityId = [&](const std::string& prefix) {
-        for (size_t number = 1;; ++number) {
-            const auto candidate = prefix + std::to_string(number);
-            if (std::none_of(dyom.entities.begin(), dyom.entities.end(), [&](const auto& entity) {
-                return entity.id == candidate;
-            })) return candidate;
-        }
-    };
-    const auto uniqueObjectiveId = [&]() {
-        for (size_t number = 1;; ++number) {
-            const auto candidate = "objective" + std::to_string(number);
-            if (std::none_of(dyom.objectives.begin(), dyom.objectives.end(), [&](const auto& objective) {
-                return objective.id == candidate;
-            })) return candidate;
-        }
+    const auto uniqueEntityId = [&](const std::string& prefix) { return storylandDyomNextEntityId(dyom, prefix); };
+    const auto uniqueObjectiveId = [&]() { return storylandDyomNextObjectiveId(dyom); };
+    const auto page = [&](const char* label, StorylandDyomEditorPage value) {
+        const bool select = selectDyomPage && requestedDyomPage == value;
+        const bool visible = ImGui::BeginTabItem(label, nullptr, select ? ImGuiTabItemFlags_SetSelected : 0);
+        if (select) selectDyomPage = false;
+        return visible;
     };
     if (ImGui::BeginTabBar("DYOM editor pages")) {
-        if (ImGui::BeginTabItem("Mission")) {
+        if (page("Overview", StorylandDyomEditorPage::Overview)) {
+            ImGui::TextWrapped("Build a mission around a player start, placed items and an ordered list of objectives. Use a checkpoint starter for a playable first draft, or continue editing the current mission.");
+            if (ImGui::Button("New checkpoint mission")) request(Action::NewDyomStarter);
+            ImGui::SameLine();
+            if (ImGui::Button("Set player start")) requestDyomPage(StorylandDyomEditorPage::Player);
+            ImGui::SameLine();
+            if (ImGui::Button("Place items")) requestDyomPage(StorylandDyomEditorPage::Entities);
+            ImGui::SameLine();
+            if (ImGui::Button("Edit objectives")) requestDyomPage(StorylandDyomEditorPage::Objectives);
+            ImGui::Separator();
+            ImGui::TextColored(problemCount ? ImVec4(1, .65f, .35f, 1) : ImVec4(.5f, .9f, .65f, 1),
+                problemCount ? "%zu checks need attention before playing" : "%zu blocking checks: ready to test", problemCount);
+            for (size_t index = 0; index < std::min<size_t>(dyomIssues.size(), 6); ++index) {
+                const auto& issue = dyomIssues[index];
+                ImGui::PushID(int(index));
+                if (ImGui::Selectable((issue.field + ": " + issue.message).c_str())) goToDyomIssue(issue);
+                ImGui::PopID();
+            }
+            if (dyomIssues.size() > 6 && ImGui::Button("Show all checks"))
+                requestDyomPage(StorylandDyomEditorPage::Checks);
+            ImGui::Separator();
+            ImGui::TextUnformatted("Mission sequence");
+            if (dyom.objectives.empty()) ImGui::TextDisabled("No objectives yet. Add a checkpoint or an objective for a placed item.");
+            for (size_t index = 0; index < dyom.objectives.size(); ++index) {
+                const auto& objective = dyom.objectives[index];
+                const bool current = services.dyomActive && services.dyomObjective == int(index);
+                const auto label = std::to_string(index + 1) + ". " + objectiveLabel(objective.kind) + " - " + objective.text;
+                ImGui::PushID(int(index));
+                if (ImGui::Selectable(label.c_str(), current)) {
+                    selectedObjective = int(index);
+                    requestDyomPage(StorylandDyomEditorPage::Objectives);
+                }
+                ImGui::PopID();
+            }
+            if (services.dyomObjectiveCount > 0) {
+                const float complete = services.dyomFinished ? 1.0f :
+                    float(std::max(0, services.dyomObjective)) / float(services.dyomObjectiveCount);
+                ImGui::ProgressBar(complete, ImVec2(-1, 0), services.dyomFinished ? "Mission passed" :
+                    services.dyomFailed ? "Mission failed" : "Preview progress");
+            }
+            ImGui::TextDisabled("Ctrl+S saves. Ctrl+Z / Ctrl+Y undo and redo. The project remains available after a preview.");
+            ImGui::EndTabItem();
+        }
+        if (page("Mission", StorylandDyomEditorPage::Mission)) {
             changed |= textField<512>("Title", dyom.title);
             changed |= textField<256>("Author", dyom.author);
             changed |= textField<8192>("Description", dyom.description, true, ImVec2(-1, 100));
@@ -952,25 +1144,25 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             changed |= ImGui::InputInt("VCS weather", &dyom.weather);
             changed |= textField<4096>("Success message", dyom.successText);
             changed |= textField<4096>("Failure message", dyom.failureText);
-            ImGui::TextWrapped("Project files contain your mission definitions. They use the player's VCS data and leave MAIN.SCM and campaign progress unchanged.");
+            ImGui::TextWrapped("The project saves your custom mission. It uses your VCS files and keeps it separate from the campaign.");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Player start")) {
+        if (page("Player start", StorylandDyomEditorPage::Player)) {
             changed |= positionFields(dyom.player.position, services);
             changed |= ImGui::InputInt("Health", &dyom.player.health);
             changed |= ImGui::InputInt("Armour", &dyom.player.armour);
             changed |= ImGui::InputInt("Starting weapon ID", &dyom.player.weapon);
             changed |= ImGui::InputInt("Starting ammunition", &dyom.player.ammunition, 10, 100);
-            ImGui::TextWrapped("Use Play Test to find a grounded start position, then capture it with Use player position. Weapon 0 is unarmed.");
+            ImGui::TextWrapped("Choose Play > Test to find a starting place on solid ground, then choose Use player position. Weapon 0 means unarmed.");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Actors and scenery")) {
-            const char* kinds[] = {"Actor", "Vehicle", "Object", "Pickup"};
+        if (page("Characters and scenery", StorylandDyomEditorPage::Entities)) {
+            const char* kinds[] = {"Character", "Vehicle", "Object", "Pickup"};
             ImGui::SetNextItemWidth(150);
             ImGui::Combo("Add type", &addEntityKind, kinds, 4);
             ImGui::SameLine();
             ImGui::BeginDisabled(dyom.entities.size() >= 64);
-            if (ImGui::Button("Add entity")) {
+            if (ImGui::Button("Add item")) {
                 StorylandDyomEntity entity;
                 entity.kind = StorylandDyomEntityKind(addEntityKind);
                 std::string prefix = kinds[addEntityKind];
@@ -987,12 +1179,35 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
                 changed = true;
             }
             ImGui::EndDisabled();
-            ImGui::SameLine(); ImGui::TextDisabled("%zu / 64 placed entities", dyom.entities.size());
+            ImGui::SameLine();
+            const auto addingKind = StorylandDyomEntityKind(addEntityKind);
+            const bool mapModelMatches = services.selectedMapModelAvailable && services.dyomModelMatchesKind &&
+                services.dyomModelMatchesKind(services.selectedMapModel, addingKind);
+            ImGui::BeginDisabled(!mapModelMatches || dyom.entities.size() >= 64);
+            if (ImGui::Button("Add selected map model")) {
+                StorylandDyomEntity entity;
+                entity.kind = addingKind;
+                entity.id = uniqueEntityId("entity");
+                entity.model = services.selectedMapModel;
+                entity.name = services.modelName ? services.modelName(entity.model) : kinds[addEntityKind];
+                entity.position = {services.selectedMapPlacement[0], services.selectedMapPlacement[1],
+                    services.selectedMapPlacement[2], services.selectedMapPlacement[3]};
+                if (entity.kind == StorylandDyomEntityKind::Vehicle) entity.health = 1000;
+                dyom.entities.push_back(std::move(entity));
+                selectedEntity = int(dyom.entities.size()) - 1;
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Create a mission copy of the selected map model. Its native model category must match Add type.");
+            ImGui::SameLine(); ImGui::TextDisabled("%zu / 64 items", dyom.entities.size());
+            dyomEntityFilter.Draw("Find placed item", 280);
             ImGui::BeginChild("DYOM entities", ImVec2(0, 150), ImGuiChildFlags_Borders);
             for (size_t index = 0; index < dyom.entities.size(); ++index) {
                 const auto& entity = dyom.entities[index];
                 const std::string label = std::to_string(index + 1) + ". " + entityLabel(entity.kind) +
                     " | " + (entity.name.empty() ? entity.id : entity.name) + " | model " + std::to_string(entity.model);
+                if (!dyomEntityFilter.PassFilter(label.c_str())) continue;
                 ImGui::PushID(int(index));
                 if (ImGui::Selectable(label.c_str(), selectedEntity == int(index))) selectedEntity = int(index);
                 ImGui::PopID();
@@ -1000,19 +1215,53 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             ImGui::EndChild();
             if (selectedEntity >= 0 && size_t(selectedEntity) < dyom.entities.size()) {
                 auto& entity = dyom.entities[size_t(selectedEntity)];
-                const auto oldId = entity.id;
                 ImGui::PushID(selectedEntity);
                 changed |= textField<256>("Name", entity.name);
                 int kind = int(entity.kind);
                 if (ImGui::Combo("Type", &kind, kinds, 4)) {
                     entity.kind = StorylandDyomEntityKind(kind);
+                    if (entity.kind != StorylandDyomEntityKind::Actor && entity.kind != StorylandDyomEntityKind::Vehicle)
+                        entity.mustSurvive = false;
                     changed = true;
                 }
                 changed |= ImGui::InputInt("Model ID", &entity.model);
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!services.findDyomModels || !services.gameLoaded || !services.vcs);
+                if (ImGui::Button("Browse game models")) {
+                    dyomModelFilter.clear();
+                    ImGui::OpenPopup("Choose mission model");
+                }
+                ImGui::EndDisabled();
+                ImGui::SetNextWindowSize(ImVec2(560, 410), ImGuiCond_Appearing);
+                if (ImGui::BeginPopup("Choose mission model")) {
+                    ImGui::Text("%s models from the loaded VCS %s game", entityLabel(entity.kind),
+                        services.vcsOpcodePlatform == StorylandVcsOpcodePlatform::Psp ? "PSP" : "PS2");
+                    textField<256>("Find model name or ID", dyomModelFilter);
+                    const auto choices = services.findDyomModels ? services.findDyomModels(entity.kind, dyomModelFilter) :
+                        std::vector<StorylandDyomModelChoice>{};
+                    ImGui::TextDisabled("Up to 256 matching models. Refine the search to find more.");
+                    ImGui::BeginChild("Matching mission models", ImVec2(0, 270), ImGuiChildFlags_Borders);
+                    for (const auto& choice : choices) {
+                        const auto label = choice.name + " [" + std::to_string(choice.model) + "]";
+                        ImGui::PushID(choice.model);
+                        if (ImGui::Selectable(label.c_str(), choice.model == entity.model)) {
+                            entity.model = choice.model;
+                            changed = true;
+                            ImGui::CloseCurrentPopup();
+                        }
+                        ImGui::PopID();
+                    }
+                    if (choices.empty()) ImGui::TextWrapped("No models of this category match the search.");
+                    ImGui::EndChild();
+                    ImGui::EndPopup();
+                }
                 if (services.modelName && services.gameLoaded) {
                     const auto model = services.modelName(entity.model);
                     ImGui::TextWrapped("%s", model.empty() ? "Model is not present in the loaded game." : model.c_str());
                 }
+                if (services.dyomModelMatchesKind && services.gameLoaded && services.vcs && entity.model > 0 &&
+                    !services.dyomModelMatchesKind(entity.model, entity.kind))
+                    ImGui::TextColored(ImVec4(1, .5f, .4f, 1), "This model cannot be used as a %s.", entityLabel(entity.kind));
                 changed |= positionFields(entity.position, services);
                 if (entity.kind == StorylandDyomEntityKind::Actor) {
                     changed |= ImGui::InputInt("Health", &entity.health);
@@ -1024,27 +1273,69 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
                     }
                     changed |= ImGui::InputInt("Weapon ID", &entity.weapon);
                     changed |= ImGui::InputInt("Ammunition", &entity.ammunition, 10, 100);
-                    changed |= ImGui::Checkbox("Mission fails if this actor dies", &entity.mustSurvive);
+                    changed |= ImGui::Checkbox("Mission fails if this character dies", &entity.mustSurvive);
                 } else if (entity.kind == StorylandDyomEntityKind::Vehicle) {
                     changed |= ImGui::InputInt("Vehicle health", &entity.health, 50, 100);
                     changed |= ImGui::InputInt("Primary colour (-1 = original)", &entity.primaryColor);
                     changed |= ImGui::InputInt("Secondary colour (-1 = original)", &entity.secondaryColor);
                     changed |= ImGui::Checkbox("Mission fails if this vehicle is destroyed", &entity.mustSurvive);
                 } else if (entity.kind == StorylandDyomEntityKind::Pickup) {
-                    changed |= ImGui::InputInt("Native pickup type", &entity.pickupType);
+                    changed |= ImGui::InputInt("Pickup type", &entity.pickupType);
                 }
-                if (ImGui::TreeNode("Entity reference")) {
-                    if (textField<128>("ID", entity.id)) {
-                        for (auto& objective : dyom.objectives)
-                            if (objective.target == oldId) objective.target = entity.id;
-                        changed = true;
+                if (ImGui::TreeNode("Item ID")) {
+                    if (dyomEntityIdEditingIndex != selectedEntity || dyomEntityIdSource != entity.id) {
+                        dyomEntityIdEditingIndex = selectedEntity;
+                        dyomEntityIdSource = entity.id;
+                        dyomEntityIdDraft = entity.id;
                     }
-                    ImGui::TextWrapped("Objectives refer to this stable ID. Renaming it updates their references.");
+                    textField<128>("ID", dyomEntityIdDraft);
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(dyomEntityIdDraft == entity.id);
+                    if (ImGui::Button("Apply ID")) {
+                        std::string error;
+                        const bool renamed = storylandDyomRenameEntity(dyom, size_t(selectedEntity), dyomEntityIdDraft, error);
+                        changed |= renamed;
+                        dyomResult(renamed, error, "Item ID and its objective references were updated.");
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::TextWrapped("Apply a unique ID to update this item's objective references together.");
                     ImGui::TreePop();
                 }
-                const bool duplicate = ImGui::Button("Duplicate entity");
+                ImGui::BeginDisabled(dyom.objectives.size() >= 256);
+                if (ImGui::Button("Create objective for item")) ImGui::OpenPopup("Item objective");
+                ImGui::EndDisabled();
+                if (ImGui::BeginPopup("Item objective")) {
+                    const auto createObjective = [&](const char* label, StorylandDyomObjectiveKind objectiveKind,
+                        bool enabled = true) {
+                        if (!ImGui::MenuItem(label, nullptr, false, enabled)) return;
+                        std::string error;
+                        const bool created = storylandDyomAddObjectiveForEntity(dyom, size_t(selectedEntity), objectiveKind, error);
+                        if (created) {
+                            selectedObjective = int(dyom.objectives.size()) - 1;
+                            requestDyomPage(StorylandDyomEditorPage::Objectives);
+                            changed = true;
+                        }
+                        dyomResult(created, error, "Added an objective for " + entity.name + ".");
+                    };
+                    createObjective("Reach this position", StorylandDyomObjectiveKind::ReachPoint);
+                    if (entity.kind == StorylandDyomEntityKind::Actor)
+                        createObjective("Defeat this character", StorylandDyomObjectiveKind::DefeatActor, !entity.mustSurvive);
+                    if (entity.kind == StorylandDyomEntityKind::Vehicle) {
+                        createObjective("Enter this vehicle", StorylandDyomObjectiveKind::EnterVehicle);
+                        createObjective("Drive this vehicle to a checkpoint", StorylandDyomObjectiveKind::ReachPointInVehicle);
+                        createObjective("Destroy this vehicle", StorylandDyomObjectiveKind::DestroyVehicle, !entity.mustSurvive);
+                    }
+                    if (entity.kind == StorylandDyomEntityKind::Pickup)
+                        createObjective("Collect this pickup", StorylandDyomObjectiveKind::CollectPickup);
+                    if (entity.mustSurvive) ImGui::TextDisabled("Destruction objectives conflict with Must survive.");
+                    ImGui::EndPopup();
+                }
                 ImGui::SameLine();
-                const bool remove = ImGui::Button("Delete entity");
+                ImGui::BeginDisabled(dyom.entities.size() >= 64);
+                const bool duplicate = ImGui::Button("Duplicate item");
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                const bool remove = ImGui::Button("Delete item");
                 ImGui::PopID();
                 if (duplicate && dyom.entities.size() < 64) {
                     StorylandDyomEntity copy = entity;
@@ -1058,18 +1349,18 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
                         return objective.target == entity.id;
                     });
                     if (reference != dyom.objectives.end())
-                        dyomResult(false, "This entity is used by objective " + reference->id +
-                            ". Change or remove that objective reference before deleting it.", {});
+                        dyomResult(false, "This item is used by objective " + reference->id +
+                            ". Choose another target for that objective, or delete the objective first.", {});
                     else {
                         dyom.entities.erase(dyom.entities.begin() + selectedEntity);
                         selectedEntity = std::min(selectedEntity, int(dyom.entities.size()) - 1);
                         changed = true;
                     }
                 }
-            } else ImGui::TextWrapped("Add an actor, vehicle, object or pickup, then select it to edit its model and placement.");
+            } else ImGui::TextWrapped("Add a character, vehicle, object or pickup, then select it to choose its model and position.");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Objectives")) {
+        if (page("Objectives", StorylandDyomEditorPage::Objectives)) {
             ImGui::BeginDisabled(dyom.objectives.size() >= 256);
             if (ImGui::Button("Add objective")) {
                 StorylandDyomObjective objective;
@@ -1085,19 +1376,43 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             }
             ImGui::EndDisabled();
             ImGui::SameLine(); ImGui::TextDisabled("%zu / 256 objectives, played in order", dyom.objectives.size());
+            dyomObjectiveFilter.Draw("Find objective", 280);
+            ImGui::TextDisabled("Drag objectives to change their order, or use Move up / Move down.");
+            struct ObjectiveDrag { uint64_t revision; size_t index; };
+            size_t moveFrom = SIZE_MAX, moveTo = SIZE_MAX;
             ImGui::BeginChild("DYOM objective order", ImVec2(0, 155), ImGuiChildFlags_Borders);
             for (size_t index = 0; index < dyom.objectives.size(); ++index) {
                 const auto& objective = dyom.objectives[index];
                 const auto label = std::to_string(index + 1) + ". " + objectiveLabel(objective.kind) + " | " + objective.text;
+                if (!dyomObjectiveFilter.PassFilter(label.c_str())) continue;
                 ImGui::PushID(int(index));
                 if (ImGui::Selectable(label.c_str(), selectedObjective == int(index))) selectedObjective = int(index);
+                if (ImGui::BeginDragDropSource()) {
+                    const ObjectiveDrag drag{dyomRevision, index};
+                    ImGui::SetDragDropPayload("STORYLAND_DYOM_OBJECTIVE", &drag, sizeof(drag));
+                    ImGui::TextUnformatted(label.c_str());
+                    ImGui::EndDragDropSource();
+                }
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const auto* payload = ImGui::AcceptDragDropPayload("STORYLAND_DYOM_OBJECTIVE")) {
+                        if (payload->DataSize == int(sizeof(ObjectiveDrag))) {
+                            const auto& drag = *static_cast<const ObjectiveDrag*>(payload->Data);
+                            if (drag.revision == dyomRevision) { moveFrom = drag.index; moveTo = index; }
+                        }
+                    }
+                    ImGui::EndDragDropTarget();
+                }
                 ImGui::PopID();
             }
             ImGui::EndChild();
+            if (storylandDyomMoveObjective(dyom, moveFrom, moveTo)) {
+                selectedObjective = int(moveTo);
+                changed = true;
+            }
             if (selectedObjective >= 0 && size_t(selectedObjective) < dyom.objectives.size()) {
                 auto& objective = dyom.objectives[size_t(selectedObjective)];
                 const char* kinds[] = {"Reach checkpoint", "Reach checkpoint on foot", "Drive to checkpoint",
-                    "Enter vehicle", "Defeat actor", "Destroy vehicle", "Collect pickup", "Wait", "Survive"};
+                    "Enter vehicle", "Defeat character", "Destroy vehicle", "Collect pickup", "Wait", "Survive"};
                 int kind = int(objective.kind);
                 if (ImGui::Combo("Objective type", &kind, kinds, 9)) {
                     objective.kind = StorylandDyomObjectiveKind(kind);
@@ -1144,8 +1459,8 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
                     objective.kind == StorylandDyomObjectiveKind::Survive)
                     changed |= ImGui::InputFloat("Duration (seconds)", &objective.durationSeconds, 1, 10, "%.1f");
                 changed |= ImGui::InputFloat("Objective time limit (seconds)", &objective.timeLimitSeconds, 5, 30, "%.1f");
-                ImGui::TextDisabled("A zero time limit means no deadline. Player death and protected-entity loss still fail the mission.");
-                if (ImGui::TreeNode("Objective reference")) {
+                ImGui::TextDisabled("Set the time limit to zero for no deadline. The mission still fails if the player dies or a required character or vehicle is lost.");
+                if (ImGui::TreeNode("Objective ID")) {
                     changed |= textField<128>("ID", objective.id);
                     ImGui::TreePop();
                 }
@@ -1178,29 +1493,38 @@ void StorylandModdingUi::Workspace::drawDyom(const StorylandModdingServices& ser
             } else ImGui::TextUnformatted("Add the first objective to define the mission's goal.");
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Character Voices")) {
+        if (page("Character Voices", StorylandDyomEditorPage::Voices)) {
             changed |= drawCharacterVoices(services);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Validation")) {
-            if (dyomIssues.empty()) ImGui::TextWrapped("Use Validate mission to check placements, objective references and supported values. Models and weapons are checked against VCS when the mission starts.");
-            for (const auto& issue : dyomIssues) {
-                ImGui::TextColored(issue.warning ? ImVec4(1, .8f, .4f, 1) : ImVec4(1, .5f, .4f, 1),
-                    "%s: %s", issue.field.c_str(), issue.message.c_str());
+        if (page("Checks", StorylandDyomEditorPage::Checks)) {
+            if (dyomIssues.empty()) ImGui::TextWrapped("No blocking authoring checks. Model categories were checked against the loaded VCS data when available. Streaming, collision and weapon availability are checked when the mission starts.");
+            ImGui::TextDisabled("Select a check to open the relevant item or objective.");
+            for (size_t index = 0; index < dyomIssues.size(); ++index) {
+                const auto& issue = dyomIssues[index];
+                ImGui::PushID(int(index));
+                ImGui::PushStyleColor(ImGuiCol_Text, issue.warning ? ImVec4(1, .8f, .4f, 1) : ImVec4(1, .5f, .4f, 1));
+                if (ImGui::Selectable((issue.field + ": " + issue.message).c_str())) goToDyomIssue(issue);
+                ImGui::PopStyleColor();
+                ImGui::PopID();
             }
             ImGui::Separator();
-            ImGui::TextWrapped("Draft projects can be saved before every objective is complete. Play requires valid targets and at least one complete objective. Each preview starts an isolated Play Test session; retail mission progress and game saves are not written.");
+            ImGui::TextWrapped("Save a draft at any time. To play, finish at least one objective and check its targets. Testing starts a separate game without saving campaign progress.");
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
     if (changed) {
-        undoDyom.push_back(std::move(before));
-        if (undoDyom.size() > 64) undoDyom.erase(undoDyom.begin());
+        if (!dyomContinuousEdit) {
+            undoDyom.push_back(std::move(before));
+            if (undoDyom.size() > 64) undoDyom.erase(undoDyom.begin());
+        }
         redoDyom.clear();
         dyomRevision = ++nextDyomRevision;
-        dyomIssues.clear();
+        refreshDyomChecks(services);
+        dyomContinuousEdit = ImGui::IsAnyItemActive();
     }
+    if (!ImGui::IsAnyItemActive()) dyomContinuousEdit = false;
     if (!dyomStatus.empty())
         ImGui::TextColored(dyomError ? ImVec4(1, .5f, .4f, 1) : ImVec4(.65f, .9f, .75f, 1),
             "%s", dyomStatus.c_str());
@@ -1243,6 +1567,8 @@ void StorylandModdingUi::draw(const StorylandModdingServices& services) {
 }
 
 bool StorylandModdingUi::visible() const { return workspace->scmOpen || workspace->dyomOpen; }
+
+bool StorylandModdingUi::trackingDyomPreview() const { return workspace->dyomReturnAfterPreview; }
 
 bool StorylandModdingUi::hasUnsavedChanges() const {
     return workspace->unsavedScm() || workspace->unsavedDyom();

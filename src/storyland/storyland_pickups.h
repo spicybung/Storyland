@@ -2,7 +2,7 @@
 #include "src/storyland/storyland_mission_vm.h"
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_play_test_weapons.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_messages.h"
+#include "src/re/reLCS2/core/Messages.h"
 #include <cctype>
 #include <cstring>
 #include <limits>
@@ -380,6 +380,10 @@ void storylandUpdateMissionPickups(StorylandMissionEnvironment& environment,
             taken = storylandActivateAdrenaline(runtime, vcs, error);
         } else if (name == "pickupsave" || name == "info" ||
             (!vcs && (name == "bonus" || name == "clothesp"))) {
+            taken = true;
+        } else if (!vcs && pickup.type == 3 && (name == "package1" || name == "package1izzy")) {
+            // INITHP creates ordinary once-only props. H_PACKS owns their
+            // count, cash, completion notice and safehouse reward flags.
             taken = true;
         } else if (!vcs && name == "killfrenzy" && !runtime.killFrenzy.active() &&
             (!environment.lcsMissionFlagSet || !environment.lcsMissionFlagSet())) {

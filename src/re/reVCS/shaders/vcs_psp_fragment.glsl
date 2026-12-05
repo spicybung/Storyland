@@ -7,9 +7,11 @@ uniform sampler2D tex1;
 uniform int uUseTexture;
 uniform int uRenderMode;
 uniform int uPrelightMode;
+uniform int uChristmasGround;
 uniform vec3 uFogColor;
 uniform float uPspTextureScale;
 uniform vec2 uPspTextureSize;
+uniform vec2 uPspRasterScale;
 uniform vec2 uPspEnvironmentSize;
 uniform float uPspMaxMipLevel;
 uniform float uPspTextureLodBias;
@@ -57,9 +59,49 @@ vec4 pspBilinear(sampler2D raster, vec2 uv, float level, vec2 textureSize) {
 }
 
 float pspLog16(float value) {
-    float exponent = floor(log2(max(value, 0.00000000000000000001)));
-    float fraction = value / exp2(exponent) - 1.0;
-    return exponent * 16.0 + floor(fraction * 16.0);
+    float normalized = abs(value);
+    float exponent = 0.0;
+    if (normalized < 1.0) {
+        normalized *= 8.507059173023462e37;
+        if (normalized < 1.0) {
+            float mantissa = 0.0;
+            if (normalized >= 0.5) { normalized -= 0.5; mantissa += 8.0; }
+            if (normalized >= 0.25) { normalized -= 0.25; mantissa += 4.0; }
+            if (normalized >= 0.125) { normalized -= 0.125; mantissa += 2.0; }
+            if (normalized >= 0.0625) mantissa += 1.0;
+            return -2032.0 + mantissa;
+        }
+        exponent = -126.0;
+    }
+    if (normalized >= 1.8446744073709552e19) {
+        normalized *= 5.421010862427522e-20;
+        exponent += 64.0;
+    }
+    if (normalized >= 4294967296.0) {
+        normalized *= 2.3283064365386963e-10;
+        exponent += 32.0;
+    }
+    if (normalized >= 65536.0) {
+        normalized *= 0.0000152587890625;
+        exponent += 16.0;
+    }
+    if (normalized >= 256.0) {
+        normalized *= 0.00390625;
+        exponent += 8.0;
+    }
+    if (normalized >= 16.0) {
+        normalized *= 0.0625;
+        exponent += 4.0;
+    }
+    if (normalized >= 4.0) {
+        normalized *= 0.25;
+        exponent += 2.0;
+    }
+    if (normalized >= 2.0) {
+        normalized *= 0.5;
+        exponent += 1.0;
+    }
+    return exponent * 16.0 + floor((normalized - 1.0) * 16.0);
 }
 
 vec4 pspSampleTexture(vec2 uv) {
@@ -69,15 +111,22 @@ vec4 pspSampleTexture(vec2 uv) {
     // A legacy driver without explicit fragment LOD retains hardware filtering.
     return floor(texture2D(tex0, uv) * 255.0 + 0.5);
 #else
-    float reciprocalW = 1.0 / vPspClipW;
-    vec2 projectedUv = uv * reciprocalW * uPspTextureSize;
-    vec2 horizontal = abs(dFdx(projectedUv));
-    vec2 vertical = abs(dFdy(projectedUv));
-    float gradient = max(max(horizontal.x, horizontal.y), max(vertical.x, vertical.y));
-    float detail = pspLog16(gradient) - pspLog16(reciprocalW);
-    if (uPspTextureLodMode == 1) detail = 0.0;
-    else if (uPspTextureLodMode == 2)
-        detail = 16.0 + pspLog16(uPspTextureLodSlope) - pspLog16(reciprocalW);
+    if (uPspMaxMipLevel <= 0.0) return pspBilinear(tex0, uv, 0.0, uPspTextureSize);
+    float detail = 0.0;
+    if (uPspTextureLodMode != 1) {
+        float reciprocalW = 1.0 / vPspClipW;
+        if (uPspTextureLodMode == 2) {
+            detail = 16.0 + pspLog16(uPspTextureLodSlope) - pspLog16(reciprocalW);
+        } else {
+            vec2 projectedUv = uv * reciprocalW * uPspTextureSize;
+            // Derivatives are per host pixel. Express them per native raster pixel.
+            vec2 scale = uPspRasterScale.x > 0.0 ? uPspRasterScale : vec2(1.0);
+            vec2 horizontal = abs(dFdx(projectedUv)) * scale.x;
+            vec2 vertical = abs(dFdy(projectedUv)) * scale.y;
+            float gradient = max(max(horizontal.x, horizontal.y), max(vertical.x, vertical.y));
+            detail = pspLog16(gradient) - pspLog16(reciprocalW);
+        }
+    }
     detail = clamp(detail + floor(uPspTextureLodBias * 16.0), 0.0, uPspMaxMipLevel * 16.0);
     float level = floor(detail / 16.0);
     float fraction = detail - level * 16.0;
@@ -115,6 +164,10 @@ void main() {
         vec3 source = floor((2.0 * environment + 1.0) * (2.0 * amount + 1.0) / 1024.0);
         vec3 destination = floor((2.0 * color.rgb + 1.0) * (2.0 * (255.0 - amount) + 1.0) / 1024.0);
         color.rgb = clamp(source + destination,0.0,255.0);
+    }
+    if (uChristmasGround != 0 && uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2)) {
+        float luminance = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+        color.rgb = clamp(luminance * vec3(0.78, 0.94, 1.16), 0.0, 255.0);
     }
     gl_FragColor = color / 255.0;
 }

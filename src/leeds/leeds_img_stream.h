@@ -50,7 +50,6 @@ private:
                               std::string& error);
     bool scanLeedsEntries(std::string& error);
     bool appendEntry(const StorylandImgNamedRange& row, bool hasName);
-    std::string detectExtension(uint64_t offset) const;
 
     std::filesystem::path source;
     uint64_t sourceSize = 0;

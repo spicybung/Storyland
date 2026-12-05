@@ -13,11 +13,21 @@ struct StorylandSubdivMesh {
     std::vector<StorylandModelTexcoord> uv;
     std::vector<StorylandModelPrelight> colours;
 };
+inline bool storylandSubdivisionPreservesVehicleDetails(bool vehicleMaterial, bool sharedWheelComponent) {
+    return vehicleMaterial && !sharedWheelComponent;
+}
+// Loop refinement can move rigid mesh corners and open seams between separate
+// world or vehicle parts. Restrict it to character geometry.
+inline bool storylandShouldSubdivideActor(bool vehicleMaterial, bool characterMaterial) {
+    return characterMaterial && !vehicleMaterial;
+}
 std::shared_ptr<const StorylandSubdivMesh> storylandAeroSubdivide(
     const std::vector<StorylandModelPoint>& points,
     const std::vector<StorylandModelTriangle>& triangles,
     const std::vector<StorylandModelTexcoord>& uv,
-    const std::vector<StorylandModelPrelight>& colours);
+    const std::vector<StorylandModelPrelight>& colours,
+    bool preserveVehicleDetails = false,
+    const std::vector<StorylandModelSkinWeights>* skinWeights = nullptr);
 void storylandClearSubdivisionCache();
 
 // Evaluate cached subdivision on the already skinned control mesh. No per-frame topology rebuild.

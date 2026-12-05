@@ -46,7 +46,27 @@ inline std::string storylandScriptReport(const StorylandMissionVm& mission,
             << "\nWait milliseconds: " << thread.delayMilliseconds
             << "\nVCS absolute wait: " << thread.vcsAbsoluteWait << " wake: " << thread.vcsWakeTime
             << "\nCondition: " << thread.condition << " valid: " << thread.conditionValid
-            << "\nDiagnostic: " << thread.diagnostic << "\nRecent opcodes:\n";
+            << "\nDiagnostic: " << (thread.diagnostic.empty() && thread.scriptStoppedWithError() ?
+                "No failure description was recorded by the runtime." : thread.diagnostic) << '\n';
+        const auto& bytes = thread.scriptBytes();
+        if (thread.pc < bytes.size() && bytes.size() - thread.pc >= 2) {
+            const auto next = uint16_t(bytes[thread.pc]) | (uint16_t(bytes[thread.pc + 1]) << 8);
+            out << "Opcode at current PC (not necessarily the failing opcode): 0x" << std::hex
+                << std::setw(4) << std::setfill('0') << next << std::setfill(' ') << std::dec << '\n';
+        }
+        if (!thread.modelStreamingTrace.empty()) {
+            out << "Recent model streaming operations:\n";
+            for (const auto& model : thread.modelStreamingTrace) {
+                out << "  0x" << std::hex << model.offset << "  " << std::setw(4)
+                    << std::setfill('0') << model.opcode << std::setfill(' ') << std::dec
+                    << " operand=" << model.operand;
+                if (model.globalSlot >= 0) out << " global=" << model.globalSlot;
+                if (model.resolved) out << " model=" << model.model << " resident=" << model.resident;
+                else out << " unresolved";
+                out << '\n';
+            }
+        }
+        out << "Recent opcodes:\n";
         size_t recent=0;
         const size_t skip=thread.executionTrace.size()>64?thread.executionTrace.size()-64:0;
         for(const auto& instruction:thread.executionTrace) {
@@ -55,6 +75,13 @@ inline std::string storylandScriptReport(const StorylandMissionVm& mission,
                 << std::setw(4) << instruction.opcode << std::setfill(' ') << std::dec << '\n';
         }
     });
+    out << "\nPending requested models:";
+    for (int32_t model : world.requestedModels) {
+        const bool resident = mission.vcs ? storylandVcsModelResident(world, model) :
+            world.residentModels.count(model) != 0;
+        if (!resident) out << ' ' << model;
+    }
+    out << "\nLive player model: " << (world.residentPlayerModel ? world.residentPlayerModel() : -1) << '\n';
     return out.str();
 }
 

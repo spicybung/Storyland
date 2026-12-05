@@ -1,6 +1,6 @@
 #pragma once
 #include "src/storyland/storyland_weapon_types.h"
-#include "src/re/reVCS/runtime/storyland_vcs_bullet_traces.h"
+#include "src/re/reVCS/projectiles/BulletTraces.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

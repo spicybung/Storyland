@@ -38,8 +38,9 @@ std::array<StorylandScreenDropletVertex,4> storylandScreenDropletQuad(
 void StorylandScreenDroplets::reset() {
     drops_={};moving_={};
     activeCount_=movingCount_=0;
-    haveCamera_=false;rainBudget_=sprayBudget_=splashClock_=0.0;splashTick_=-1;
+    haveCamera_=false;rainBudget_=sprayBudget_=boatSprayBudget_=splashClock_=0.0;splashTick_=-1;
     screenMove_={};cameraDistance_=forwardMotionAtThirty_=0.0f;
+    previousForward_={};previousUp_={};
 }
 
 void StorylandScreenDroplets::setViewport(int width,int height) {
@@ -56,11 +57,11 @@ float StorylandScreenDroplets::randomUnit() {
     return float(randomState_&0xFFFFFFu)/16777216.0f;
 }
 
-int StorylandScreenDroplets::spawn(float x,float y,float size,float lifetime,bool blood) {
+int StorylandScreenDroplets::spawn(float x,float y,float size,float lifetime,bool blood,bool boatSpray) {
     if(activeCount_>=MaximumDrops)return -1;
     for(std::size_t index=0;index<drops_.size();++index)if(!drops_[index].active) {
         auto& drop=drops_[index];drop={};drop.active=true;
-        drop.x=x;drop.y=y;drop.size=size;drop.lifetime=lifetime;drop.blood=blood;
+        drop.x=x;drop.y=y;drop.size=size;drop.lifetime=lifetime;drop.blood=blood;drop.boatSpray=boatSpray;
         drop.magnification=(16.0f-size)/12.0f;
         drop.color=blood?std::array<std::uint8_t,4>{255,0,0,255}:
             std::array<std::uint8_t,4>{255,255,255,255};
@@ -116,13 +117,102 @@ void StorylandScreenDroplets::trace(MovingDrop& moving) {
     if(activeCount_>=MaximumDrops)return;
     const auto drop=drops_[std::size_t(moving.index)];
     moving.distance=0.0f;
-    spawn(drop.x,drop.y,4.0f,0.5f,drop.blood);
+    spawn(drop.x,drop.y,4.0f,0.5f,drop.blood,drop.boatSpray);
+}
+
+void StorylandScreenDroplets::advanceUltraWater(float seconds,
+    const StorylandScreenDropletCamera& camera,const std::array<float,3>& cameraDelta) {
+    if(!camera.enabled||!camera.movingEnabled||seconds<=0.0f)return;
+
+    // The camera and wind are in world coordinates. Project relative airflow
+    // and gravity onto the screen instead of assuming every camera is level.
+    std::array<float,3> relativeWind{};
+    for(std::size_t axis=0;axis<3;++axis) {
+        const float wind=std::isfinite(camera.windVelocity[axis])?camera.windVelocity[axis]:0.0f;
+        const float movement=std::clamp(cameraDelta[axis]/seconds,-45.0f,45.0f);
+        relativeWind[axis]=std::clamp(wind*10.0f-movement,-45.0f,45.0f);
+    }
+    const float windX=std::clamp(dropletDot(relativeWind,camera.right),-45.0f,45.0f);
+    const float windY=std::clamp(-dropletDot(relativeWind,camera.up),-45.0f,45.0f);
+    const float gravityX=std::clamp(-camera.right[2],-1.0f,1.0f);
+    const float gravityY=std::clamp(camera.up[2],-1.0f,1.0f);
+
+    float turnX=0.0f,turnY=0.0f,roll=0.0f;
+    if(dropletDot(previousForward_,previousForward_)>.25f) {
+        turnX=std::clamp(dropletDot(previousForward_,camera.right)/seconds,-2.0f,2.0f);
+        turnY=std::clamp(-dropletDot(previousForward_,camera.up)/seconds,-2.0f,2.0f);
+        roll=std::clamp(dropletDot(previousUp_,camera.right)/seconds,-2.0f,2.0f);
+    }
+    const float scale=float(height_)/480.0f;
+
+    // Larger beads overcome surface adhesion; stationary splash beads can
+    // begin to run down the lens rather than remaining stuck forever.
+    for(std::size_t index=0;index<drops_.size()&&movingCount_<MaximumMovingDrops;++index) {
+        const auto& drop=drops_[index];
+        if(drop.active&&!drop.blood&&!drop.trickleTrail&&drop.movingSlot<0&&
+            drop.size>=7.5f&&drop.age>=.25f&&drop.x>=0&&drop.y>=0&&
+            drop.x<float(width_)&&drop.y<float(height_))attachMoving(int(index));
+    }
+
+    unsigned trailBudget=64;
+    for(auto& moving:moving_)if(moving.index>=0) {
+        const auto index=std::size_t(moving.index);
+        auto& drop=drops_[index];
+        if(!drop.active||drop.blood)continue;
+        const float adhesion=std::clamp((drop.size-5.0f)/7.0f,0.0f,1.0f);
+        const float response=.18f+.82f*adhesion;
+        const float relativeX=(drop.x-float(width_)*.5f)/std::max(1.0f,float(height_));
+        const float relativeY=(drop.y-float(height_)*.5f)/std::max(1.0f,float(height_));
+        const float accelerationX=response*(gravityX*46.0f+windX*1.4f+turnX*20.0f+roll*relativeY*20.0f);
+        const float accelerationY=response*(gravityY*46.0f+windY*1.4f+turnY*20.0f-roll*relativeX*20.0f);
+        constexpr float drag=3.0f;
+        const float decay=std::exp(-drag*seconds);
+        const float timeFactor=(1.0f-decay)/drag;
+        const float forceFactor=(seconds-timeFactor)/drag;
+        float dx=drop.velocityX*timeFactor+accelerationX*forceFactor;
+        float dy=drop.velocityY*timeFactor+accelerationY*forceFactor;
+        drop.velocityX=drop.velocityX*decay+accelerationX*timeFactor;
+        drop.velocityY=drop.velocityY*decay+accelerationY*timeFactor;
+        const float speed=std::hypot(drop.velocityX,drop.velocityY);
+        if(!std::isfinite(speed)||!std::isfinite(dx)||!std::isfinite(dy)) {
+            drop.velocityX=drop.velocityY=drop.trailLength=0.0f;
+            continue;
+        }
+        if(speed>100.0f) {
+            const float limit=100.0f/speed;
+            drop.velocityX*=limit;drop.velocityY*=limit;
+        }
+        // Bound catch-up after a suspend or a camera teleport.
+        const float displacement=std::hypot(dx,dy);
+        if(displacement>120.0f) {dx*=120.0f/displacement;dy*=120.0f/displacement;}
+        const float oldX=drop.x,oldY=drop.y;
+        drop.x+=dx*scale;drop.y+=dy*scale;
+        drop.trailLength=std::clamp(std::hypot(drop.velocityX,drop.velocityY)*.18f,0.0f,18.0f)*adhesion;
+        moving.distance+=std::hypot(dx,dy);
+        const float spacing=std::clamp(drop.size*.8f,5.0f,12.0f);
+        if(trailBudget&&moving.distance>=spacing&&drop.color[3]>80&&
+            activeCount_<MaximumDrops&&oldX>=0&&oldY>=0&&oldX<width_&&oldY<height_) {
+            const float remainder=std::fmod(moving.distance,spacing);
+            const float travelled=std::hypot(dx,dy);
+            const float fraction=travelled>0.0f?std::clamp(1.0f-remainder/travelled,0.0f,1.0f):0.0f;
+            const int trail=spawn(oldX+(drop.x-oldX)*fraction,oldY+(drop.y-oldY)*fraction,
+                std::clamp(drop.size*.22f,1.5f,3.0f),.55f,false,drop.boatSpray);
+            if(trail>=0) {drops_[std::size_t(trail)].trickleTrail=true;--trailBudget;}
+            moving.distance=remainder;
+        }
+        if(drop.x<0||drop.y<0||drop.x>width_||drop.y>height_)deactivate(index);
+    }
 }
 
 void StorylandScreenDroplets::advance(float seconds,const StorylandScreenDropletCamera& camera) {
     if(!std::isfinite(seconds)||seconds<0)return;
     for(const auto* basis:{&camera.position,&camera.right,&camera.up,&camera.forward})
         for(float value:*basis)if(!std::isfinite(value))return;
+    if(!camera.boatSprayEligible) {
+        boatSprayBudget_=0.0;
+        for(std::size_t index=0;index<drops_.size();++index)
+            if(drops_[index].active&&drops_[index].boatSpray)deactivate(index);
+    }
     const float dt=std::min(seconds,60.0f);
     std::array<float,3> delta{};
     if(haveCamera_)for(std::size_t axis=0;axis<3;++axis)delta[axis]=camera.position[axis]-previousCamera_[axis];
@@ -165,6 +255,19 @@ void StorylandScreenDroplets::advance(float seconds,const StorylandScreenDroplet
             attachMoving(spawn(x,y,4.0f+11.0f*randomUnit(),2.0f,false));
         }
     }
+    if(camera.enabled&&camera.boatSprayEligible&&std::isfinite(camera.boatSprayStrength)&&
+        camera.boatSprayStrength>0&&dt>0) {
+        const int perReferenceFrame=int(std::min(float(MaximumMovingDrops),camera.boatSprayStrength*20.0f*
+            (forwardMotionAtThirty_>5.0f?1.5f:1.0f)));
+        boatSprayBudget_+=double(perReferenceFrame)*double(dt)*30.0;
+        const int due=int(std::min(double(MaximumMovingDrops),std::floor(boatSprayBudget_+0.000001)));
+        boatSprayBudget_=std::max(0.0,boatSprayBudget_-std::floor(boatSprayBudget_+0.000001));
+        for(int i=0;i<due&&activeCount_<MaximumDrops&&movingCount_<MaximumMovingDrops;++i) {
+            const float x=std::floor(randomUnit()*float(width_));
+            const float y=std::floor(randomUnit()*float(height_));
+            attachMoving(spawn(x,y,4.0f+11.0f*randomUnit(),2.0f,false,true));
+        }
+    }
     if(splashTick_>=0&&dt>0) {
         constexpr int counts[15]={125,250,500,1000,1000,0,0,0,0,0,0,0,0,0,0};
         splashClock_+=double(dt)*30.0;
@@ -187,6 +290,7 @@ void StorylandScreenDroplets::advance(float seconds,const StorylandScreenDroplet
         for(auto& moving:moving_)if(moving.index>=0) {
             auto& drop=drops_[std::size_t(moving.index)];
             if(!drop.active) {moving={};--movingCount_;continue;}
+            if(camera.ultraHigh&&!drop.blood)continue;
             if(lateral*referenceScale>0.5f&&!camera.firstPerson) {
                 moving.distance+=lateral;
                 if(moving.distance>20.0f&&drop.color[3]>100)trace(moving);
@@ -206,10 +310,15 @@ void StorylandScreenDroplets::advance(float seconds,const StorylandScreenDroplet
             }
         }
     }
+    if(camera.ultraHigh)advanceUltraWater(dt,camera,delta);
+    previousForward_=camera.forward;previousUp_=camera.up;
     for(std::size_t index=0;index<drops_.size();++index)if(drops_[index].active) {
         auto& drop=drops_[index];drop.age+=dt;
         if(drop.age>=drop.lifetime)deactivate(index);
-        else drop.color[3]=std::uint8_t(std::clamp(255.0f-drop.age/drop.lifetime*255.0f,0.0f,255.0f));
+        else if(camera.ultraHigh&&!drop.blood&&!drop.trickleTrail) {
+            const float remaining=(drop.lifetime-drop.age)/std::max(.001f,drop.lifetime*.35f);
+            drop.color[3]=std::uint8_t(255.0f*std::clamp(remaining,0.0f,1.0f));
+        } else drop.color[3]=std::uint8_t(std::clamp(255.0f-drop.age/drop.lifetime*255.0f,0.0f,255.0f));
     }
 }
 

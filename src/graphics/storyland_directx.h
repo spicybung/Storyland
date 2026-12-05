@@ -20,9 +20,9 @@ struct StorylandScreenDropletCamera;
 struct StorylandUnderwaterFrame;
 namespace storylandDx {
 struct WaterSettings {
-    float time=0,wind=0,rain=0,sunVisibility=1,fogStart=0,fogEnd=1;
-    std::array<float,3> horizon{},zenith{},lower{},sunDirection{},sunColor{},fogColor{},camera{};
-    bool textured=false;
+    float time=0,wind=0,rain=0,sunVisibility=1,moonVisibility=0,fogStart=0,fogEnd=1;
+    std::array<float,3> horizon{},zenith{},lower{},sunDirection{},sunColor{},moonDirection{},moonColor{},fogColor{},camera{};
+    bool textured=false,ultraHigh=false,lava=false,lavaUltra=false;
     const uint8_t* reactionPixels=nullptr;
     int reactionWidth=0,reactionHeight=0;
     float reactionOriginX=0,reactionOriginY=0,reactionExtent=1;
@@ -32,20 +32,28 @@ void setGraphicsQuality(const StorylandGraphicsQualitySettings& settings,bool ta
 float maximumAnisotropy();
 void drawFxaa();
 bool active();
+void setUnlimitedPresentation(bool enabled);
 bool requested();
+int savedRenderer();
+bool saveRenderer(int renderer);
 void selectFromCommandLine();
 const std::string& error();
 bool beginSurface(bool vcs, StorylandShaderKind kind, bool texture, int mode, int prelight,
     const float* ambient, const float* directional, const float* fog, const float* sunDirection, float start, float end,
     int consoleProfile=-1,const float* cameraView=nullptr,const float* consoleAmbient=nullptr,
-    const float* consoleEmissive=nullptr,float textureScale=1.0f,float environmentStrength=1.0f);
+    const float* consoleEmissive=nullptr,float textureScale=1.0f,float environmentStrength=1.0f,bool aeroUltra=false);
 void endSurface();
+bool beginPs2Clouds();
+void endPs2Clouds();
 bool beginWater(const WaterSettings& settings);
 void endWater();
 void setMaterialEffect(float strength);
+void setAeroCharacterMaterial(int material);
 void setPrelightScale(float scale);
 void setPspStripState(int lodMode,float lodSlope,float depthOffset);
 void setPspPrelitModel(bool prelit);
+void setPspChristmasGround(bool enabled);
+void setChristmasSnowNeutralAmount(float amount);
 void setPspLocalLight(unsigned index,const float* eyeDirection,const float* color);
 void setPs2Lighting(const StorylandPs2LightingColors& colors,const StorylandPs2FogParameters& fog);
 void setPs2PrelitModel(bool prelit);
@@ -67,7 +75,7 @@ void setUnderwater(const StorylandUnderwaterFrame& settings);
 void drawUnderwater(const StorylandUnderwaterFrame& settings);
 void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial,
     std::uint32_t bloodSerial,float waterStrength,float bloodStrength,
-    const StorylandScreenDropletCamera& camera);
+    const StorylandScreenDropletCamera& camera,bool lightweight=false);
 bool captureFrame(std::vector<uint8_t>& rgba, int& width, int& height, std::string& error);
 void glBegin(GLenum mode);
 void glEnd();
@@ -89,6 +97,11 @@ void glEnableClientState(GLenum cap);
 void glDisableClientState(GLenum cap);
 void glClear(GLbitfield mask);
 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
+void glClearStencil(GLint value);
+void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
+void glStencilFunc(GLenum func, GLint reference, GLuint mask);
+void glStencilMask(GLuint mask);
+void glStencilOp(GLenum fail, GLenum depthFail, GLenum depthPass);
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h);
 void glScissor(GLint x, GLint y, GLsizei w, GLsizei h);
 void glMatrixMode(GLenum mode);
@@ -167,24 +180,32 @@ inline void setGraphicsQuality(const StorylandGraphicsQualitySettings&,bool) {}
 inline float maximumAnisotropy() {return 1.0f;}
 inline void drawFxaa() {}
 inline bool active() { return false; }
+inline void setUnlimitedPresentation(bool) {}
 inline bool requested() { return false; }
+inline int savedRenderer() { return 0; }
+inline bool saveRenderer(int renderer) { return renderer==0; }
 inline void selectFromCommandLine() {}
 inline const std::string& error() { static const std::string value; return value; }
 inline bool beginSurface(bool, StorylandShaderKind, bool, int, int, const float*, const float*, const float*,
     const float*,float,float,int=-1,const float* =nullptr,const float* =nullptr,const float* =nullptr,
-    float=1.0f,float=1.0f) { return false; }
+    float=1.0f,float=1.0f,bool=false) { return false; }
 inline void setUnderwater(const StorylandUnderwaterFrame&) {}
 inline void drawUnderwater(const StorylandUnderwaterFrame&) {}
 inline void drawPs2PostEffects(const StorylandPs2PostEffects&) {}
 inline void drawScreenDroplets(bool,float,std::uint32_t,std::uint32_t,float,float,
-    const StorylandScreenDropletCamera&) {}
+    const StorylandScreenDropletCamera&,bool=false) {}
 inline void endSurface() {}
+inline bool beginPs2Clouds() {return false;}
+inline void endPs2Clouds() {}
 inline bool beginWater(const WaterSettings&) {return false;}
 inline void endWater() {}
 inline void setMaterialEffect(float) {}
+inline void setAeroCharacterMaterial(int) {}
 inline void setPrelightScale(float) {}
 inline void setPspStripState(int,float,float) {}
 inline void setPspPrelitModel(bool) {}
+inline void setPspChristmasGround(bool) {}
+inline void setChristmasSnowNeutralAmount(float) {}
 inline void setPspLocalLight(unsigned,const float*,const float*) {}
 inline void setPs2Lighting(const StorylandPs2LightingColors&,const StorylandPs2FogParameters&) {}
 inline void setPs2PrelitModel(bool) {}
@@ -241,6 +262,16 @@ inline void storyland_glClear(GLbitfield mask) { if(storylandDx::active()) retur
 #define glClear storyland_glClear
 inline void storyland_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { if(storylandDx::active()) return storylandDx::glClearColor(r,g,b,a); return ::glClearColor(r,g,b,a); }
 #define glClearColor storyland_glClearColor
+inline void storyland_glClearStencil(GLint value) { if(storylandDx::active()) return storylandDx::glClearStencil(value); return ::glClearStencil(value); }
+#define glClearStencil storyland_glClearStencil
+inline void storyland_glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { if(storylandDx::active()) return storylandDx::glColorMask(r,g,b,a); return ::glColorMask(r,g,b,a); }
+#define glColorMask storyland_glColorMask
+inline void storyland_glStencilFunc(GLenum func, GLint reference, GLuint mask) { if(storylandDx::active()) return storylandDx::glStencilFunc(func,reference,mask); return ::glStencilFunc(func,reference,mask); }
+#define glStencilFunc storyland_glStencilFunc
+inline void storyland_glStencilMask(GLuint mask) { if(storylandDx::active()) return storylandDx::glStencilMask(mask); return ::glStencilMask(mask); }
+#define glStencilMask storyland_glStencilMask
+inline void storyland_glStencilOp(GLenum fail, GLenum depthFail, GLenum depthPass) { if(storylandDx::active()) return storylandDx::glStencilOp(fail,depthFail,depthPass); return ::glStencilOp(fail,depthFail,depthPass); }
+#define glStencilOp storyland_glStencilOp
 inline void storyland_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { if(storylandDx::active()) return storylandDx::glViewport(x,y,w,h); return ::glViewport(x,y,w,h); }
 #define glViewport storyland_glViewport
 inline void storyland_glScissor(GLint x, GLint y, GLsizei w, GLsizei h) { if(storylandDx::active()) return storylandDx::glScissor(x,y,w,h); return ::glScissor(x,y,w,h); }

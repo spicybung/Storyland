@@ -471,7 +471,7 @@ static Rgba8 readTrueColorPixel(const BinaryFile& file, const TextureHeaderCandi
 static bool decodeTextureToBitmap(const BinaryFile& file, const TextureEntry& entry, Bitmap*& bitmap, std::wstring& error) {
     const TextureHeaderCandidate& header = entry.header;
     if (header.width == 0 || header.height == 0) {
-        error = L"Texture has invalid dimensions.";
+        error = L"The texture width or height is invalid.";
         return false;
     }
 
@@ -479,7 +479,7 @@ static bool decodeTextureToBitmap(const BinaryFile& file, const TextureEntry& en
     if (!bitmap || bitmap->GetLastStatus() != Ok) {
         delete bitmap;
         bitmap = nullptr;
-        error = L"Could not allocate preview bitmap.";
+        error = L"There is not enough memory to show the texture preview.";
         return false;
     }
 
@@ -520,12 +520,12 @@ static int nearestPaletteColor(const std::vector<Rgba8>& palette, const Rgba8& c
 static bool readBitmapFileToRgba(const std::filesystem::path& path, uint32_t expectedWidth, uint32_t expectedHeight, std::vector<Rgba8>& pixels, std::wstring& error) {
     Bitmap bitmap(path.c_str());
     if (bitmap.GetLastStatus() != Ok) {
-        error = L"GDI+ could not open the replacement image. Use PNG/BMP/TGA-like formats supported by Windows codecs.";
+        error = L"Windows could not open the replacement image. Try a PNG or BMP file.";
         return false;
     }
     if (bitmap.GetWidth() != expectedWidth || bitmap.GetHeight() != expectedHeight) {
         std::wstringstream ss;
-        ss << L"Replacement image must be exactly " << expectedWidth << L"x" << expectedHeight << L" for this safe in-place replacement.";
+        ss << L"Replacement image must be exactly " << expectedWidth << L"x" << expectedHeight << L" pixels to replace this texture.";
         error = ss.str();
         return false;
     }
@@ -553,7 +553,7 @@ static bool replaceTextureFromImage(LeedsTextureCollection& collection, TextureE
     if (header.bitsPerPixel == 4 || header.bitsPerPixel == 8) {
         std::vector<Rgba8> palette = loadPalette(collection.file, header);
         if (palette.empty()) {
-            error = L"This indexed texture has no palette where the current scanner expected one. Replacement refused.";
+            error = L"The texture color palette could not be found. The texture was not replaced.";
             return false;
         }
         const int maxIndex = header.bitsPerPixel == 4 ? 15 : 255;
@@ -588,7 +588,7 @@ static bool replaceTextureFromImage(LeedsTextureCollection& collection, TextureE
             }
         }
     } else {
-        error = L"Replacement for this BPP is not implemented yet.";
+        error = L"Replacing textures with this color depth is not supported yet.";
         return false;
     }
 
@@ -800,10 +800,10 @@ public:
         ss << L"Name: " << utf8ToWide(entry.name)
            << L"\nContainer: " << hex32(entry.containerOffset)
            << L"  Texture header: " << hex32(entry.textureHeaderOffset)
-           << L"  Raster: " << hex32(h.rasterOffset)
+           << L"  Pixel data: " << hex32(h.rasterOffset)
            << L"\nSize: " << h.width << L"x" << h.height
-           << L"  BPP: " << static_cast<int>(h.bitsPerPixel)
-           << L"  Mips: " << static_cast<int>(h.mipCount)
+           << L"  Bits per pixel: " << static_cast<int>(h.bitsPerPixel)
+           << L"  Smaller image levels: " << static_cast<int>(h.mipCount)
            << L"  Swizzle flag: " << static_cast<int>(h.swizzleFlag)
            << L"  Palette: " << (h.paletteOffset == InvalidOffset ? L"none/unknown" : hex32(h.paletteOffset));
         SetWindowTextW(info, ss.str().c_str());
@@ -859,11 +859,11 @@ public:
         if (!path) return;
         CLSID pngClsid;
         if (getPngEncoderClsid(&pngClsid) < 0) {
-            MessageBoxW(window, L"Could not find PNG encoder.", L"Export failed", MB_ICONERROR);
+            MessageBoxW(window, L"PNG export is not available on this computer.", L"Export failed", MB_ICONERROR);
             return;
         }
         if (currentBitmap->Save(path->c_str(), &pngClsid, nullptr) != Ok) {
-            MessageBoxW(window, L"GDI+ failed while saving PNG.", L"Export failed", MB_ICONERROR);
+            MessageBoxW(window, L"Windows could not save the PNG image.", L"Export failed", MB_ICONERROR);
         }
     }
 

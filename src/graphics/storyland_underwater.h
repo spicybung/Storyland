@@ -4,15 +4,21 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include "src/re/reVCS/world/WaterSurface.h"
 
 struct StorylandUnderwaterVolume {
     float west=0, east=0, south=0, north=0, surface=0, bottom=0;
 };
 
+enum class StorylandUnderwaterProfile { ViceCity, LibertyCity, Lava };
+
 struct StorylandUnderwaterFrame {
     static constexpr std::size_t MaximumVolumes=16;
     bool enabled=false;
+    bool halloweenSeabedGlow=false;
+    bool lava=false;
     float immersion=0, cameraDepth=0, gameSeconds=0;
+    float fogStart=5, fogEnd=90;
     std::array<float,3> camera{}, fogColor{}, colorGain{1,1,1}, waterColor{}, extinction{.105f,.047f,.035f};
     std::array<float,16> inverseViewProjection{};
     std::array<StorylandUnderwaterVolume,MaximumVolumes> volumes{};
@@ -76,7 +82,10 @@ inline bool storylandUnderwaterInverseViewProjection(const float* projection,con
 template<class WaterRegions>
 StorylandUnderwaterFrame storylandUnderwaterFrame(const WaterRegions& regions,
     const std::array<float,3>& camera,float seconds,float wind,bool aero,unsigned interior,
-    const std::array<float,3>& ambient,const float* projection,const float* view,float hour=12) {
+    const std::array<float,3>& ambient,const float* projection,const float* view,float hour=12,
+    const std::array<float,3>* extraColour=nullptr,
+    const StorylandVcsPspWaterSurface* pspWater=nullptr,
+    StorylandUnderwaterProfile profile=StorylandUnderwaterProfile::ViceCity) {
     StorylandUnderwaterFrame frame;
     frame.camera=camera;frame.gameSeconds=seconds;
     if(interior||!std::isfinite(seconds)||!std::isfinite(camera[0])||!std::isfinite(camera[1])||
@@ -91,7 +100,11 @@ StorylandUnderwaterFrame storylandUnderwaterFrame(const WaterRegions& regions,
         const float y=std::clamp(camera[1],region.south,region.north);
         const float distance=(x-camera[0])*(x-camera[0])+(y-camera[1])*(y-camera[1]);
         if(distance>250.0f*250.0f)continue;
-        const float surface=storylandWaterVisualSurface(region,x,y,seconds,wind,aero);
+        const float surface=profile==StorylandUnderwaterProfile::Lava&&!aero?
+            region.height+(storylandWaterVisualSurface(region,x,y,seconds,wind,false)-region.height)*.22f:
+            pspWater&&pspWater->active&&!aero?
+                region.height+pspWater->visualDisplacement(x,y):
+                storylandWaterVisualSurface(region,x,y,seconds,wind,aero);
         if(camera[0]>=region.west&&camera[0]<=region.east&&camera[1]>=region.south&&camera[1]<=region.north) {
             const float depth=surface-camera[2];
             frame.cameraDepth=std::max(frame.cameraDepth,std::max(0.0f,depth));
@@ -133,8 +146,39 @@ StorylandUnderwaterFrame storylandUnderwaterFrame(const WaterRegions& regions,
         frame.fogColor[channel]=sample[channel]/255.0f*frame.colorGain[channel]*darkness;
         frame.waterColor[channel]=sample[3+channel]/255.0f;
     }
-    (void)ambient;
-    frame.enabled=frame.volumeCount!=0;
+    if(extraColour && std::all_of(extraColour->begin(),extraColour->end(),[](float value) {
+        return std::isfinite(value)&&value>=0.0f&&value<=1.0f;
+    })) {
+        const float strongest=std::max({(*extraColour)[0],(*extraColour)[1],(*extraColour)[2],.001f});
+        const float light=std::clamp((ambient[0]+ambient[1]+ambient[2])/3.0f,0.0f,1.0f);
+        const float fogBrightness=.065f+.25f*light;
+        for(unsigned channel=0;channel<3;++channel) {
+            const float hue=(*extraColour)[channel]/strongest;
+            frame.colorGain[channel]=.80f+.20f*hue;
+            frame.fogColor[channel]=fogBrightness*(.55f+.45f*hue)*darkness;
+            frame.waterColor[channel]=std::clamp((*extraColour)[channel]*(.65f+.35f*light),0.0f,1.0f);
+        }
+        // The previous SA preset absorbed red after only a few metres.
+        frame.extinction={.055f,.032f,.026f};
+    }
+    if(profile==StorylandUnderwaterProfile::LibertyCity) {
+        const float light=std::clamp((ambient[0]+ambient[1]+ambient[2])/3.0f,0.0f,1.0f);
+        const float brightness=(.045f+.13f*light)*darkness;
+        frame.colorGain={.64f,.91f,.48f};
+        frame.fogColor={brightness*.48f,brightness,brightness*.27f};
+        frame.waterColor={.16f,.29f,.08f};
+        frame.extinction={.23f,.15f,.29f};
+        frame.fogStart=1;frame.fogEnd=24;
+    }
+    if(profile==StorylandUnderwaterProfile::Lava) {
+        frame.lava=true;
+        frame.colorGain={1.0f,.19f,.05f};
+        frame.fogColor={.66f,.045f,.006f};
+        frame.waterColor={.82f,.075f,.008f};
+        frame.extinction={.24f,.62f,.82f};
+        frame.fogStart=.5f;frame.fogEnd=8.0f;
+    }
+    frame.enabled=frame.volumeCount!=0&&(!frame.lava||frame.immersion>0.0f);
     return frame;
 }
 

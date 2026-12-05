@@ -21,7 +21,7 @@ inline bool storylandMissionPedCanAttackPlayer(const StorylandMissionEnvironment
         character.behavior.canAttackPlayerWithCops) return true;
     for (const auto& entry : world.missionCharacters) {
         const auto& other = entry.second;
-        if (entry.first == handle || !other.alive || other.health <= 0 ||
+        if (entry.first == handle || other.type != 6 || !other.alive || other.health <= 0 ||
             other.currentWeapon < 19 || other.currentWeapon >= 36 ||
             std::hypot(world.x - other.x, world.y - other.y, world.z - other.z) >= 30)
             continue;

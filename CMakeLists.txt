@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
 include(cmake/StorylandVersionFile.cmake)
+include(cmake/StorylandBuildIdentity.cmake)
+storyland_initialize_build_identity()
 include(cmake/StorylandReleaseVersion.cmake)
 
 # The Windows launcher explicitly configures CMake before every build.
@@ -13,7 +15,7 @@ endif()
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(Storyland VERSION ${STORYLAND_APPLICATION_VERSION} LANGUAGES CXX)
+project(Storyland VERSION ${STORYLAND_NUMERIC_VERSION} LANGUAGES CXX)
 
 include(cmake/StorylandDependencies.cmake)
 storyland_stage_dependency(lua STORYLAND_LUA_ROOT)
@@ -62,6 +64,18 @@ target_include_directories(storyland_subdivision_bridge PRIVATE "${CMAKE_CURRENT
 target_link_libraries(storyland_subdivision_bridge PUBLIC storyland_subdiv)
 
 include(cmake/StorylandShaders.cmake)
+
+# Optional offline exporter. On Windows this also compiles the exact D3D9
+# runtime sources to shader-model-3 bytecode with the Windows SDK compiler.
+if(NOT ANDROID)
+    add_executable(storyland_compile_hlsl EXCLUDE_FROM_ALL
+        src/shaders/compile_hlsl.cpp src/shaders/storyland_shaders.cpp)
+    target_include_directories(storyland_compile_hlsl PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    if(WIN32)
+        target_link_libraries(storyland_compile_hlsl PRIVATE d3dcompiler)
+    endif()
+endif()
 
 if(WIN32)
     enable_language(RC)
@@ -128,11 +142,13 @@ set(STORYLAND_PORTABLE_SOURCES
     src/storyland/storyland_play_test_camera.cpp
     src/storyland/storyland_play_test_hud.cpp
     src/storyland/storyland_play_test_runtime.cpp
+    src/storyland/storyland_psychic_powers.cpp
+    src/storyland/storyland_gps_route.cpp
     src/storyland/storyland_extended_movement.cpp
     src/storyland/storyland_screen_droplets.cpp
-    src/re/reVCS/gangs/storyland_vcs_gang_turfs.cpp
-    src/re/reVCS/gangs/storyland_vcs_gang_turfs_live.cpp
-    src/re/reVCS/pedestrians/storyland_vcs_ped_motion_runtime.cpp
+    src/re/reVCS/gangs/GangTurfs.cpp
+    src/re/reVCS/gangs/GangTurfsLive.cpp
+    src/re/reVCS/peds/PedMotionRuntime.cpp
     src/storyland/storyland_play_rubbish.cpp
     src/storyland/storyland_play_test_weapons.cpp
     src/storyland/storyland_blood_effects.cpp
@@ -141,14 +157,14 @@ set(STORYLAND_PORTABLE_SOURCES
     src/storyland/storyland_play_test_script.cpp
     src/leeds/leeds_native_texture.cpp
     src/storyland/storyland_mission_vm.cpp
-    src/re/reLCS2/script/CoreCommands.inl
+    src/re/reLCS2/control/CoreCommands.inl
     src/storyland/storyland_script_world_query.h
     src/storyland/storyland_mission_program.cpp
     src/storyland/storyland_cutscene.cpp
     src/leeds/leeds_native_world.cpp
     src/leeds/leeds_dtz.cpp
-    src/re/reVCS/modloader/storyland_vcs_modloader.cpp
-    src/re/reVCS/modloader/storyland_vcs_modloader_install.cpp
+    src/re/reVCS/modloader/Modloader.cpp
+    src/re/reVCS/modloader/ModloaderInstall.cpp
     src/leeds/leeds_model.cpp
     src/leeds/leeds_dff_conversion.cpp
     src/leeds/leeds_anim.cpp
@@ -164,10 +180,13 @@ set(STORYLAND_PORTABLE_SOURCES
 if(ANDROID)
     set_target_properties(storyland_subdiv storyland_subdivision_bridge PROPERTIES POSITION_INDEPENDENT_CODE ON)
     include(android/native.cmake)
+    storyland_finalize_build_identity()
     return()
 endif()
 
 add_subdirectory(vendors)
+include(cmake/StorylandHalloweenAssets.cmake)
+include(cmake/StorylandAnimationAssets.cmake)
 
 if(NOT WIN32)
     find_package(SDL2 REQUIRED)
@@ -177,6 +196,35 @@ if(NOT WIN32)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(STORYLAND_AUDIO REQUIRED IMPORTED_TARGET libavformat>=59 libavcodec>=59 libavutil>=57 libswscale>=6)
+    # The game simulation can also be linked by a host without the editor.
+    add_library(stories_runtime STATIC EXCLUDE_FROM_ALL ${STORYLAND_PORTABLE_SOURCES})
+    target_include_directories(stories_runtime PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        src/audio src/platform/linux src/storyland src/leeds src/graphics
+        src/shaders src/validation src/gameplay)
+    target_compile_definitions(stories_runtime PUBLIC STORYLAND_SAVEDATA_OPENSSL PRIVATE
+        STORYLAND_VERSION="${STORYLAND_APPLICATION_VERSION}" STORYLAND_HAS_COMPRESSED_AUDIO)
+    target_link_libraries(stories_runtime PUBLIC
+        SDL2::SDL2 OpenGL::GL PNG::PNG Threads::Threads OpenSSL::Crypto
+        PkgConfig::STORYLAND_AUDIO storyland::zlib imgui::imgui storyland_lua
+        storyland_subdivision_bridge storyland_subdiv ${CMAKE_DL_LIBS})
+    option(STORYLAND_BUILD_STANDALONE "Build and install the standalone game simulations by default" OFF)
+    foreach(game IN ITEMS reLCS2 reVCS)
+        if(STORYLAND_BUILD_STANDALONE)
+            add_executable(${game} src/platform/standalone/StoriesGame.cpp)
+        else()
+            add_executable(${game} EXCLUDE_FROM_ALL src/platform/standalone/StoriesGame.cpp)
+        endif()
+        target_link_libraries(${game} PRIVATE stories_runtime)
+        storyland_stage_animation_assets(${game})
+        storyland_stage_halloween_assets(${game})
+        if(game STREQUAL "reVCS")
+            target_compile_definitions(${game} PRIVATE STORIES_GAME_VCS=1)
+        else()
+            target_compile_definitions(${game} PRIVATE STORIES_GAME_VCS=0)
+        endif()
+    endforeach()
     add_executable(Storyland src/platform/linux/main.cpp
         src/platform/linux/storyland_linux_ctw_viewer.cpp ${STORYLAND_PORTABLE_SOURCES})
     target_include_directories(Storyland PRIVATE
@@ -185,7 +233,7 @@ if(NOT WIN32)
         src/audio
         src/platform/linux src/storyland src/leeds src/graphics src/shaders src/validation src/gameplay
     )
-    target_compile_definitions(Storyland PRIVATE STORYLAND_VERSION="${PROJECT_VERSION}" STORYLAND_HAS_COMPRESSED_AUDIO)
+    target_compile_definitions(Storyland PRIVATE STORYLAND_VERSION="${STORYLAND_APPLICATION_VERSION}" STORYLAND_HAS_COMPRESSED_AUDIO STORYLAND_PSP_AV_FFMPEG STORYLAND_PSP_AUDIO_SDL)
     target_link_libraries(Storyland PRIVATE
         SDL2::SDL2 OpenGL::GL PNG::PNG Threads::Threads OpenSSL::Crypto PkgConfig::STORYLAND_AUDIO storyland::zlib imgui::imgui storyland_lua ${CMAKE_DL_LIBS}
     )
@@ -196,13 +244,7 @@ if(NOT WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/vendors/sannybuilder/VCSSCM.INI"
             "$<TARGET_FILE_DIR:Storyland>/sannybuilder"
     )
-    add_custom_command(TARGET Storyland POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/assets/animations"
-            "$<TARGET_FILE_DIR:Storyland>/assets/animations"
-        COMMENT "Copying converted animation banks"
-        VERBATIM
-    )
+    storyland_stage_animation_assets(Storyland)
     target_link_libraries(Storyland PRIVATE storyland_subdivision_bridge)
     target_link_libraries(Storyland PRIVATE storyland_subdiv)
     include(cmake/StorylandSpeech.cmake)
@@ -213,9 +255,23 @@ if(NOT WIN32)
     storyland_stage_pc_artwork(Storyland)
     include(cmake/StorylandMovieAssets.cmake)
     storyland_stage_movie_assets(Storyland)
+    storyland_stage_halloween_assets(Storyland)
+    include(cmake/StorylandManuals.cmake)
+    storyland_stage_manuals(Storyland)
     install(TARGETS Storyland RUNTIME DESTINATION bin)
+    if(STORYLAND_BUILD_STANDALONE)
+        install(TARGETS reLCS2 reVCS RUNTIME DESTINATION bin)
+    endif()
     install(DIRECTORY assets/modloader DESTINATION bin/assets)
     install(DIRECTORY assets/animations DESTINATION bin/assets)
+    add_custom_command(TARGET Storyland POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/extended_sa/boats"
+            "$<TARGET_FILE_DIR:Storyland>/assets/extended_sa/boats"
+        COMMENT "Copying distant boat artwork"
+        VERBATIM
+    )
+    install(DIRECTORY assets/extended_sa/boats DESTINATION bin/assets/extended_sa)
     add_custom_command(TARGET Storyland POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/radio" "$<TARGET_FILE_DIR:Storyland>/assets/radio"
@@ -224,6 +280,7 @@ if(NOT WIN32)
         VERBATIM
     )
     install(DIRECTORY assets/radio DESTINATION bin/assets)
+    storyland_finalize_build_identity()
     return()
 endif()
 
@@ -297,11 +354,13 @@ add_executable(Storyland WIN32
     src/storyland/storyland_play_test_camera.cpp
     src/storyland/storyland_play_test_camera.h
     src/storyland/storyland_play_test_runtime.cpp
+    src/storyland/storyland_psychic_powers.cpp
+    src/storyland/storyland_gps_route.cpp
     src/storyland/storyland_extended_movement.cpp
     src/storyland/storyland_screen_droplets.cpp
-    src/re/reVCS/gangs/storyland_vcs_gang_turfs.cpp
-    src/re/reVCS/gangs/storyland_vcs_gang_turfs_live.cpp
-    src/re/reVCS/pedestrians/storyland_vcs_ped_motion_runtime.cpp
+    src/re/reVCS/gangs/GangTurfs.cpp
+    src/re/reVCS/gangs/GangTurfsLive.cpp
+    src/re/reVCS/peds/PedMotionRuntime.cpp
     src/storyland/storyland_play_rubbish.cpp
     src/storyland/storyland_play_test_weapons.cpp
     src/storyland/storyland_blood_effects.cpp
@@ -319,45 +378,45 @@ add_executable(Storyland WIN32
     src/storyland/storyland_actor_draw_cache.h
     src/storyland/storyland_play_test_script.h
     src/storyland/storyland_mission_vm.cpp
-    src/re/reLCS2/script/CoreCommands.inl
+    src/re/reLCS2/control/CoreCommands.inl
     src/storyland/storyland_script_world_query.h
     src/storyland/storyland_mission_vm.h
     src/storyland/storyland_cutscene.cpp
     src/storyland/storyland_cutscene.h
     src/storyland/storyland_mission_program.cpp
     src/storyland/storyland_mission_program.h
-    src/re/reVCS/script/Commands.inl
-    src/re/reLCS2/runtime/storyland_lcs_attachment.h
-    src/re/reLCS2/world/storyland_lcs_dynamic_placement.h
-    src/re/reLCS2/world/storyland_lcs_garages.h
-    src/re/reLCS2/runtime/storyland_lcs_messages.h
-    src/re/reLCS2/world/storyland_lcs_object_visibility.h
-    src/re/reLCS2/world/storyland_lcs_static_placement.h
-    src/re/reLCS2/pedestrians/storyland_lcs_ped_hit.h
-    src/re/reLCS2/runtime/storyland_lcs_population.h
-    src/re/reLCS2/vehicles/storyland_lcs_vehicle_access.h
-    src/re/reLCS2/vehicles/storyland_lcs_vehicle_damage.h
-    src/re/reLCS2/vehicles/storyland_lcs_vehicle_tasks.h
-    src/re/reLCS2/vehicles/storyland_lcs_boat.h
-    src/re/reLCS2/pedestrians/storyland_lcs_wait_animation.h
-    src/re/reLCS2/pedestrians/storyland_lcs_wait_runtime.h
-    src/re/reLCS2/world/storyland_lcs_named_texture.h
+    src/re/reVCS/control/Commands.inl
+    src/re/reLCS2/core/Attachments.h
+    src/re/reLCS2/core/DynamicPlacement.h
+    src/re/reLCS2/control/Garages.h
+    src/re/reLCS2/core/Messages.h
+    src/re/reLCS2/core/ObjectVisibility.h
+    src/re/reLCS2/core/StaticPlacement.h
+    src/re/reLCS2/peds/PedHit.h
+    src/re/reLCS2/peds/Population.h
+    src/re/reLCS2/vehicles/VehicleAccess.h
+    src/re/reLCS2/vehicles/VehicleDamage.h
+    src/re/reLCS2/vehicles/VehicleTasks.h
+    src/re/reLCS2/vehicles/Boat.h
+    src/re/reLCS2/peds/WaitAnimation.h
+    src/re/reLCS2/peds/WaitRuntime.h
+    src/re/reLCS2/core/NamedTexture.h
     src/storyland/storyland_script_camera.h
     src/storyland/storyland_script_corona.h
     src/storyland/storyland_script_vehicle_animation.h
-    src/re/reLCS2/world/storyland_lcs_crane_render.h
-    src/re/reLCS2/world/storyland_lcs_cranes.h
-    src/re/reLCS2/camera/storyland_lcs_garage_camera.h
-    src/re/reLCS2/vehicles/storyland_lcs_vehicle_checks.h
+    src/re/reLCS2/vehicles/CraneRender.h
+    src/re/reLCS2/vehicles/Cranes.h
+    src/re/reLCS2/core/GarageCamera.h
+    src/re/reLCS2/vehicles/VehicleChecks.h
     src/storyland/storyland_vehicle_systems.h
-    src/re/reLCS2/frontend/storyland_play_test_cranes.inc
-    src/re/reLCS2/frontend/storyland_play_test_garage_camera.inc
+    src/re/reLCS2/vehicles/CraneRendering.inc
+    src/re/reLCS2/core/GarageCameraRendering.inc
     src/storyland/storyland_mission_radar.h
     src/leeds/leeds_native_world.cpp
     src/leeds/leeds_native_world.h
     src/leeds/leeds_dtz.cpp
-    src/re/reVCS/modloader/storyland_vcs_modloader.cpp
-    src/re/reVCS/modloader/storyland_vcs_modloader_install.cpp
+    src/re/reVCS/modloader/Modloader.cpp
+    src/re/reVCS/modloader/ModloaderInstall.cpp
     src/leeds/leeds_dtz.h
     src/leeds/leeds_model.cpp
     src/leeds/leeds_dff_conversion.cpp
@@ -394,7 +453,7 @@ if(WIN32 AND STORYLAND_ENABLE_DIRECTX)
     target_sources(Storyland PRIVATE src/graphics/storyland_directx.cpp src/graphics/storyland_directx.h)
     target_compile_definitions(Storyland PRIVATE STORYLAND_ENABLE_DIRECTX=1)
     target_compile_definitions(storyland_imgui PRIVATE STORYLAND_ENABLE_DIRECTX=1)
-    target_link_libraries(Storyland PRIVATE d3d9 d3dcompiler)
+    target_link_libraries(Storyland PRIVATE d3d9)
 endif()
 
 target_include_directories(Storyland PRIVATE
@@ -422,7 +481,11 @@ list(REMOVE_DUPLICATES STORYLAND_GAME_SHADER_FILES)
 set_source_files_properties(${STORYLAND_GAME_SHADER_FILES} PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(Storyland PRIVATE ${STORYLAND_GAME_SHADER_FILES})
 
-target_compile_definitions(Storyland PRIVATE UNICODE _UNICODE)
+target_compile_definitions(Storyland PRIVATE UNICODE _UNICODE WINVER=0x0601 _WIN32_WINNT=0x0601 STORYLAND_PSP_AV_FFMPEG STORYLAND_PSP_AUDIO_SDL)
+target_compile_definitions(storyland_imgui PRIVATE WINVER=0x0601 _WIN32_WINNT=0x0601)
+if(MSVC)
+    target_link_options(Storyland PRIVATE "/SUBSYSTEM:WINDOWS,6.01")
+endif()
 include(cmake/StorylandSpeech.cmake)
 storyland_stage_speech_runtime(Storyland)
 include(cmake/StorylandLoadingArtwork.cmake)
@@ -431,11 +494,32 @@ include(cmake/StorylandPcArtwork.cmake)
 storyland_stage_pc_artwork(Storyland)
 include(cmake/StorylandMovieAssets.cmake)
 storyland_stage_movie_assets(Storyland)
-find_package(SDL2 CONFIG REQUIRED)
-if(TARGET SDL2::SDL2-static)
+storyland_stage_halloween_assets(Storyland)
+option(STORYLAND_USE_BUNDLED_SDL2
+    "Build the SDL2 sources included with Storyland on Windows" ON)
+if(STORYLAND_USE_BUNDLED_SDL2)
+    # Use the same known source and headers rather than whichever SDL2 happens
+    # to be installed in the caller's vcpkg checkout. The resulting binary
+    # still needs its final Windows imports and runtime behavior verified.
+    storyland_stage_dependency(sdl2 STORYLAND_SDL2_ROOT)
+    enable_language(C)
+    set(SDL_SHARED OFF CACHE BOOL "Build a shared SDL2 library" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "Build a static SDL2 library" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "Build the SDL2 test library" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "Build SDL2 tests" FORCE)
+    set(SDL2_DISABLE_INSTALL ON CACHE BOOL "Do not install SDL2 development files" FORCE)
+    add_subdirectory("${STORYLAND_SDL2_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/bundled_sdl2" EXCLUDE_FROM_ALL)
+    if(NOT TARGET SDL2::SDL2-static)
+        message(FATAL_ERROR "The bundled SDL2 source did not provide its static library target.")
+    endif()
     target_link_libraries(Storyland PRIVATE SDL2::SDL2-static)
 else()
-    target_link_libraries(Storyland PRIVATE SDL2::SDL2)
+    find_package(SDL2 CONFIG REQUIRED)
+    if(TARGET SDL2::SDL2-static)
+        target_link_libraries(Storyland PRIVATE SDL2::SDL2-static)
+    else()
+        target_link_libraries(Storyland PRIVATE SDL2::SDL2)
+    endif()
 endif()
 
 target_link_libraries(Storyland PRIVATE
@@ -521,6 +605,8 @@ add_custom_command(TARGET Storyland POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:Storyland>/assets/radio/usertracks.png"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/animations" "$<TARGET_FILE_DIR:Storyland>/assets/animations"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/extended_sa/boats" "$<TARGET_FILE_DIR:Storyland>/assets/extended_sa/boats"
     COMMENT "Copying editor riders, water textures and radio artwork"
 )
 
@@ -539,3 +625,6 @@ endforeach()
 
 target_link_libraries(Storyland PRIVATE storyland_subdivision_bridge)
 target_link_libraries(Storyland PRIVATE storyland_subdiv)
+include(cmake/StorylandManuals.cmake)
+storyland_stage_manuals(Storyland)
+storyland_finalize_build_identity()

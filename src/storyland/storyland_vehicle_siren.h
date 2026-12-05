@@ -21,6 +21,8 @@ inline bool storylandPlayerVehicleHasSiren(const StorylandPlayTestRuntime& runti
 
 class StorylandVehicleSirenControls {
 public:
+    static constexpr float holdThresholdSeconds=8.0f/30.0f;
+
     bool update(StorylandPlayTestRuntime& runtime,bool held,bool enabled,float seconds) {
         const int slot=runtime.occupiedVehicle;
         const bool available=enabled&&runtime.playerControl&&runtime.health>0&&
@@ -51,11 +53,12 @@ public:
         const bool hasSiren=storylandEmergencySirenRole(storylandVehicleSirenRole(runtime,vehicle));
         if(held) {
             if(!previousHeld)heldSeconds=0;
-            if(std::isfinite(seconds))heldSeconds+=std::clamp(seconds,0.0f,.1f);
+            if(std::isfinite(seconds))heldSeconds=std::min(holdThresholdSeconds,
+                heldSeconds+std::max(0.0f,seconds));
         } else if(previousHeld) {
             // The original eight-frame horn history distinguishes a tap from
             // a sustained horn. Use its 30 Hz duration independently of FPS.
-            if(hasSiren&&heldSeconds<8.0f/30.0f) {
+            if(hasSiren&&heldSeconds<holdThresholdSeconds) {
                 vehicle.siren=!vehicle.siren;
                 vehicle.serviceRole=storylandVehicleSirenRole(runtime,vehicle);
                 if(runtime.missionEnvironment&&vehicle.scriptHandle>=0) {
@@ -66,7 +69,7 @@ public:
             heldSeconds=0;
         }
         previousHeld=held;
-        return held&&(!hasSiren||heldSeconds>=8.0f/30.0f);
+        return held&&(!hasSiren||heldSeconds>=holdThresholdSeconds);
     }
 
     void reset(bool held=false) {

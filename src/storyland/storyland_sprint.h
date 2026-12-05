@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/re/reVCS/camera/storyland_vcs_intoxication.h"
+#include "src/re/reVCS/camera/Intoxication.h"
 
 namespace StorylandSprint {
 

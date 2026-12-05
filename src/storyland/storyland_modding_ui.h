@@ -1,6 +1,9 @@
 #pragma once
 
 #include "src/audio/storyland_mission_voice_profiles.h"
+#include "src/audio/storyland_mission_voice_neural_backend.h"
+#include "src/re/reVCS/control/OpcodePlatform.h"
+#include "src/storyland/storyland_dyom.h"
 
 #include <array>
 #include <cstddef>
@@ -12,7 +15,7 @@
 
 struct StorylandDyomProject;
 
-enum class StorylandModdingFileKind { Scm, ScmPatch, Dyom, DyomVcs = Dyom, Disassembly };
+enum class StorylandModdingFileKind { Scm, ScmPatch, Dyom, DyomVcs = Dyom, Disassembly, VoiceReference };
 
 struct StorylandModdingServices {
     std::filesystem::path scmPath;
@@ -20,8 +23,16 @@ struct StorylandModdingServices {
     std::filesystem::path userDirectory;
     bool gameLoaded = false;
     bool vcs = false;
+    StorylandVcsOpcodePlatform vcsOpcodePlatform = StorylandVcsOpcodePlatform::Ps2;
     bool playerAvailable = false;
     std::array<float, 4> playerPlacement{};
+    bool selectedMapModelAvailable = false;
+    int32_t selectedMapModel = -1;
+    std::array<float, 4> selectedMapPlacement{};
+    std::function<void(const std::array<float, 4>&)> focusMapPosition;
+    std::function<std::vector<StorylandDyomModelChoice>(StorylandDyomEntityKind,
+        const std::string&)> findDyomModels;
+    std::function<bool(int32_t, StorylandDyomEntityKind)> dyomModelMatchesKind;
     bool canStartDyom = false;
     std::string playRestriction;
     bool dyomActive = false;
@@ -40,6 +51,11 @@ struct StorylandModdingServices {
     bool missionVoiceBusy = false;
     bool missionVoiceFailed = false;
     std::function<void()> stopMissionVoice;
+    std::function<StorylandMissionVoiceSetupInfo(std::string_view, std::string_view)> missionVoiceSetupInfo;
+    std::function<bool(std::string_view, std::string_view)> checkMissionVoiceSetup;
+    std::function<bool(std::string_view, std::string_view,
+        const std::filesystem::path&, std::string&)> bindMissionVoiceReference;
+    std::function<bool(std::string&)> openMissionVoiceSetup;
     std::function<std::string(int32_t)> modelName;
     std::function<std::filesystem::path(StorylandModdingFileKind, bool)> chooseFile;
 };
@@ -56,6 +72,7 @@ public:
     bool requestOpen(const std::filesystem::path& path);
     void draw(const StorylandModdingServices& services);
     bool visible() const;
+    bool trackingDyomPreview() const;
     bool hasUnsavedChanges() const;
 
 private:

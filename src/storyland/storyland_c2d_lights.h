@@ -2,6 +2,7 @@
 #include "src/leeds/leeds_dtz.h"
 #include "src/leeds/leeds_native_world.h"
 #include "src/storyland/storyland_script_corona.h"
+#include "src/storyland/storyland_mission_vm.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -143,10 +144,27 @@ private:
     }
 
     static void merge(std::vector<Entry>& entries) {
-        std::sort(entries.begin(), entries.end(), [](const Entry& first, const Entry& second) {
+        const auto compare = [](const Entry& first, const Entry& second) {
             if (first.identity != second.identity) return first.identity < second.identity;
             return first.effectIndex < second.effectIndex;
-        });
+        };
+        bool needsSort = false;
+        for (size_t index = 1; index < entries.size(); ++index) {
+            const auto& previous = entries[index - 1];
+            const auto& current = entries[index];
+            if (compare(current, previous)) {
+                needsSort = true;
+                break;
+            }
+            if (previous.identity == current.identity && previous.effectIndex == current.effectIndex &&
+                (previous.state.authored != current.state.authored || previous.state.lit != current.state.lit ||
+                 previous.state.controlsVisibility != current.state.controlsVisibility ||
+                 previous.state.visible != current.state.visible)) {
+                needsSort = true;
+                break;
+            }
+        }
+        if (needsSort) std::sort(entries.begin(), entries.end(), compare);
         size_t output = 0;
         for (size_t index = 0; index < entries.size(); ++index) {
             if (output && entries[output - 1].identity == entries[index].identity) {
@@ -186,6 +204,7 @@ struct StorylandC2dCorona {
 struct StorylandC2dLightFrame {
     // The sprite pool is separate from the lamps used for lighting geometry.
     std::array<StorylandC2dCorona, 56> coronas{};
+    std::vector<StorylandC2dCorona> propSprites;
     uint32_t milliseconds = 0;
     bool initialized = false;
     bool vcs = true;
@@ -195,6 +214,10 @@ struct StorylandC2dLightFrame {
 inline bool storylandC2dResolveLightPosition(const StorylandDtz2dfxEffect& effect,
     const StorylandDtz2dfxWorldInstance& source, const StorylandNativeWorld& world,
     StorylandNativePoint& position) {
+    if (source.poolHeader == UINT32_MAX) {
+        position = {source.worldX, source.worldY, source.worldZ};
+        return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+    }
     const uint64_t identity = uint64_t(source.poolHeader) << 32 | source.poolIndex;
     const auto instance = std::lower_bound(world.instances.begin(), world.instances.end(), identity,
         [](const StorylandNativeCollisionInstance& entry, uint64_t key) {
@@ -219,21 +242,65 @@ struct StorylandC2dPointLight {
     std::array<float,3> color{};
     float radius=0;
     bool wetReflection=false;
+    bool muzzleFlash=false;
+    bool emergencySiren=false;
+    std::array<float,3> direction{};
+    bool directional=false;
 };
+
+inline bool storylandC2dSourceVisible(const StorylandDtz2dfxWorldInstance& source,
+    const StorylandNativeWorld& world) {
+    if (source.poolHeader == UINT32_MAX || !world.scriptEnvironment) return true;
+    const uint64_t key = uint64_t(source.poolHeader) << 32 | source.poolIndex;
+    return !world.scriptEnvironment->invisibleNativeObjects.count(key);
+}
+
+// Model-owned effects on script objects and cutscene actors do not have a
+// static DTZ world-instance row. Resolve them using the live entity transform.
+inline void storylandAppendAeroModelLights(const std::vector<StorylandDtz2dfxEffect>& effects,
+    int32_t model, const std::array<float,16>& matrix, uint32_t identity,
+    std::vector<StorylandDtz2dfxWorldInstance>& output) {
+    if (model < 0 || matrix[10] < .96f || !std::all_of(matrix.begin(), matrix.end(),
+        [](float value) { return std::isfinite(value); })) return;
+    for (size_t index = 0; index < effects.size(); ++index) {
+        const auto& effect = effects[index];
+        if (!effect.valid || !effect.isLight || !effect.hasModelAssociation || effect.modelIndex != model) continue;
+        StorylandDtz2dfxWorldInstance instance;
+        instance.valid = true;
+        instance.effectIndex = uint32_t(index);
+        instance.modelIndex = model;
+        instance.poolHeader = UINT32_MAX;
+        instance.entityOffset = 0x80000000u | (identity & 0x7fffffffu);
+        instance.lightPhase = uint16_t(identity);
+        instance.worldX = matrix[0]*effect.localX + matrix[4]*effect.localY + matrix[8]*effect.localZ + matrix[12];
+        instance.worldY = matrix[1]*effect.localX + matrix[5]*effect.localY + matrix[9]*effect.localZ + matrix[13];
+        instance.worldZ = matrix[2]*effect.localX + matrix[6]*effect.localY + matrix[10]*effect.localZ + matrix[14];
+        output.push_back(instance);
+    }
+}
 
 // Corona size is for the sprite. The point-light range belongs to the world.
 template<class Visit>
 inline void storylandForEachC2dPointLight(const std::vector<StorylandDtz2dfxEffect>& effects,
     const std::vector<StorylandDtz2dfxWorldInstance>& instances,const StorylandNativeWorld& world,
-    const StorylandC2dLightClock& clock,const StorylandNativePoint& focus,Visit visit) {
+    const StorylandC2dLightClock& clock,const StorylandNativePoint& focus,Visit visit,
+    bool includeCoronaOnlyGlow=false) {
     for(const auto& source:instances) {
-        if(!source.valid||!source.nativeProcessLights||source.effectIndex>=effects.size())continue;
+        if(!source.valid||!source.nativeProcessLights||source.effectIndex>=effects.size()||
+            !storylandC2dSourceVisible(source,world))continue;
         const auto& effect=effects[source.effectIndex];
-        if(!effect.valid||!effect.isLight||!std::isfinite(effect.pointLightRange)||effect.pointLightRange<=0||
-            !(effect.red||effect.green||effect.blue))continue;
-        const float radius=effect.pointLightRange;
+        if(!effect.valid||!effect.isLight||!(effect.red||effect.green||effect.blue))continue;
+        float radius=effect.pointLightRange;
+        if(!std::isfinite(radius)||radius<=0) {
+            if(!includeCoronaOnlyGlow||!std::isfinite(effect.coronaSize)||
+                effect.coronaSize==0||!effect.alpha)continue;
+            // Corona-only lamps get a modest local light rather than a
+            // billboard. Authored point-light ranges always take priority.
+            radius=std::clamp(std::abs(effect.coronaSize)*8.0f,1.5f,12.0f);
+        }
         const float limit=180+radius;
-        if(std::abs(source.worldX-focus.x)>limit||std::abs(source.worldY-focus.y)>limit)continue;
+        const float dx=source.worldX-focus.x,dy=source.worldY-focus.y;
+        if(std::abs(dx)>limit||std::abs(dy)>limit||dx*dx+dy*dy>limit*limit)continue;
         const auto activation=storylandC2dLightActivation(effect,source.lightPhase,clock);
         if(!activation.lit||activation.controlsEntityVisibility)continue;
         StorylandNativePoint position;
@@ -249,34 +316,45 @@ inline void storylandUpdateC2dLights(StorylandC2dLightFrame& frame,
     const StorylandNativeWorld& world, const StorylandNativePoint& camera,
     const StorylandC2dLightClock& clock, float spriteSize,
     const std::function<bool(const StorylandNativePoint&, float)>& onScreen,
-    const std::function<bool(const StorylandNativePoint&, const StorylandNativePoint&)>& visible) {
+    const std::function<bool(const StorylandNativePoint&, const StorylandNativePoint&)>& visible,
+    const std::vector<StorylandDtz2dfxWorldInstance>* additional = nullptr) {
     if (frame.initialized && clock.milliseconds < frame.milliseconds) frame = {};
     const uint32_t elapsed = frame.initialized ? clock.milliseconds - frame.milliseconds : 0;
     frame.initialized = true;
     frame.vcs = clock.vcs;
     frame.milliseconds = clock.milliseconds;
     frame.registered = frame.dropped = 0;
-    for (auto& corona : frame.coronas) corona.targetAlpha = 0;
+    for (auto& corona : frame.coronas) {
+        if (!additional && (corona.identity & (uint64_t(0x80000000u) << 32))) corona = {};
+        else corona.targetAlpha = 0;
+    }
     if (!std::isfinite(spriteSize) || spriteSize < 0) spriteSize = 1;
-    for (const auto& source : instances) {
-        if (!source.valid || !source.nativeProcessLights || source.effectIndex >= effects.size()) continue;
+    const auto registerSource = [&](const StorylandDtz2dfxWorldInstance& source) {
+        if (!source.valid || !source.nativeProcessLights || source.effectIndex >= effects.size()) return;
         const auto& effect = effects[source.effectIndex];
-        if (!effect.valid || !effect.isLight || effect.coronaSize <= 0 || effect.coronaFarClip <= 0) continue;
+        if (!storylandC2dSourceVisible(source, world)) {
+            const uint64_t identity = (uint64_t(source.entityOffset) << 32) | (uint64_t(effect.modelEffectIndex) + 1);
+            const auto hidden = std::find_if(frame.coronas.begin(), frame.coronas.end(),
+                [&](const auto& value) { return value.identity == identity; });
+            if (hidden != frame.coronas.end()) *hidden = {};
+            return;
+        }
+        if (!effect.valid || !effect.isLight || effect.coronaSize <= 0 || effect.coronaFarClip <= 0) return;
         const auto activation = storylandC2dLightActivation(effect, source.lightPhase, clock);
-        if (activation.controlsEntityVisibility || (!activation.lit && !activation.registerDark)) continue;
+        if (activation.controlsEntityVisibility || (!activation.lit && !activation.registerDark)) return;
         StorylandNativePoint position;
-        if (!storylandC2dResolveLightPosition(effect, source, world, position)) continue;
+        if (!storylandC2dResolveLightPosition(effect, source, world, position)) return;
         const float dx = position.x - camera.x, dy = position.y - camera.y;
-        if (dx * dx + dy * dy > effect.coronaFarClip * effect.coronaFarClip) continue;
+        if (dx * dx + dy * dy > effect.coronaFarClip * effect.coronaFarClip) return;
         const float radius = effect.coronaSize * spriteSize;
-        if (onScreen && !onScreen(position, radius)) continue;
+        if (onScreen && !onScreen(position, radius)) return;
         const uint64_t identity = (uint64_t(source.entityOffset) << 32) | (uint64_t(effect.modelEffectIndex) + 1);
         auto slot = std::find_if(frame.coronas.begin(), frame.coronas.end(),
             [&](const auto& value) { return value.identity == identity; });
         if (slot == frame.coronas.end()) {
             slot = std::find_if(frame.coronas.begin(), frame.coronas.end(),
                 [](const auto& value) { return value.identity == 0; });
-            if (slot == frame.coronas.end()) { ++frame.dropped; continue; }
+            if (slot == frame.coronas.end()) { ++frame.dropped; return; }
             *slot = {};
             slot->identity = identity;
         }
@@ -285,14 +363,16 @@ inline void storylandUpdateC2dLights(StorylandC2dLightFrame& frame,
         slot->farClip = effect.coronaFarClip;
         slot->color = activation.lit ? std::array<uint8_t, 3>{effect.red, effect.green, effect.blue} :
             std::array<uint8_t, 3>{0, 0, 0};
-        slot->targetAlpha = 255;
+        slot->targetAlpha = effect.alpha;
         slot->flare = effect.flareType;
         slot->roadReflection = effect.roadReflection;
         slot->checkObstacles = (effect.flags & 1) != 0;
         slot->longDistance = (effect.flags & 16) != 0;
         slot->texture = effect.coronaTextureName.empty() ? "coronastar" : effect.coronaTextureName;
         ++frame.registered;
-    }
+    };
+    for (const auto& source : instances) registerSource(source);
+    if (additional) for (const auto& source : *additional) registerSource(source);
     const float change = float(elapsed) * .05f * 15;
     for (auto& corona : frame.coronas) {
         if (!corona.identity) continue;
@@ -314,19 +394,20 @@ struct StorylandC2dCoronaSprite {
     float radius = 0, rotation = 0, alpha = 0;
     std::array<float, 3> color{};
     std::string texture;
-    bool depthTest = true, flareGhost = false;
+    bool depthTest = true, flareGhost = false, spriteOnly = false;
 };
 
 template<class DrawSprite>
 inline void storylandForEachC2dCoronaSprite(const StorylandC2dLightFrame& frame,
-    const float* view, const float* projection, int viewportHeight, DrawSprite draw,float fogginess=0) {
-    for (const auto& corona : frame.coronas) {
-        if (!corona.identity || !corona.alpha) continue;
+    const float* view, const float* projection, int viewportHeight, DrawSprite draw,float fogginess=0,
+    bool onlyPropSprites=false) {
+    const auto emit = [&](const StorylandC2dCorona& corona, bool spriteOnly) {
+        if (!corona.identity || !corona.alpha) return;
         StorylandCoronaProjection projected;
         if (!storylandProjectCorona({corona.position.x, corona.position.y, corona.position.z},
-            view, projection, projected, corona.farClip)) continue;
+            view, projection, projected, corona.farClip, spriteOnly ? 0.035f : 1.5f)) return;
         const float alpha = corona.alpha / 255.0f * storylandCoronaDistanceFade(projected.depth, corona.farClip);
-        if (alpha <= 0) continue;
+        if (alpha <= 0) return;
         const float nearFade = std::clamp(projected.biasedDepth - 1.3f, 0.0f, 1.0f);
         StorylandC2dCoronaSprite sprite;
         sprite.position = {projected.center[0], projected.center[1], projected.center[2]};
@@ -345,8 +426,9 @@ inline void storylandForEachC2dCoronaSprite(const StorylandC2dLightFrame& frame,
         }
         sprite.texture = corona.texture;
         sprite.depthTest = !corona.checkObstacles;
+        sprite.spriteOnly = spriteOnly;
         draw(sprite);
-        if (viewportHeight <= 0 || std::fabs(projection[5]) < 1.0e-6f) continue;
+        if (spriteOnly || viewportHeight <= 0 || std::fabs(projection[5]) < 1.0e-6f) return;
         size_t count = 0;
         const auto& flares = storylandCoronaFlares(corona.flare, count,frame.vcs);
         for (size_t index = 0; index < count; ++index) {
@@ -371,5 +453,7 @@ inline void storylandForEachC2dCoronaSprite(const StorylandC2dLightFrame& frame,
             }
             draw(ghost);
         }
-    }
+    };
+    if (!onlyPropSprites) for (const auto& corona : frame.coronas) emit(corona, false);
+    for (const auto& corona : frame.propSprites) emit(corona, true);
 }

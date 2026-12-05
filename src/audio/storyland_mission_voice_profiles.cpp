@@ -502,17 +502,17 @@ StorylandMissionVoiceCheck storylandDispatchMissionVoice(
         return check;
     }
     if (!backend) {
-        return reject(StorylandMissionVoiceStatus::MissingBackend, "No speech synthesis backend is connected.");
+        return reject(StorylandMissionVoiceStatus::MissingBackend, "No voice generator is available.");
     }
 
     try {
         if (!backend(prepared)) {
-            return reject(StorylandMissionVoiceStatus::BackendRejected, "The speech synthesis backend rejected the request.");
+            return reject(StorylandMissionVoiceStatus::BackendRejected, "The voice generator could not use this dialogue line.");
         }
     } catch (const std::exception&) {
-        return reject(StorylandMissionVoiceStatus::BackendFailure, "The speech synthesis backend failed.");
+        return reject(StorylandMissionVoiceStatus::BackendFailure, "The voice generator stopped working.");
     } catch (...) {
-        return reject(StorylandMissionVoiceStatus::BackendFailure, "The speech synthesis backend failed unexpectedly.");
+        return reject(StorylandMissionVoiceStatus::BackendFailure, "The voice generator stopped unexpectedly.");
     }
 
     StorylandMissionVoiceCheck result;

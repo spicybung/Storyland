@@ -34,7 +34,64 @@ inline void storylandRequestWeaponHitSpeech(StorylandPlayTestRuntime& runtime,in
     runtime.soundEvents.push_back(impact);
 }
 
+inline bool storylandQueueDismembermentScream(StorylandPlayTestRuntime& runtime,int speaker,
+    const StorylandNativePoint& position,int32_t weapon=-1,uint64_t speakerIdentity=0) {
+    StorylandPlayTestSoundEvent scream(StorylandPlayTestSound::DismembermentScream);
+    scream.speaker=speaker;scream.position=position;scream.positioned=true;
+    scream.weapon=weapon;scream.fatal=true;
+    storylandStampCharacterSoundEvent(runtime,scream);
+    if(speakerIdentity)scream.speakerIdentity=speakerIdentity;
+    else if(speaker < -1)scream.speakerIdentity=UINT64_MAX;
+    uint16_t model=0;
+    unsigned variant=0;
+    int32_t profile=-1;
+    if(speaker==-1&&runtime.missionEnvironment&&!runtime.missionEnvironment->playerSpeechEnabled)return false;
+    if(speaker>=0&&size_t(speaker)<runtime.pedestrians.size()) {
+        const auto& ped=runtime.pedestrians[size_t(speaker)];
+        model=uint16_t(ped.stats.modelId);
+        variant=unsigned(scream.speakerIdentity%5);
+        scream.femaleVoice=ped.stats.valid&&(ped.stats.pedType==5||ped.stats.pedType==20);
+    } else if(speaker>=0&&runtime.missionEnvironment) {
+        const auto found=runtime.missionEnvironment->missionCharacters.find(
+            speaker-int(runtime.pedestrians.size()));
+        if(found!=runtime.missionEnvironment->missionCharacters.end()) {
+            const auto& ped=found->second;
+            if(!ped.speechEnabled)return false;
+            model=uint16_t(ped.model);
+            scream.femaleVoice=ped.type==5||ped.type==20;
+            if(ped.type==0&&runtime.missionEnvironment->resolvePedStats) {
+                StorylandPedStats stats;
+                if(runtime.missionEnvironment->resolvePedStats(ped.model,-1,stats)&&stats.valid)
+                    scream.femaleVoice=stats.pedType==5||stats.pedType==20;
+            }
+            if(ped.creationSource==2&&ped.type!=0)profile=ped.speechProfile;
+        }
+    }
+    const StorylandSpeechRange* range=nullptr;
+    if(runtime.crime.vcs) {
+        const auto nativeRange=[&](StorylandSpeechEvent event) {
+            return profile>0?storylandVcsSpeechProfileRange(profile,uint16_t(event)):
+                storylandVcsSpeechRange(model,uint16_t(event),variant);
+        };
+        range=nativeRange(StorylandSpeechEvent::Burning);
+        if(!range||!range->count)range=nativeRange(StorylandSpeechEvent::Death);
+    } else if(speaker<0) {
+        // Toni's death event has no sample; his intense-pain group contains native screams.
+        range=storylandLcsPlayerSpeechRange(0x6C);
+    }
+    if(range) {scream.nativeVoiceFirst=range->first;scream.nativeVoiceCount=range->count;}
+    runtime.soundEvents.erase(std::remove_if(runtime.soundEvents.begin(),runtime.soundEvents.end(),
+        [&](const auto& event) {
+            const bool sameSpeaker=scream.speakerIdentity?event.speakerIdentity==scream.speakerIdentity:
+                event.speaker==speaker;
+            return sameSpeaker&&event.type==StorylandPlayTestSound::Damage&&event.nativePedAudioEvent<0;
+        }),runtime.soundEvents.end());
+    runtime.soundEvents.push_back(scream);
+    return true;
+}
+
 inline void storylandQueuePlayerDeathSounds(StorylandPlayTestRuntime& runtime) {
+    if(runtime.playerDismemberment.removedMask)return;
     const bool vcs=runtime.crime.vcs;
     if(runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<runtime.vehicles.size()&&
         !runtime.playerWater.drowning&&!runtime.vehicles[size_t(runtime.occupiedVehicle)].water.engineFlooded) {
@@ -115,7 +172,10 @@ inline void storylandQueuePedFootstepSound(StorylandPlayTestRuntime& runtime,int
 inline bool storylandPlayerLocomotionSoundAllowed(const StorylandPlayTestRuntime& runtime) {
     return runtime.health>0&&runtime.grounded&&!runtime.jumpLaunching&&runtime.landingTime<=0&&
         !runtime.playerWater.active&&runtime.debugMovement==StorylandDebugMovement::Walking&&
-        runtime.occupiedVehicle<0&&runtime.vehicleAction==StorylandPlayTestRuntime::VehicleAction::None;
+        runtime.occupiedVehicle<0&&
+        (runtime.vehicleAction==StorylandPlayTestRuntime::VehicleAction::None||
+         storylandVehicleApproachLocomotion(runtime.vehicleAction,
+             runtime.vehicleTransitionPrepared,runtime.vehiclePhase.phase));
 }
 
 inline unsigned storylandQueuePlayerLocomotionSound(StorylandPlayTestRuntime& runtime,

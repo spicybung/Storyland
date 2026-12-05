@@ -1,9 +1,9 @@
 #pragma once
 #include "src/storyland/storyland_mission_program.h"
-#include "src/re/reLCS2/pedestrians/storyland_lcs_wait_animation.h"
+#include "src/re/reLCS2/peds/WaitAnimation.h"
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_player_restart.h"
-#include "src/re/reVCS/gangs/storyland_empire_entities.h"
+#include "src/re/reVCS/gangs/EmpireEntities.h"
 #include "src/storyland/storyland_atomic_io.h"
 #include "src/leeds/leeds_psp_save.h"
 #include <cstring>
@@ -16,7 +16,8 @@ namespace storyland_save {
 // SC73 appends VCS undercover police generation state.
 // LGA1 appends LCS hideout vehicle permissions.
 // SC75 appends the independent VCS swimming and sprint HUD meter controllers.
-constexpr uint32_t Version=75;
+// SC76 retains every ambient police passenger and completed crew generation.
+constexpr uint32_t Version=77;
 constexpr size_t MaximumBytes=32*1024*1024;
 struct Archive {
     std::vector<uint8_t>& bytes;bool reading=false;size_t cursor=0,budget=1000000;
@@ -96,14 +97,14 @@ inline bool validVcsPlaneControlAxes(const std::array<float,3>& axes) {
         std::fabs(axes[0])<=1.5f&&std::fabs(axes[1])<=1.0f&&std::fabs(axes[2])<=1.0f;
 }
 struct Vehicle {
+    std::array<int32_t,2> components{-1,-1};
+    bool explicitComponents=false;
     bool vcsViceUnit=false;
     uint8_t vcsViceCrewSequence=0;
-    struct Crew {
-        int32_t model=-1;
-        uint8_t seat=0;
-        float health=100,armour=0;
-        template<class A> void saveState(A& a) {a(model,seat,health,armour);}
-    } crew;
+    using Crew=StorylandServiceCrewState;
+    Crew crew;
+    std::array<Crew,2> additionalCrew{};
+    bool policeCrewGenerated=false;
     std::array<float,3> vcsPlaneControlAxes{};
     std::array<float,4> vcsJetSkiAxes{};
     StorylandForkliftState forklift;
@@ -207,6 +208,15 @@ struct Vehicle {
         return storylandVcsJetSkiAxesValid(vcsJetSkiAxes)&&
             (vcsJetSkiAxes==std::array<float,4>{}||definition.vcsJetSki());
     }
+    bool validComponentsFor(const StorylandVehicleDefinition& definition) const {
+        if(!explicitComponents)return true;
+        for(const int32_t component:components) {
+            if(component==-1)continue;
+            if(component<0||definition.extraComponentCount<0||
+                component>=definition.extraComponentCount)return false;
+        }
+        return true;
+    }
     static Vehicle capture(const StorylandNativeTrafficActor& actor,const StorylandRuntimeVehicle& car) {
         if(car.nativeDefinition.vcsJetSki()&&car.vcsJetSkiPose.initialised&&
             car.vcsJetSkiPose.driver>0)
@@ -215,6 +225,7 @@ struct Vehicle {
             (car.vcsJetSkiAxes!=std::array<float,4>{}&&!car.nativeDefinition.vcsJetSki()))
             throw std::runtime_error("Native JetSki axes do not match the captured vehicle model.");
         Vehicle v;v.model=car.nativeDefinition.modelId;v.actor=actor;v.damageProofs=car.damageProofs;v.canBeDamaged=car.canBeDamaged;
+        v.components=car.components;v.explicitComponents=car.explicitComponents;
         v.vcsViceUnit=car.vcsViceUnit;v.vcsViceCrewSequence=car.vcsViceCrewSequence;
         v.creationClass=car.nativeDefinition.vehicleClass;
         v.vcsPlaneControlAxes=car.vcsPlaneControlAxes;
@@ -273,10 +284,13 @@ struct Vehicle {
         car.vcsViceUnit=vcsViceUnit;car.vcsViceCrewSequence=vcsViceCrewSequence;
         car.pendingCrewModel=crew.model;car.pendingCrewSeat=crew.seat;
         car.pendingCrewHealth=crew.health;car.pendingCrewArmour=crew.armour;
+        car.pendingAdditionalCrew=additionalCrew;
+        car.policeRoutine.crewGenerated=policeCrewGenerated;
         car.vcsPlaneControlAxes=vcsPlaneControlAxes;
         car.vcsJetSkiAxes=vcsJetSkiAxes;car.vcsJetSkiPose={};
         car.vcsJetSkiBrake=car.nativeDefinition.vcsJetSki()?1.0f:0.0f;
         car.vcsJetSkiContactImpulse=0;car.vcsJetSkiContactNormal={};
+        car.bikeLastCollisionAt=0;car.bikeCollisionTimeValid=false;
         car.waterCannonYaw=waterCannonYaw;car.waterCannonPitch=waterCannonPitch;
         car.forklift=forklift;
         car.forklift.moving=false;
@@ -310,12 +324,15 @@ struct Vehicle {
         car.watertight = watertight;
         car.strong = strong;
         car.upsideDownDamageDisabled = upsideDownDamageDisabled;
+        car.components = components;
+        car.explicitComponents = explicitComponents;
         car.canBurstTyres = canBurstTyres;
         car.visiblyDamaged = visiblyDamaged;
         car.boatAnchored = boatAnchored;
         car.clumpVisible = clumpVisible;
         car.tractionMultiplier = tractionMultiplier;
         car.tyreStatus = tyreStatus;
+        car.tyres={};
         car.doorDamage = doorDamage;
         car.bonnetOpenRatio = bonnetOpenRatio;
         car.bootOpenRatio = bootOpenRatio;
@@ -334,16 +351,26 @@ struct Vehicle {
 };
 inline void captureServiceCrew(Vehicle& saved,const StorylandRuntimeVehicle& car,
     const StorylandPlayTestRuntime& runtime) {
+    saved.crew={};saved.additionalCrew={};
+    saved.policeCrewGenerated=car.policeRoutine.crewGenerated;
+    std::array<Vehicle::Crew,3> crew{};
+    unsigned count=0;
+    const auto append=[&](const Vehicle::Crew& member) {
+        if(member.model<0)return;
+        for(unsigned i=0;i<count;++i)if(crew[i].seat==member.seat)
+            throw std::runtime_error("Duplicate saved service passenger seat.");
+        if(count>=crew.size())throw std::runtime_error("Invalid saved service passenger count.");
+        crew[count++]=member;
+    };
     if(car.pendingCrewModel>=0) {
-        saved.crew={car.pendingCrewModel,car.pendingCrewSeat,car.pendingCrewHealth,car.pendingCrewArmour};
-        return;
+        append({car.pendingCrewModel,car.pendingCrewSeat,car.pendingCrewHealth,car.pendingCrewArmour});
     }
-    if(!car.serviceCrewIdentity)return;
-    for(const auto& ped:runtime.pedestrians) {
+    for(const auto& member:car.pendingAdditionalCrew)append(member);
+    if(car.serviceCrewIdentity)for(const auto& ped:runtime.pedestrians) {
         if(ped.serviceVehicleIdentity!=car.serviceCrewIdentity||ped.scriptHandle>=0)continue;
-        if(saved.crew.model>=0)throw std::runtime_error("Cannot save multiple ambient crew in one vehicle yet.");
-        saved.crew={int32_t(ped.stats.modelId),ped.servicePassengerSeat,ped.health,ped.armour};
+        append({int32_t(ped.stats.modelId),ped.servicePassengerSeat,ped.health,ped.armour});
     }
+    saved.crew=crew[0];saved.additionalCrew={crew[1],crew[2]};
 }
 inline bool garageContains(const StorylandMissionEnvironment::Garage& garage,const StorylandNativePoint& p) {
     const auto& b=garage.bounds;
@@ -977,6 +1004,8 @@ struct ThirdOpcodeBatchExtensions {
             world.scriptParticleEmitters, world.dollarParticleEnabled,
             world.nextRestartOverride, world.nextRestartOverrideActive,
             world.criticalMissionRestartRequested, world.getOutOfJailFree);
+        if (archive.reading) for (auto& emitter : world.scriptParticleEmitters)
+            emitter.liveParticleIdentity = 0;
         for (const auto& policy : world.collectivePolicies) {
             if (policy.mode < 0 || policy.mode > 2 || policy.targetGroup < 0 || policy.targetGroup >= 4) {
                 throw std::runtime_error("Invalid SC23 collective policy.");
@@ -995,8 +1024,7 @@ struct ThirdOpcodeBatchExtensions {
         }
         for (const auto& emitter : world.scriptParticleEmitters) {
             const int32_t type = emitter.particle.type;
-            if ((type < 0 || type > 4) && type != 6 && !(type == 8 && state.mission.vcs) &&
-                type != 12 && type != 13 && type != 17 && type != 18) {
+            if (type < 0 || type > 20) {
                 throw std::runtime_error("Unsupported SC23 native particle emitter subtype.");
             }
             if (!emitter.particle.emitterParametersSupported()) {
@@ -2050,6 +2078,49 @@ inline void validateSprintReserve(const StorylandMissionEnvironment& world,bool 
         world.playerSprintMaximum<150.0f||world.playerSprintMaximum>2000.0f||
         world.playerSprintTraining<0.0f||world.playerSprintTraining>=500.0f)
         throw std::runtime_error("Invalid saved native sprint reserve.");
+}
+
+inline void persistentPoliceCrew(Archive& archive,State& state,uint32_t version) {
+    if(version>=76) {
+        using CrewRecord=std::pair<std::array<Vehicle::Crew,3>,bool>;
+        std::vector<CrewRecord> crews;
+        if(!archive.reading)for(const auto& vehicle:state.vehicles)
+            crews.push_back({{vehicle.crew,vehicle.additionalCrew[0],vehicle.additionalCrew[1]},
+                vehicle.policeCrewGenerated});
+        subsystem(archive,0x36374353,crews); // SC76
+        if(crews.size()!=state.vehicles.size())throw std::runtime_error("Invalid saved police crew count.");
+        for(size_t index=0;index<crews.size();++index) {
+            uint8_t occupied=0;
+            for(const auto& member:crews[index].first) {
+                if(member.model < -1||member.seat>2||member.health<0||member.health>10000||
+                    member.armour<0||member.armour>10000)
+                    throw std::runtime_error("Invalid saved police passenger.");
+                if(member.model<0)continue;
+                const uint8_t bit=uint8_t(1u<<member.seat);
+                if(occupied&bit)throw std::runtime_error("Duplicate saved police passenger seat.");
+                occupied|=bit;
+            }
+            auto& vehicle=state.vehicles[index];
+            const auto& first=crews[index].first[0];
+            if(state.mission.vcs&&(first.model!=vehicle.crew.model||first.seat!=vehicle.crew.seat||
+                first.health!=vehicle.crew.health||first.armour!=vehicle.crew.armour))
+                throw std::runtime_error("Saved police crew disagrees with service crew.");
+            if(archive.reading) {
+                vehicle.crew=first;
+                vehicle.additionalCrew={crews[index].first[1],crews[index].first[2]};
+                vehicle.policeCrewGenerated=crews[index].second;
+            }
+        }
+    } else if(archive.reading) {
+        for(auto& vehicle:state.vehicles) {
+            vehicle.additionalCrew={};vehicle.policeCrewGenerated=false;
+        }
+    } else for(const auto& vehicle:state.vehicles) {
+        if(vehicle.policeCrewGenerated||(!state.mission.vcs&&vehicle.crew.model>=0)||
+            std::any_of(vehicle.additionalCrew.begin(),vehicle.additionalCrew.end(),
+                [](const auto& member){return member.model>=0;}))
+            throw std::runtime_error("This save version cannot retain the complete police crew.");
+    }
 }
 
 inline void persistentSubsystems(Archive& archive,State& state,uint32_t version=Version) {
@@ -3736,6 +3807,35 @@ inline void persistentSubsystems(Archive& archive,State& state,uint32_t version=
             if(state.mission.vcs)
                 state.environment.vcsHudMeters.flash(state.environment.flashingHudObject);
         }
+        persistentPoliceCrew(archive,state,version);
+        if(version>=77) {
+            std::vector<std::array<int32_t,3>> components;
+            if(!archive.reading) {
+                components.reserve(state.vehicles.size());
+                for(const auto& vehicle:state.vehicles)
+                    components.push_back({vehicle.components[0],vehicle.components[1],
+                        int32_t(vehicle.explicitComponents)});
+            }
+            subsystem(archive,0x37374353,components); // SC77
+            if(components.size()!=state.vehicles.size())
+                throw std::runtime_error("Invalid saved vehicle component table.");
+            for(size_t index=0;index<components.size();++index) {
+                const auto& values=components[index];
+                if(values[2]<0||values[2]>1)
+                    throw std::runtime_error("Invalid saved vehicle components.");
+                if(archive.reading) {
+                    state.vehicles[index].components={values[0],values[1]};
+                    state.vehicles[index].explicitComponents=values[2]!=0;
+                }
+            }
+        } else if(archive.reading) {
+            for(auto& vehicle:state.vehicles) {
+                vehicle.components={-1,-1};
+                vehicle.explicitComponents=false;
+            }
+        } else if(std::any_of(state.vehicles.begin(),state.vehicles.end(),[](const auto& vehicle) {
+            return vehicle.components!=std::array<int32_t,2>{-1,-1}||vehicle.explicitComponents;
+        })) throw std::runtime_error("This save version cannot retain vehicle components.");
     }catch(...) {state.environment.pickups=std::move(pickups);throw;}
     state.environment.pickups=std::move(pickups);
 }
@@ -3799,6 +3899,7 @@ inline bool decode(std::vector<uint8_t> bytes,const StorylandMissionVm& source,S
         }
         candidate.mission.sharedRetailScript=source.sharedRetailScript;candidate.mission.script=source.script;
         candidate.mission.opcodeDefinitions=source.opcodeDefinitions;candidate.mission.provisionalOpcodes=source.provisionalOpcodes;
+        candidate.mission.vcsOpcodePlatform=source.vcsOpcodePlatform;
         result=std::move(candidate);
         result.mission.environment=&result.environment;
         result.environment.zones=source.environment?source.environment->zones:nullptr;

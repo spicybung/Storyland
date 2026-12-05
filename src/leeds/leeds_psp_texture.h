@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/leeds/leeds_texture.h"
+#include "src/leeds/leeds_psp_color.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -17,15 +18,27 @@ struct StorylandPspTextureLayout {
     int height = 0;
     unsigned bpp = 0;
     unsigned mipCount = 0;
+    unsigned paletteFormat = 3u;
     bool swizzled = false;
+    bool pspClampU = false;
+    bool pspClampV = false;
 };
+
+inline bool storylandPspNativeTextureFormat(unsigned bpp, unsigned flags, unsigned& colorFormat) {
+    const unsigned format = (flags >> 8u) & 15u;
+    if (format != 1u && format != 5u) return false;
+    const unsigned depth = flags & 0x4000u ? 4u : flags & 0x2000u ? 8u : format == 1u ? 16u : 32u;
+    if (bpp != depth) return false;
+    colorFormat = format == 1u ? 1u : 3u;
+    return true;
+}
 
 inline bool storylandResolvePspTextureLayout(
     size_t dataOffset, unsigned logWidth, unsigned logHeight, unsigned bpp,
     unsigned mipCount, size_t rowPitch, bool swizzled, size_t dataEnd,
     StorylandPspTextureLayout& layout) {
     layout = {};
-    if (logWidth > 11 || logHeight > 11 || (bpp != 4 && bpp != 8 && bpp != 32) ||
+    if (logWidth > 11 || logHeight > 11 || (bpp != 4 && bpp != 8 && bpp != 16 && bpp != 32) ||
         !mipCount || mipCount > std::max(logWidth, logHeight) + 1u || dataOffset >= dataEnd)
         return false;
     const size_t width = size_t(1) << logWidth;
@@ -57,6 +70,39 @@ inline bool storylandResolvePspTextureLayout(
     return true;
 }
 
+inline bool storylandResolvePspNativeTextureLayout(
+    size_t dataOffset, unsigned logWidth, unsigned logHeight, unsigned bpp,
+    unsigned mipFlags, size_t rowPitch, unsigned formatFlags, size_t dataEnd,
+    StorylandPspTextureLayout& layout) {
+    layout = {};
+    const unsigned mipCount = mipFlags & 63u;
+    unsigned colorFormat = 0;
+    if (!rowPitch || !storylandPspNativeTextureFormat(bpp, formatFlags, colorFormat) ||
+        mipCount > 8u || mipCount > std::min(logWidth, logHeight) + 1u ||
+        !storylandResolvePspTextureLayout(dataOffset, logWidth, logHeight, bpp,
+            mipCount, rowPitch, true, dataEnd, layout)) return false;
+    layout.paletteFormat = colorFormat;
+    layout.pspClampU = (mipFlags & 0x40u) != 0u;
+    layout.pspClampV = (mipFlags & 0x80u) != 0u;
+    return true;
+}
+
+inline bool storylandResolvePspCompactTextureLayout(
+    size_t dataOffset, uint32_t flags, size_t dataEnd, StorylandPspTextureLayout& layout) {
+    layout = {};
+    const unsigned format = flags & 7u;
+    const unsigned logWidth = (flags >> 8u) & 15u;
+    const unsigned logHeight = (flags >> 12u) & 15u;
+    const unsigned mipCount = ((flags >> 4u) & 7u) + 1u;
+    if ((format != 4u && format != 5u) || ((flags >> 16u) & 15u) != 2u ||
+        (flags & 0xFFE00000u) || mipCount > std::min(logWidth, logHeight) + 1u ||
+        !storylandResolvePspTextureLayout(dataOffset, logWidth, logHeight, format == 4u ? 4u : 8u,
+            mipCount, 0u, true, dataEnd, layout)) return false;
+    layout.pspClampU = (flags & 0x08u) != 0u;
+    layout.pspClampV = (flags & 0x80u) != 0u;
+    return true;
+}
+
 inline size_t storylandPspTextureDecodedBytes(const StorylandPspTextureLayout& layout) {
     if (layout.width <= 0 || layout.height <= 0 || !layout.mipCount || layout.mipCount > 12u)
         return 0;
@@ -75,13 +121,17 @@ inline RgbaImage storylandDecodePspTexture(
     size_t maximumDecodedBytes = std::numeric_limits<size_t>::max()) {
     const size_t decodedBytes = storylandPspTextureDecodedBytes(layout);
     if (!decodedBytes || decodedBytes > maximumDecodedBytes ||
-        (layout.bpp != 4u && layout.bpp != 8u && layout.bpp != 32u) ||
+        (layout.bpp != 4u && layout.bpp != 8u && layout.bpp != 16u && layout.bpp != 32u) ||
+        (layout.paletteFormat != 1u && layout.paletteFormat != 3u) ||
         layout.dataOffset > bytes.size() || layout.storageBytes > bytes.size() - layout.dataOffset ||
         layout.paletteOffset < layout.dataOffset ||
         layout.paletteOffset > layout.dataOffset + layout.storageBytes) return {};
     RgbaImage image;
     image.width = layout.width;
     image.height = layout.height;
+    image.pspRaster = true;
+    image.pspClampU = layout.pspClampU;
+    image.pspClampV = layout.pspClampV;
     image.mipLevels.reserve(layout.mipCount - 1u);
     const size_t dataEnd = layout.dataOffset + layout.storageBytes;
     size_t levelOffset = layout.dataOffset;
@@ -102,20 +152,27 @@ inline RgbaImage storylandDecodePspTexture(
                     size_t(y / 8) * rowPitch * 8u + (byteX / 16u) * 128u +
                         size_t(y % 8) * 16u + byteX % 16u :
                     size_t(y) * rowPitch + byteX;
-                const size_t sourceBytes = layout.bpp == 32u ? 4u : 1u;
+                const size_t sourceBytes = layout.bpp == 32u ? 4u : layout.bpp == 16u ? 2u : 1u;
                 // Short rectangular mips retain GE's 16-byte by 8-row addressing.
                 // Retail allocations can place the next mip inside that address range.
                 if (source > dataEnd - levelOffset ||
                     sourceBytes > dataEnd - levelOffset - source) return {};
                 const size_t destination = (size_t(y) * size_t(mip.width) + size_t(x)) * 4u;
                 size_t color = levelOffset + source;
-                if (layout.bpp != 32u) {
+                unsigned colorFormat = layout.bpp == 16u ? 1u : 3u;
+                if (layout.bpp == 4u || layout.bpp == 8u) {
                     unsigned index = bytes[color];
                     if (layout.bpp == 4u) index = (index >> ((unsigned(x) & 1u) * 4u)) & 15u;
-                    color = layout.paletteOffset + size_t(index) * 4u;
+                    colorFormat = layout.paletteFormat;
+                    color = layout.paletteOffset + size_t(index) * (colorFormat == 1u ? 2u : 4u);
                 }
-                if (color > dataEnd || dataEnd - color < 4u) return {};
-                std::copy_n(bytes.data() + color, 4u, mip.rgba.data() + destination);
+                const size_t colorBytes = colorFormat == 1u ? 2u : 4u;
+                if (color > dataEnd || dataEnd - color < colorBytes) return {};
+                if (colorFormat == 1u) {
+                    const uint16_t value = uint16_t(bytes[color]) | (uint16_t(bytes[color + 1u]) << 8u);
+                    const auto rgba = storylandPspDecodeColor(value, 1u);
+                    std::copy(rgba.begin(), rgba.end(), mip.rgba.begin() + destination);
+                } else std::copy_n(bytes.data() + color, 4u, mip.rgba.data() + destination);
             }
         }
         levelOffset += pixelBytes;

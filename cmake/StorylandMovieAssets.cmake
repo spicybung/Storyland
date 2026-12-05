@@ -10,10 +10,6 @@ function(storyland_stage_movie_assets target)
         endif()
         list(APPEND movie_files "${movie}")
     endforeach()
-    if(EXISTS "${movie_directory}/README.md" AND NOT IS_DIRECTORY "${movie_directory}/README.md")
-        list(APPEND movie_files "${movie_directory}/README.md")
-    endif()
-
     add_custom_target(${target}_movie_assets
         COMMAND ${CMAKE_COMMAND} -E make_directory
             "$<TARGET_FILE_DIR:${target}>/assets/movies"

@@ -16,6 +16,9 @@ uniform vec3 uPs2ExtraLightColor2;
 uniform vec3 uPs2EnvironmentS;
 uniform vec3 uPs2EnvironmentT;
 uniform vec3 uPs2Fog;
+uniform int uDualTextureMode;
+uniform float uDualTextureStrength;
+uniform float uPs2EnvironmentCoefficient;
 
 #ifndef STORYLAND_PS2_BUDOKAI_REFLECTION
 #define STORYLAND_PS2_BUDOKAI_REFLECTION 0
@@ -40,13 +43,30 @@ void main() {
     gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
     vec4 material = floor(clamp(gl_Color, 0.0, 1.0) * 255.0 + 0.5);
     vec4 primary = material;
-    vec3 axisX = gl_ModelViewMatrix[0].xyz;
-    vec3 axisY = gl_ModelViewMatrix[1].xyz;
-    vec3 axisZ = gl_ModelViewMatrix[2].xyz;
-    axisX /= max(length(axisX), 0.000001);
-    axisY /= max(length(axisY), 0.000001);
-    axisZ /= max(length(axisZ), 0.000001);
-    vec3 normal = axisX * gl_Normal.x + axisY * gl_Normal.y + axisZ * gl_Normal.z;
+    bool lightingVisible = uPrelightMode != 1 && uPrelightMode != 2 &&
+        uRenderMode != 1 && uRenderMode != 3;
+    bool directionalLighting = false;
+#if !STORYLAND_PS2_WORLD
+    directionalLighting = uPs2PrelitModel == 0 && lightingVisible;
+#endif
+    bool environmentVisible = uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2);
+    bool nativeEnvironment = environmentVisible && uDualTextureMode == 2 &&
+        uPs2EnvironmentCoefficient >= 2.0;
+#if STORYLAND_PS2_BUDOKAI_REFLECTION
+    bool enhancedEnvironment = environmentVisible && uPs2BudokaiReflection != 0 &&
+        (uDualTextureMode == 2 || uDualTextureMode == 4) && uDualTextureStrength > 0.0;
+    nativeEnvironment = nativeEnvironment && uPs2BudokaiReflection == 0;
+#endif
+    vec3 normal = vec3(0.0);
+    if (directionalLighting || nativeEnvironment) {
+        vec3 axisX = gl_ModelViewMatrix[0].xyz;
+        vec3 axisY = gl_ModelViewMatrix[1].xyz;
+        vec3 axisZ = gl_ModelViewMatrix[2].xyz;
+        axisX /= max(length(axisX), 0.000001);
+        axisY /= max(length(axisY), 0.000001);
+        axisZ /= max(length(axisZ), 0.000001);
+        normal = axisX * gl_Normal.x + axisY * gl_Normal.y + axisZ * gl_Normal.z;
+    }
 
 #if STORYLAND_PS2_WORLD
     primary = floor(clamp(material * uPs2WorldMultiplier + uPs2WorldAdditive,
@@ -56,13 +76,15 @@ void main() {
         primary = floor(clamp(material * uPs2WorldMultiplier + uPs2WorldAdditive,
             vec4(0.0), uPs2ColorCeiling));
     } else {
-        vec3 materialScale = material.rgb * (1.0 / 510.0);
-        vec3 color = (uPs2DirectionalColor * materialScale) * max(dot(normal, uLightEye), 0.0);
-        color += (uPs2ExtraLightColor0 * materialScale) * max(dot(normal, uPs2ExtraLightEye0), 0.0);
-        color += (uPs2ExtraLightColor1 * materialScale) * max(dot(normal, uPs2ExtraLightEye1), 0.0);
-        color += (uPs2ExtraLightColor2 * materialScale) * max(dot(normal, uPs2ExtraLightEye2), 0.0);
-        color += uPs2ActorAmbient * materialScale;
-        primary.rgb = floor(clamp(color, vec3(0.0), uPs2ColorCeiling.rgb));
+        if (directionalLighting) {
+            vec3 materialScale = material.rgb * (1.0 / 510.0);
+            vec3 color = (uPs2DirectionalColor * materialScale) * max(dot(normal, uLightEye), 0.0);
+            color += (uPs2ExtraLightColor0 * materialScale) * max(dot(normal, uPs2ExtraLightEye0), 0.0);
+            color += (uPs2ExtraLightColor1 * materialScale) * max(dot(normal, uPs2ExtraLightEye1), 0.0);
+            color += (uPs2ExtraLightColor2 * materialScale) * max(dot(normal, uPs2ExtraLightEye2), 0.0);
+            color += uPs2ActorAmbient * materialScale;
+            primary.rgb = floor(clamp(color, vec3(0.0), uPs2ColorCeiling.rgb));
+        }
         primary.a = floor((material.a + 1.0) * 0.5);
     }
 #endif
@@ -75,20 +97,29 @@ void main() {
     vPs2InspectionColor = gl_Color * gl_Position.w;
     vTex0 = gl_MultiTexCoord0.xy;
     vTex1 = gl_MultiTexCoord1.xy;
-    vNativeEnvironmentUV = vec2(0.5) + vec2(dot(normal, uPs2EnvironmentS),
-        dot(normal, uPs2EnvironmentT)) * 0.5;
+    vNativeEnvironmentUV = vec2(0.5);
+    if (nativeEnvironment)
+        vNativeEnvironmentUV += vec2(dot(normal, uPs2EnvironmentS),
+            dot(normal, uPs2EnvironmentT)) * 0.5;
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
-    vec3 reflectionNormal = gl_NormalMatrix * gl_Normal;
-    float reflectionNormalLength = length(reflectionNormal);
-    vPs2ReflectionNormal = reflectionNormalLength > 0.00001
-        ? reflectionNormal / reflectionNormalLength : vec3(0.0, 0.0, 1.0);
-    vPs2ReflectionView = normalize(-eyePosition.xyz + vec3(0.00001));
-    if (uPs2BudokaiReflection != 0) {
-        vec3 reflected = reflect(-vPs2ReflectionView, vPs2ReflectionNormal);
-        vNativeEnvironmentUV = reflected.xy * 0.5 + vec2(0.5);
+    vPs2ReflectionNormal = vec3(0.0, 0.0, 1.0);
+    vPs2ReflectionView = vec3(0.0, 0.0, 1.0);
+    if (enhancedEnvironment) {
+        vec3 reflectionNormal = gl_NormalMatrix * gl_Normal;
+        float reflectionNormalLength = length(reflectionNormal);
+        vPs2ReflectionNormal = reflectionNormalLength > 0.00001
+            ? reflectionNormal / reflectionNormalLength : vec3(0.0, 0.0, 1.0);
+        vPs2ReflectionView = normalize(-eyePosition.xyz + vec3(0.00001));
+        if (uDualTextureMode == 2) {
+            vec3 reflected = reflect(-vPs2ReflectionView, vPs2ReflectionNormal);
+            vNativeEnvironmentUV = reflected.xy * 0.5 + vec2(0.5);
+        }
     }
 #endif
-    float depth = -eyePosition.z;
-    float fogFixed = floor(clamp(depth * uPs2Fog.x + uPs2Fog.y, 0.0, 255.0) * 16.0);
-    vPs2Fog = floor(fogFixed / 16.0) * gl_Position.w;
+    vPs2Fog = 255.0 * gl_Position.w;
+    if (uPs2Fog.z != 0.0 && uPrelightMode != 1) {
+        float depth = -eyePosition.z;
+        float fogFixed = floor(clamp(depth * uPs2Fog.x + uPs2Fog.y, 0.0, 255.0) * 16.0);
+        vPs2Fog = floor(fogFixed / 16.0) * gl_Position.w;
+    }
 }

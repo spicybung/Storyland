@@ -54,6 +54,7 @@ struct StorylandDmaTlbReport {
     uint64_t fifoDigest = 0;
     uint32_t warnings = 0;
     uint32_t fatals = 0;
+    uint32_t omittedIssues = 0;
     std::vector<StorylandDmaIssue> issues;
 
     bool safe() const { return fatals == 0; }

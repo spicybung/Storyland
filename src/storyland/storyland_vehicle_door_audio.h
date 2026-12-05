@@ -1,7 +1,7 @@
 #pragma once
 
 #include "src/storyland/storyland_native_audio.h"
-#include "src/re/reVCS/audio/storyland_vcs_audio_random.h"
+#include "src/re/reVCS/audio/AudioRandom.h"
 
 struct StorylandVehicleDoorAudio {
     const StorylandNativeSoundSample* sample=nullptr;
@@ -9,6 +9,23 @@ struct StorylandVehicleDoorAudio {
     uint32_t frequency=0;
     float pitch=1;
 };
+
+inline bool storylandIsVehicleEntrySound(StorylandPlayTestSound type) {
+    return type == StorylandPlayTestSound::VehicleDoorOpen ||
+        type == StorylandPlayTestSound::VehicleDoorClose || type == StorylandPlayTestSound::VehicleStarter;
+}
+
+inline int storylandEffectSoundPriority(StorylandPlayTestSound type) {
+    if (type == StorylandPlayTestSound::DismembermentScream) return 4;
+    if (storylandIsVehicleEntrySound(type) || type == StorylandPlayTestSound::WeaponShot ||
+        type == StorylandPlayTestSound::Explosion) return 3;
+    return type == StorylandPlayTestSound::Footstep ? 1 : 2;
+}
+
+inline float storylandVehicleStarterSoundGain(bool vcs, bool psp, float distance) {
+    // VCS PSP 0xCCCBC..0xCCD40: emitting volume 60, maximum distance 30.
+    return vcs && psp ? float(storylandRetailSoundVolume(60, 30, distance)) / 127.0f : 1;
+}
 
 inline StorylandVehicleDoorAudio storylandResolveVehicleDoorAudio(
     const StorylandNativeAudioCatalog& catalog,const StorylandVehicleDefinition& vehicle,

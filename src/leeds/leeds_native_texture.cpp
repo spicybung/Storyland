@@ -34,16 +34,15 @@ RasterLayout inspectRaster(const std::vector<uint8_t>& data,uint32_t node,bool v
     const uint32_t raster=readWord(data,size_t(node)-8);
     if (raster && uint64_t(raster) + 16u <= data.size()) {
         const unsigned bpp = data[size_t(raster) + 12u];
-        const unsigned levels = data[size_t(raster) + 13u] & 63u;
+        const unsigned mipFlags = data[size_t(raster) + 13u];
         const unsigned flags = unsigned(data[size_t(raster) + 14u]) |
             (unsigned(data[size_t(raster) + 15u]) << 8u);
         const unsigned pitch = unsigned(data[size_t(raster) + 8u]) |
             (unsigned(data[size_t(raster) + 9u]) << 8u);
         const uint32_t pointer = readWord(data, size_t(raster) + 4u);
-        if (((bpp == 4u && flags == 0x4500u) || (bpp == 8u && flags == 0x2500u)) &&
-            pointer && !(pointer & 15u) &&
-            storylandResolvePspTextureLayout(pointer, data[size_t(raster) + 10u],
-                data[size_t(raster) + 11u], bpp, levels, pitch, pitch != 0u,
+        if (pointer && !(pointer & 15u) &&
+            storylandResolvePspNativeTextureLayout(pointer, data[size_t(raster) + 10u],
+                data[size_t(raster) + 11u], bpp, mipFlags, pitch, flags,
                 data.size(), layout.psp)) {
             layout.pointer = pointer;
             layout.pixelBytes = uint32_t(layout.psp.pixelBytes);

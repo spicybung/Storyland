@@ -67,7 +67,8 @@ void storylandVisitPedActorShadows(const StorylandPlayTestRuntime& runtime,
         const size_t count=std::min(actors.size(),runtime.pedestrians.size());
         for(size_t index=0;index<count;++index) {
             const auto& ped=runtime.pedestrians[index];
-            if(ped.scriptHandle>=0||ped.serviceVehicleIdentity||ped.water.active)continue;
+            if(storylandCheatHideAmbientPed(runtime,ped))continue;
+            if(ped.scriptHandle>=0||ped.serviceVehicleIdentity||ped.water.active||ped.bloodBurst)continue;
             visit(actors[index].position,actors[index].yaw,ped.renderAlpha);
         }
     }
@@ -76,6 +77,8 @@ void storylandVisitPedActorShadows(const StorylandPlayTestRuntime& runtime,
         if(item.first==(runtime.crime.vcs?0:1))continue;
         const auto& ped=item.second;
         if(!ped.visible||ped.removeFromWorld||ped.vehicle>=0||ped.attached)continue;
+        const auto physical=runtime.missionCombat.find(item.first);
+        if(physical!=runtime.missionCombat.end()&&physical->second.bloodBurst)continue;
         visit({ped.x,ped.y,ped.z},ped.heading,ped.renderAlpha);
     }
 }

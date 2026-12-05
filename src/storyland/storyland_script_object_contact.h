@@ -2,6 +2,7 @@
 
 #include "src/storyland/storyland_native_body.h"
 #include "src/storyland/storyland_script_object.h"
+#include "src/storyland/storyland_vehicle_occupants.h"
 
 inline bool storylandScriptObjectModelsTouch(
     const StorylandNativeCollisionModel& first,
@@ -33,6 +34,21 @@ inline bool storylandScriptObjectModelsTouch(
         spheresTouch(second, secondMatrix, first, firstMatrix);
 }
 
+template<class Vehicle,class Actor>
+inline bool storylandDynamicObjectTouchesVehicle(const StorylandMissionEnvironment::Object& object,
+    const std::array<float,3>& position,const StorylandNativeCollisionModel& objectModel,
+    const Vehicle& vehicle,const Actor& actor) {
+    if(!vehicle.nativeDefinition.collision)return false;
+    const auto objectFrame=storylandScriptObjectMatrix(position[0],position[1],position[2],
+        object.rotationX,object.rotationY,object.heading);
+    const auto& definition=vehicle.nativeDefinition;
+    const auto carFrame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+        {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+        vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,
+        definition.domain==StorylandVehicleDomain::Water),definition.previewRoot);
+    return storylandScriptObjectModelsTouch(objectModel,objectFrame,*definition.collision,carFrame);
+}
+
 inline bool storylandScriptObjectContact(StorylandMissionEnvironment& world,
     const std::map<uint32_t, StorylandNativeCollisionModel>& models,
     StorylandMissionEnvironment::Object& moving,
@@ -54,6 +70,13 @@ inline bool storylandScriptObjectContact(StorylandMissionEnvironment& world,
             continue;
         const auto targetModel = models.find(uint32_t(target.model));
         if (targetModel == models.end())
+            continue;
+        // Supported dynamic pairs are handled by the impulse solver. Leave the
+        // fallback for box-only pairs and frozen or attached objects.
+        if (moving.dynamic && target.dynamic && !target.positionFrozen &&
+            !target.damage.disableMoveForce && moving.attachedCharacter < 0 &&
+            moving.attachedVehicle < 0 && target.attachedCharacter < 0 && target.attachedVehicle < 0 &&
+            (!movingModel->second.spheres.empty() || !targetModel->second.spheres.empty()))
             continue;
         const StorylandScriptObjectBox targetBounds{targetModel->second.minimum, targetModel->second.maximum,
             {target.x, target.y, target.z}, target.heading, target.rotationX, target.rotationY};

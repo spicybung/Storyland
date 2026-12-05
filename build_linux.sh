@@ -8,7 +8,7 @@ build_jobs="${STORYLAND_BUILD_JOBS:-2}"
 
 if ! command -v cmake >/dev/null 2>&1; then
     printf '%s\n' 'CMake is required to build Storyland.' >&2
-    printf '%s\n' 'Debian/Ubuntu: sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libpng-dev libssl-dev zlib1g-dev libavformat-dev libavcodec-dev libavutil-dev' >&2
+    printf '%s\n' 'Debian/Ubuntu: sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libpng-dev libssl-dev zlib1g-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev' >&2
     exit 1
 fi
 

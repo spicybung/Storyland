@@ -147,7 +147,7 @@ void writeCapture(const std::filesystem::path& path, int width, int height,
     std::vector<uint8_t> pixels(size_t(width) * size_t(height) * 4u);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-    if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot read the CTW city frame.");
+    if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Could not capture the CTW city view.");
     const size_t stride = size_t(width) * 4u;
     for (int y = 0; y < height / 2; ++y)
         std::swap_ranges(pixels.begin() + size_t(y) * stride,
@@ -236,9 +236,9 @@ void drawCityControls(CityDocument& document, std::array<char, 4096>& archivePat
     ImGui::TextWrapped("Drag: orbit | Right/middle drag: pan\nWheel: zoom | F: fit | T: top | Home: panels");
     const auto& scene = document.scene;
     ImGui::Separator();
-    ImGui::Text("%zu blocks | %zu instances", scene.blocks.size(), scene.instances.size());
+    ImGui::Text("%zu map sections | %zu placed objects", scene.blocks.size(), scene.instances.size());
     ImGui::Text("%zu models | %zu textures", scene.models.size(), scene.textures.size());
-    ImGui::Text("%zu visible | %zu draws", document.lastDraw.instances, document.lastDraw.drawCalls);
+    ImGui::Text("%zu objects visible | %zu drawing operations", document.lastDraw.instances, document.lastDraw.drawCalls);
     if (!scene.diagnostics.warnings.empty() && ImGui::CollapsingHeader("Archive diagnostics"))
         for (const auto& warning : scene.diagnostics.warnings)
             ImGui::TextWrapped("%s", warning.c_str());
@@ -304,17 +304,17 @@ int storylandRunLinuxCtwViewer(const StorylandLinuxCtwOptions& options) {
         ImGui::GetIO().LogFilename = nullptr;
         ImGui::StyleColorsDark();
         if (!ImGui_ImplSDL2_InitForOpenGL(window, context))
-            throw std::runtime_error("Cannot initialize the CTW window controls.");
+            throw std::runtime_error("Could not start the CTW viewer controls.");
         imguiPlatform = true;
         if (!ImGui_ImplOpenGL2_Init())
-            throw std::runtime_error("Cannot initialize the CTW control renderer.");
+            throw std::runtime_error("Could not display the CTW viewer controls.");
         imguiRenderer = true;
         if (!document.load(options.archive)) throw std::runtime_error(document.error);
         if (options.focusResource >= 0) {
             const auto found = std::find_if(document.scene.blocks.begin(), document.scene.blocks.end(),
                 [&](const CityBlock& block) { return block.resourceId == uint32_t(options.focusResource); });
             if (found == document.scene.blocks.end())
-                throw std::runtime_error("The selected resource is not a placed city block.");
+                throw std::runtime_error("The selected item is not a city section shown on the map.");
             document.focus(size_t(found - document.scene.blocks.begin()));
         }
         if (options.topView) {
@@ -372,7 +372,7 @@ int storylandRunLinuxCtwViewer(const StorylandLinuxCtwOptions& options) {
             if (width <= 0 || height <= 0) {
                 if (!running || (options.duration > 0.0 && elapsed >= options.duration)) {
                     if (!options.capture.empty())
-                        throw std::runtime_error("Cannot capture the final CTW frame while the window has no drawable surface.");
+                        throw std::runtime_error("Could not take a picture because the CTW window has no visible view.");
                     break;
                 }
                 SDL_Delay(10);

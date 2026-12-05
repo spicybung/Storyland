@@ -1,11 +1,11 @@
 #pragma once
 #include <cstdint>
 #include "src/storyland/storyland_vehicle_transition.h"
-#include "src/re/reVCS/runtime/storyland_vcs_retail_quirks.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_entry.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_pose.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_frame.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_door.h"
+#include "src/re/reVCS/runtime/RetailQuirks.h"
+#include "src/re/reVCS/vehicles/JetskiEntry.h"
+#include "src/re/reVCS/vehicles/JetskiPose.h"
+#include "src/re/reVCS/vehicles/JetskiFrame.h"
+#include "src/re/reVCS/vehicles/HelicopterDoor.h"
 #include "src/storyland/storyland_forklift_state.h"
 #include "src/leeds/leeds_native_world.h"
 #include <memory>
@@ -174,6 +174,10 @@ struct StorylandVehicleBoatBuoyancy {
 struct StorylandVehicleDefinition {
     std::shared_ptr<const StorylandNativeCollisionModel> collision;
     uint32_t modelId=UINT32_MAX;
+    uint32_t modelNameHash=0;
+    uint32_t extraComponentRules=0;
+    int8_t extraComponentCount=-1;
+    bool skipExtraComponentSelection=false;
     StorylandVehicleDomain domain=StorylandVehicleDomain::Unknown;
     float wheelScale=1,rearWheelScale=1,mass=1500,traction=1;
     bool hasNativeWheelDimensions=false;
@@ -184,6 +188,7 @@ struct StorylandVehicleDefinition {
     float bikeLeanForwardCenter=0,bikeLeanForwardForce=0;
     float bikeLeanBackCenter=0,bikeLeanBackForce=0;
     float bikeSpeedSteer=0,bikeSlipSteer=0;
+    float bikeNoPlayerCenterZ=0;
     float bikeWheelieSine=0,bikeStoppieSine=0,bikeWheelieSteer=0;
     float bikeWheelieStability=0,bikeStoppieStability=0;
     bool hasNativeBoatHandling=false;
@@ -197,6 +202,8 @@ struct StorylandVehicleDefinition {
     float brakeDeceleration=0,brakeBias=0,steeringLock=30;
     float tractionLoss=1,tractionBias=0.5f;
     std::array<float,6> tyreAdhesion{6,3.6f,4.5f,3.2f,2,2.4f};
+    std::array<float,36> surfaceAdhesion{};
+    bool hasNativeSurfaceAdhesion=false;
     float suspensionForce=0,suspensionDamping=0;
     float suspensionUpper=0,suspensionLower=0,suspensionBias=0.5f;
     float suspensionAntiDive=0,collisionDamage=0,seatOffset=0;
@@ -205,6 +212,7 @@ struct StorylandVehicleDefinition {
     uint32_t vcsModelInfoFlags=0;
     bool hasVcsSoundFlags=false;
     uint32_t vcsSoundFlags=0;
+    int8_t nativeRadioStation=-1;
     bool hasNativeBuoyancyCoefficient=false;
     float nativeBuoyancyCoefficient=0;
     uint8_t driveType=0,engineType=0,numberOfGears=0,transmissionFlags=0;
@@ -214,6 +222,7 @@ struct StorylandVehicleDefinition {
     bool hasNativeFlyingHandling=false;
     std::array<float,24> flyingHandling{};
     bool vcsModelLayout=true;
+    bool pspCollision=false;
     bool hasNativeAudio=false;
     uint8_t audioBank=0,doorSoundType=0;
     uint32_t accelerationSample=0,hornSample=0,hornFrequency=0;
@@ -228,6 +237,7 @@ struct StorylandVehicleDefinition {
     float entrySeconds=1.2f,exitSeconds=1.2f,jackSeconds=1.0f;
     float rightEntrySeconds=1.2f,rightExitSeconds=1.2f,rearExitSeconds=0;
     float frontEntrySeconds=0,shuffleSeconds=0;
+    float carjackVictimHitSeconds=0;
     std::array<float,2> pickupSeconds{},pullupSeconds{},crawlExitSeconds{},movingExitSeconds{};
     std::array<int32_t,2> movingExitAssociations{-1,-1},movingExitGroups{-1,-1};
     StorylandVcsJetSkiChassis vcsJetSkiChassis;
@@ -236,6 +246,8 @@ struct StorylandVehicleDefinition {
     std::array<std::array<float,3>,2> vcsJetSkiEntryRoots{};
     bool hasNativeMotorcycleEntryRoot=false;
     std::array<float,3> nativeMotorcycleEntryRoot{};
+    bool hasNativeMotorcycleFrontEntryRoot=false;
+    std::array<float,3> nativeMotorcycleFrontEntryRoot{};
     bool hasNativeDoorRoots=false;
     std::array<std::array<float,3>,2> nativeDoorRoots{};
     std::array<float,2> vcsJetSkiHighAlignSeconds{},vcsJetSkiWetExitSeconds{};
@@ -275,6 +287,14 @@ struct StorylandVehicleDefinition {
     bool motorcycle() const {return nativeType==(vcsModelLayout?6:5);}
     bool bicycle() const {return vcsModelLayout&&nativeType==8;}
     bool twoWheels() const {return motorcycle()||bicycle();}
+    int appearanceClass() const {
+        if(!vcsModelLayout)return storylandLcsVehicleHandlingClass(modelFlags);
+        if(modelFlags&0x01000000u)return 2;
+        if(modelFlags&0x02000000u)return 3;
+        if(modelFlags&0x04000000u)return 5;
+        if(modelFlags&0x08000000u)return 4;
+        return 1;
+    }
     bool lowVehicle() const {return (modelFlags&(vcsModelLayout?4u:0x80u))!=0;}
     bool vanVehicle() const {return (modelFlags&(vcsModelLayout?1u:0x20u))!=0;}
     bool busVehicle() const {return (modelFlags&(vcsModelLayout?2u:0x40u))!=0;}
@@ -326,11 +346,17 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
         result.bikeLeanForwardCenter=values[0];result.bikeLeanForwardForce=values[1];
         result.bikeLeanBackCenter=values[2];result.bikeLeanBackForce=values[3];
         result.bikeSpeedSteer=values[7];result.bikeSlipSteer=values[8];
+        result.bikeNoPlayerCenterZ=values[9];
         result.bikeWheelieSine=values[10];result.bikeStoppieSine=values[11];
         result.bikeWheelieSteer=values[12];result.bikeWheelieStability=values[13];
         result.bikeStoppieStability=values[14];result.hasNativeBikeDynamics=true;
     };
     const uint32_t info=word(size_t(word(0x3C))+size_t(id)*4);
+    result.modelNameHash=word(size_t(info)+8u);
+    if(vcs && info && uint64_t(info)+0x154u<=data.size())
+        result.extraComponentRules=word(size_t(info)+0x150u);
+    if(vcs && info && uint64_t(info)+0x160u<=data.size())
+        result.skipExtraComponentSelection=std::memcmp(data.data()+size_t(info)+0x158u,"POLICAR",8)==0;
     result.nativeType=int(word(size_t(info)+(vcs?0x54:0x38)));
     if(result.vcsJetSki())result.hasVcsJetSkiEntryRoots=
         storylandReadVcsJetSkiEntryRoots(data,result.vcsJetSkiEntryRoots);
@@ -338,6 +364,8 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
     if(uint64_t(info)+needed>data.size()) return result;
     if(vcs&&result.motorcycle())result.hasNativeMotorcycleEntryRoot=
         storylandReadVcsModelEntryRoot(data,info,result.nativeMotorcycleEntryRoot);
+    if(vcs&&result.motorcycle())result.hasNativeMotorcycleFrontEntryRoot=
+        storylandReadVcsAnimationRoot(data,5,196,result.nativeMotorcycleFrontEntryRoot);
     if(vcs&&uint64_t(info)+0x280<=data.size()) {
         result.hasVcsModelInfoFlags=true;
         result.vcsModelInfoFlags=word(size_t(info)+0x27C);
@@ -354,6 +382,7 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
     // SLUS-21590: ProcessVehicleEngine reads +0x288 at 0x1B9B60 and
     // the acceleration sound at +0x284 at 0x1B9244.
     if(vcs&&uint64_t(info)+0x2A0<=data.size()) {
+        result.nativeRadioStation=int8_t(data[size_t(info)+0x29D]);
         const size_t audio=size_t(info)+0x284;
         const uint32_t bank=word(audio+4);
         const uint32_t hornRate=word(audio+12),sirenRate=word(audio+20);
@@ -435,6 +464,17 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
     // SurfaceTable row for surface 29 (wheelbase), LCS 0x1F2F40 / VCS 0x36C4F8.
     const uint32_t adhesion=word(vcs?0xB0:0xAC);
     if(adhesion&&uint64_t(adhesion)+36*sizeof(float)<=data.size()) {
+        auto surfaceCoefficients=result.surfaceAdhesion;
+        bool surfaceValid=true;
+        for(size_t coefficient=0;coefficient<surfaceCoefficients.size();++coefficient) {
+            const float value=real(size_t(adhesion)+coefficient*sizeof(float));
+            if(!std::isfinite(value)||value<0||value>20)surfaceValid=false;
+            surfaceCoefficients[coefficient]=value;
+        }
+        if(surfaceValid) {
+            result.surfaceAdhesion=surfaceCoefficients;
+            result.hasNativeSurfaceAdhesion=true;
+        }
         auto coefficients=result.tyreAdhesion;
         bool valid=true;
         for(size_t group=0;group<coefficients.size();++group) {
@@ -451,8 +491,11 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
         const size_t h=result.handlingPointer;
         const float nativeMass=real(h+0xBC),nativeTraction=real(h+0xC4);
         const float nativeSteering=real(h+0x68),nativeBrake=real(h+0x60);
+        // CBoat uses +0xC4 for a signed propeller couple (SLUS_215.90 1A1DD4).
+        const bool validTraction=result.nativeType==1?std::fabs(nativeTraction)<=100:
+            nativeTraction>=(result.domain==StorylandVehicleDomain::Air?0.0f:0.1f)&&nativeTraction<=5;
         if(std::isfinite(nativeMass)&&nativeMass>=100&&nativeMass<=100000&&
-            std::isfinite(nativeTraction)&&nativeTraction>=(result.domain==StorylandVehicleDomain::Air?0.0f:0.1f)&&nativeTraction<=5&&
+            std::isfinite(nativeTraction)&&validTraction&&
             std::isfinite(nativeSteering)&&nativeSteering>=1&&nativeSteering<=90&&
             std::isfinite(nativeBrake)&&nativeBrake>=0&&nativeBrake<=1) {
             result.hasNativeHandling=true;
@@ -621,6 +664,9 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
         if(manager!=0&&row+0xF0u<=data.size()&&
            word(size_t(row)+0x10u)==uint32_t(result.handlingId)) {
             const size_t h=size_t(row);
+            // LCS has a single flag word for appearance and model properties.
+            // These bits are valid independently of the host's physics limits.
+            result.modelFlags=word(h+0xD0u);
             const float nativeMass=real(h),nativeTraction=real(h+0x08u);
             const float nativeSteering=real(h+0xA8u),nativeBrake=real(h+0x9Cu);
             const float nativeSpring=real(h+0xB8u);
@@ -671,8 +717,6 @@ inline StorylandVehicleDefinition storylandDecodeVehicleDefinition(const std::ve
                 result.suspensionLower=real(h+0xC4u);
                 result.suspensionBias=real(h+0xC8u);
                 result.suspensionAntiDive=real(h+0xCCu);
-                result.modelFlags=word(h+0xD0u);
-                result.handlingFlags=0;
                 result.seatOffset=real(h+0xD4u);
             }
         }

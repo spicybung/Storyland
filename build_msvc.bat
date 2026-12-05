@@ -8,11 +8,11 @@ set "STORYLAND_BUILD_EXIT=%ERRORLEVEL%"
 goto finished
 
 :missing_powershell
-echo ERROR: Windows PowerShell is required to run the build launcher.
+echo ERROR: Windows PowerShell is required to build Storyland.
 
 :finished
 echo.
-if not "%STORYLAND_BUILD_EXIT%"=="0" echo Build failed. Read the error above and build-msvc.log beside this launcher.
+if not "%STORYLAND_BUILD_EXIT%"=="0" echo Build failed. Read the error above and build-msvc\build.log.
 if /I "%~1"=="--no-pause" goto return_result
 pause
 :return_result

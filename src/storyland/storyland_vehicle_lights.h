@@ -1,6 +1,7 @@
 #pragma once
 #include "src/leeds/leeds_vehicle.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
+#include "src/storyland/storyland_cheat_visuals.h"
 #include "src/storyland/storyland_service_roles.h"
 #include "src/storyland/storyland_vehicle_siren.h"
 #include "src/storyland/storyland_pickup_visual.h"
@@ -30,6 +31,13 @@ inline StorylandVehicleLampAppearance storylandVcsTaillampAppearance(float facin
     if(reversing||braking) {intensity+=.4f;radius+=.3f;}
     const uint8_t red=uint8_t(std::clamp(int(128.0f*intensity),0,255));
     return {{{red,uint8_t(reversing?red:0),uint8_t(reversing?red:0)}},radius,50,255,8};
+}
+
+inline bool storylandVehicleReversing(const StorylandRuntimeVehicle& vehicle) {
+    if(!vehicle.engineOn)return false;
+    if(vehicle.nativeHandling)return vehicle.transmission.gear==0;
+    return std::isfinite(vehicle.speed)&&std::isfinite(vehicle.throttle)&&
+        (vehicle.speed<-.05f||(!vehicle.braking&&vehicle.throttle<0));
 }
 
 struct StorylandVehicleLampState {
@@ -78,7 +86,8 @@ inline StorylandVehicleLightFrame storylandVehicleLights(const StorylandVehicleD
     const bool frontIntact=motorcycle?!state.damage[0]:!state.damage[0]||!state.damage[1];
     const auto& head=definition.dummyPositions[0];
     if(definition.hasNativeDummies&&headlights&&frontIntact&&valid(head)) {
-        const bool xenon=(definition.handlingFlags&0x400000u)!=0;
+        const bool xenon=definition.vcsModelLayout?(definition.handlingFlags&0x400000u)!=0:
+            (definition.modelFlags&0x8000u)!=0;
         const auto appearance=storylandVcsHeadlampAppearance(facing,xenon);
         const auto appendHead=[&](int side) {
             if(state.damage[size_t(side)])return;
@@ -137,7 +146,10 @@ inline StorylandVehicleLightFrame storylandVehicleLights(const StorylandVehicleD
         }
         auto& light=result.pointLights[result.pointLightCount++];
         light.position={frame[12]-forward[0]*4,frame[13]-forward[1]*4,frame[14]-forward[2]*4};
-        light.color={state.braking?1.0f:.6f,0,0};
+        const float rearIntensity=state.braking?1.0f:.6f;
+        const bool reversing=!motorcycle&&state.reversing;
+        light.color=reversing?std::array<float,3>{rearIntensity,rearIntensity,rearIntensity}:
+            std::array<float,3>{rearIntensity,0,0};
         light.radius=state.braking?10.0f:7.0f;light.type=0;
     }
     result.emergencyPointLightBegin=result.pointLightCount;
@@ -217,6 +229,7 @@ inline void storylandRegisterVehiclePointLights(StorylandPs2PointLights& output,
     float trafficDensity=1,int occupiedVehicle=-1,float clockSeconds=0.0f) {
     for(size_t index=0;index<runtime.vehicles.size()&&index<actors.size();++index) {
         const auto& vehicle=runtime.vehicles[index];
+        if(storylandCheatHideVehicle(runtime,vehicle,index))continue;
         const auto& actor=actors[index];
         if(actor.water||vehicle.health<=0||vehicle.charred||!vehicle.visible||!vehicle.clumpVisible||
             !vehicle.renderAlpha)continue;
@@ -229,7 +242,7 @@ inline void storylandRegisterVehiclePointLights(StorylandPs2PointLights& output,
             false,vehicle.craneCarried?&vehicle.craneFrame:nullptr,vehicle.bikeVisualLean);
         const auto frame=storylandVehicleMatrixProduct(mesh,definition.previewRoot);
         const auto lights=storylandVehicleLights(definition,frame,
-            {vehicle.headlightsOn,vehicle.braking,vehicle.throttle<0,vehicle.engineOn||
+            {vehicle.headlightsOn,vehicle.braking,storylandVehicleReversing(vehicle),vehicle.engineOn||
                 (vehicle.alarmMilliseconds!=0&&vehicle.alarmMilliseconds!=UINT16_MAX),
                 vehicle.lightDamage,vehicle.siren,storylandVehicleSirenRole(runtime,vehicle),clockSeconds,
                 vehicle.steeringAngle},camera);

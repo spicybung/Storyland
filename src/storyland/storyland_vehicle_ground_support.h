@@ -1,7 +1,7 @@
 #pragma once
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include "src/storyland/storyland_vehicle_wheels.h"
-#include "src/re/reVCS/runtime/storyland_vcs_retail_quirks.h"
+#include "src/re/reVCS/runtime/RetailQuirks.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -55,8 +55,11 @@ inline StorylandWheelGroundSupport storylandMeasureWheelGround(
         if(normal[2]<.45f||!std::isfinite(projection)||projection<.35f)continue;
         const bool left=wheel.previewPivot[0]<definition.previewRoot[12];
         const size_t tyre=storylandVehicleTyreIndex(definition.twoWheels(),wheel.front,left);
+        if(tyreStatus[tyre]==StorylandVehicleTyres::Missing)continue;
         const float steering=StorylandVcsRetailQuirks::wheelSteerDegrees(
-            definition.vcsModelLayout,definition.handlingFlags,wheel.front,steeringAngle,handbrake);
+            definition.vcsModelLayout,definition.handlingFlags,wheel.front,steeringAngle,handbrake)+
+            StorylandVehicleTyres::steeringWobble(definition.twoWheels(),wheel.front,
+                tyreStatus[tyre],wheel.front?frontRotation:rearRotation);
         const float extent=storylandVehicleTyreExtent(wheel,frame,normal,
             wheel.front?frontRotation:rearRotation,steering,tyreStatus[tyre]!=0);
         if(!std::isfinite(extent)||extent<=0)continue;

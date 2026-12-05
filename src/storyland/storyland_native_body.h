@@ -7,12 +7,45 @@ struct StorylandNativeBody {
     const StorylandNativeCollisionModel* collision=nullptr;
     std::array<float,16> collisionTransform{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     uint16_t sectorLists=0xFFFF;
+    int32_t ignoredScriptObject=-1;
+    uint64_t impactVehicleIdentity=0;
+    bool physicalObject=false;
+    bool collectRoadContacts=false;
+    bool reportBoxContact=false;
+    bool vcsCollision=false;
+    bool pspCollision=false;
+    // Transient, geometry-verified wheel support for a low road edge.
+    const StorylandNativeCollisionModel* wheelStepModel=nullptr;
+    uint32_t wheelStepInstance=UINT32_MAX;
+    float wheelStepTop=0,wheelStepTolerance=0,wheelStepMaximumLift=0;
+    StorylandNativePoint wheelStepNormal{};
+};
+struct StorylandNativeContactPoint {
+    StorylandNativePoint point{},normal{};
+    float penetration=0;
+    uint8_t surfaceA=0,surfaceB=0;
+    uint8_t pieceA=0,pieceB=0;
 };
 struct StorylandNativeContact {
     StorylandNativePoint point;
     StorylandNativePoint normal;
     bool valid = false;
     float penetration = 0.0f;
+    // Index into the immutable native-world instance list, if the hit came
+    // from an authored world instance rather than a scripted entity.
+    uint32_t nativeInstance = UINT32_MAX;
+    // Live script object responsible for this contact, when it was not a
+    // native world instance. This identifies movable props after uprooting.
+    int32_t scriptObjectHandle = -1;
+    uint8_t surfaceA=0,surfaceB=0;
+    uint8_t pieceA=0,pieceB=0;
+    StorylandNativePoint bodyPosition;
+    bool bodyPositionValid=false;
+    float bodyYaw=0;
+    bool bodyYawValid=false;
+    bool staticBuildingOrInfinite=true;
+    bool approximate=false;
+    std::vector<StorylandNativeContactPoint> roadContacts;
 };
 struct StorylandNativeMoveResult {
     StorylandNativePoint position;

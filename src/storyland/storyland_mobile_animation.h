@@ -26,6 +26,7 @@ struct StorylandAnimationPoseLayer {
     const std::vector<StorylandAnimTrack>* tracks=nullptr;
     bool mirrored=false;
     bool upperBodyOnly=false;
+    bool canonicalTracks=false;
 };
 
 enum class StorylandNativeRootPose { Script, LcsPedestrian, VcsPedestrian };
@@ -52,6 +53,10 @@ struct StorylandNativePedBoneFrame {
     std::array<float,16> matrix{};
 };
 
+bool storylandSampleGameModelBonePosition(const StorylandModelFile& model,
+    const StorylandAnimFile& animation,float seconds,bool lockRootMotion,bool mirrored,
+    size_t boneIndex,StorylandModelPoint& position,std::string& error);
+
 bool storylandSampleVcsPedEntityPose(const StorylandModelFile& model,
     const StorylandAnimFile& animation,float seconds,
     std::vector<StorylandNativePedBoneFrame>& frames,std::string& error);
@@ -73,6 +78,10 @@ bool storylandApplyNativePedLook(const StorylandModelFile& model,const Storyland
     std::vector<std::array<float,16>>& frames,std::vector<StorylandModelPoint>& points,
     std::string& error,bool skinGeometry=true);
 
+bool storylandSkinSampledBoneFrames(const StorylandModelFile& model,
+    const std::vector<std::array<float,16>>& frames,
+    std::vector<StorylandModelPoint>& points,std::string& error);
+
 bool storylandSampleLcsAnimationAssociations(const StorylandModelFile& model,
     const std::vector<StorylandAnimationPoseLayer>& associations,bool lockRootMotion,
     const std::vector<StorylandModelPoint>& sourcePoints,std::vector<StorylandModelPoint>& points,
@@ -83,7 +92,8 @@ bool storylandSampleNativeWeaponAssociations(const StorylandModelFile& model,
     const std::vector<StorylandAnimationPoseLayer>& associations,const StorylandPedAimPose& aim,
     const std::vector<StorylandModelPoint>& sourcePoints,std::vector<StorylandModelPoint>& points,
     std::vector<StorylandModelPoint>& bones,std::string& error,
-    std::vector<std::array<float,16>>* frames=nullptr);
+    std::vector<std::array<float,16>>* frames=nullptr,
+    const std::vector<uint16_t>* nativeRootFlags=nullptr);
 
 bool storylandSampleModelAnimationRelativeRoot(
     const StorylandModelFile& model,
@@ -106,6 +116,16 @@ bool storylandSampleMobileAnimation(
     std::string& errorMessage);
 
 bool storylandSampleModelAnimation(
+    const StorylandModelFile& model,
+    const StorylandAnimFile& animation,
+    float seconds,
+    bool lockRootMotion,
+    const std::vector<StorylandModelPoint>& sourcePoints,
+    std::vector<StorylandModelPoint>& animatedPoints,
+    std::vector<StorylandModelPoint>& animatedBones,
+    std::string& errorMessage);
+
+bool storylandSampleGameModelAnimation(
     const StorylandModelFile& model,
     const StorylandAnimFile& animation,
     float seconds,

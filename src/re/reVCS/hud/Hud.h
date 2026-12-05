@@ -131,12 +131,15 @@ struct StorylandVcsHudMeters {
         using Phase = StorylandVcsHudMeter::Phase;
         // Native 0x31E168 gives the swimming meter priority over armour.
         if (swimming) {
-            if (sprint.phase != Phase::Hidden) sprint.phase = Phase::FadeOut;
-            else if (oxygen.phase != Phase::Visible && oxygen.phase != Phase::Flash)
+            if (sprint.phase != Phase::Hidden) {
+                if (sprint.phase != Phase::Flash) sprint.phase = Phase::FadeOut;
+            } else if (oxygen.phase != Phase::Visible && oxygen.phase != Phase::Flash)
                 oxygen.phase = Phase::FadeIn;
         } else {
-            if (sprint.phase != Phase::Hidden) sprint.phase = Phase::FadeOut;
-            if (oxygen.phase != Phase::Hidden) oxygen.phase = Phase::FadeOut;
+            if (sprint.phase != Phase::Hidden && sprint.phase != Phase::Flash)
+                sprint.phase = Phase::FadeOut;
+            if (oxygen.phase != Phase::Hidden && oxygen.phase != Phase::Flash)
+                oxygen.phase = Phase::FadeOut;
         }
         oxygen.advance(nativeStep, frame);
         sprint.advance(nativeStep, frame);
@@ -210,12 +213,12 @@ inline StorylandVcsRadarLayout storylandVcsRadarLayout(bool alternate=false) {
     return {28,204,alternate?48.0f:64.0f,48};
 }
 
-inline uint8_t storylandVcsRadarDistanceAlpha(float distance,uint8_t hudOpacity=209) {
+inline uint8_t storylandVcsRadarDistanceAlpha(float distance) {
+    if(!std::isfinite(distance))return 128;
     if(distance<=1.0f)return 255;
     if(distance>10.0f)return 128;
     const float blend=(distance-1.0f)*.1111111119389534f;
-    const uint8_t combined=uint8_t(int(blend*128.0f)+int((1.0f-blend)*255.0f));
-    return uint8_t(float(combined)*(float(hudOpacity)*.003921568859368563f));
+    return uint8_t(255.0f+(128.0f-255.0f)*blend);
 }
 
 struct StorylandRadarTracePrimitive {

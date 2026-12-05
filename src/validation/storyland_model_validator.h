@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/leeds/leeds_model.h"
+#include "src/validation/storyland_psp_validator.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,15 +41,37 @@ struct StorylandModelIntegrityReport {
     uint32_t warnings = 0;
     uint32_t fatals = 0;
     std::vector<StorylandModelIntegrityIssue> issues;
+    StorylandNativeModelTarget target = StorylandNativeModelTarget::Auto;
+    bool pspChecked = false;
+    StorylandPspDmaReport psp;
+    bool lcsPs2Checked = false;
+    StorylandPspDmaReport lcsPs2;
+    bool limitedPreview = false;
+    size_t omittedIssues = 0;
+    bool manhuntChecked = false;
+    bool manhuntPcSkin = false;
+    std::string manhuntProfile;
+    size_t manhuntClumps = 0;
+    size_t manhuntObjects = 0;
+    size_t manhuntPackets = 0;
 
-    bool safe() const { return fatals == 0; }
+    bool complete() const {
+        return (!pspChecked || psp.complete()) && (!lcsPs2Checked || lcsPs2.complete()) && !limitedPreview;
+    }
+    bool safe() const { return fatals == 0 && complete(); }
     std::string text() const;
 };
 
 StorylandModelIntegrityReport storylandValidateModelIntegrity(
     const StorylandModelFile& model,
     const std::vector<uint8_t>& bytes,
-    const std::string& label
+    const std::string& label,
+    StorylandNativeModelTarget target = StorylandNativeModelTarget::Auto
+);
+
+StorylandDmaTlbReport storylandValidateModelPs2Graphics(
+    const StorylandModelIntegrityReport& modelReport,
+    const std::vector<uint8_t>& bytes, const std::string& label
 );
 
 

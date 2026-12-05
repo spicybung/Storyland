@@ -1,5 +1,6 @@
 #include "src/leeds/leeds_gim.h"
 #include "src/leeds/leeds_texture.h"
+#include "src/leeds/leeds_psp_color.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -27,10 +28,7 @@ size_t address(const StorylandGimImage& image, const StorylandGimLevel& level, u
     return size_t(level.offset) + size_t(y / 8) * level.pitch * 8 + size_t(xByte / 16) * 128 + (y % 8) * 16 + xByte % 16;
 }
 std::array<uint8_t, 4> unpack(uint32_t value, uint16_t format) {
-    if (format == 3) return {uint8_t(value), uint8_t(value >> 8), uint8_t(value >> 16), uint8_t(value >> 24)};
-    if (format == 0) return {uint8_t((value & 31) * 255 / 31), uint8_t(((value >> 5) & 63) * 255 / 63), uint8_t(((value >> 11) & 31) * 255 / 31), 255};
-    if (format == 1) return {uint8_t((value & 31) * 255 / 31), uint8_t(((value >> 5) & 31) * 255 / 31), uint8_t(((value >> 10) & 31) * 255 / 31), uint8_t(value & 32768 ? 255 : 0)};
-    return {uint8_t((value & 15) * 17), uint8_t(((value >> 4) & 15) * 17), uint8_t(((value >> 8) & 15) * 17), uint8_t(((value >> 12) & 15) * 17)};
+    return storylandPspDecodeColor(value, format);
 }
 uint32_t pack(const uint8_t* rgba, uint16_t format) {
     if (format == 3) return uint32_t(rgba[0]) | uint32_t(rgba[1]) << 8 | uint32_t(rgba[2]) << 16 | uint32_t(rgba[3]) << 24;

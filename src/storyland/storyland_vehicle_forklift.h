@@ -3,7 +3,7 @@
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_script_object.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
-#include "src/re/reVCS/runtime/storyland_vcs_pad.h"
+#include "src/re/reVCS/runtime/Pad.h"
 #include <algorithm>
 #include <cmath>
 

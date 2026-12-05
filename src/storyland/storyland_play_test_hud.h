@@ -115,16 +115,23 @@ void storylandDrawMissionPresentation(ImDrawList* draw,const StorylandRetailHudA
     StorylandMissionEnvironment& mission,ImVec2 displaySize,const StorylandStoriesCamera* camera=nullptr,
     const StorylandPlayTestRuntime* runtime=nullptr,bool vcs=true);
 
+enum class StorylandRadarLayer { Areas, Markers };
 using StorylandRadarOverlay = void (*)(ImDrawList* draw,ImVec2 center,ImVec2 radius,
-    const StorylandNativePoint& origin,float cameraYaw,float range,bool invertedMap);
+    const StorylandNativePoint& origin,float cameraYaw,float range,bool invertedMap,StorylandRadarLayer layer);
 
-void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
+void storylandDrawPauseMap(ImDrawList* draw,StorylandPlayTestRuntime& runtime,
+    const StorylandNativePaths& paths,const std::vector<StorylandNativeTrafficActor>& pedestrians,
+    const StorylandNativePoint& player,float heading,bool vcs,
+    const StorylandRetailHudAssets* retailHud,StorylandMissionEnvironment* mission,bool invertedMap,
+    ImVec2 first,ImVec2 last,bool showPlayer,bool allowPointer,bool authorBounds=false);
+
+void storylandDrawPlayTestHud(StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
     const std::vector<StorylandNativeTrafficActor>& pedestrians,const std::vector<StorylandNativeTrafficActor>& cars,
     const StorylandNativePoint& player,float heading,float cameraYaw,bool vcs,bool debugMenuOpen,bool cutsceneActive,
     const StorylandRetailHudAssets* retailHud = nullptr,
     StorylandMissionEnvironment* mission = nullptr,
     const StorylandStoriesCamera* camera = nullptr, float cinematicViewportTop = 0.0f,
     bool invertedMap = false, StorylandRadarOverlay radarOverlay = nullptr,
-    const StorylandPcHelpBindings* helpBindings = nullptr);
+    const StorylandPcHelpBindings* helpBindings = nullptr,int activeMission = -1);
 
 ImTextureID storylandRetailSpriteTexture(const StorylandRetailHudAssets* assets,const std::string& name);

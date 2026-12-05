@@ -1,0 +1,84 @@
+Third-party licenses and notices
+===============================
+
+License texts and notices are kept with each dependency:
+
+- SDL2: SDL2/LICENSE.txt; HIDAPI: SDL2/src/hidapi/LICENSE.txt
+- FFmpeg: ffmpeg/source/LICENSE.md and ffmpeg/source/COPYING.*
+- eSpeak NG: espeak-ng/licenses/ and espeak-ng/source/COPYING
+- Lua: lua/src/lua.h (copyright notice and license at the end)
+- OpenSubdiv: opensubdiv/LICENSE.txt and opensubdiv/NOTICE.txt
+- Dear ImGui: imgui/LICENSE.txt
+- zlib: zlib/LICENSE
+- Chatterbox: chatterbox/source/LICENSE and chatterbox/LICENSE.chatterbox
+- Perth: perth/LICENSE
+- nlohmann JSON: nlohmann/LICENSE.MIT
+
+Additional notices from the original third-party documentation follow.
+
+SDL2 yuv2rgb source: https://github.com/descampsa/yuv2rgb
+The original Borland ZLib unit is Copyright (c) 1997,99 Borland Corp.
+The zlib Ada interface author is Dmitriy Anisimkov.
+The gzifstream and gzofstream classes were originally written by Kevin Ruland.
+
+zlib Pascal interface
+---------------------
+Legal issues
+============
+
+The zlibpas interface is:
+  Copyright (C) 1995-2003 Jean-loup Gailly and Mark Adler.
+  Copyright (C) 1998 by Bob Dellaca.
+  Copyright (C) 2003 by Cosmin Truta.
+
+The example program is:
+  Copyright (C) 1995-2003 by Jean-loup Gailly.
+  Copyright (C) 1998,1999,2000 by Jacques Nomssi Nzali.
+  Copyright (C) 2003 by Cosmin Truta.
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the author be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+zlib DotZLib
+------------
+Copyright (c) Henrik Ravn 2004
+
+Use, modification and distribution are subject to the Boost Software License, Version 1.0.
+(See accompanying file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+eSpeak NG UCD Tools
+-------------------
+## License Information
+
+UCD Tools is released under the GPL version 3 or later license.
+
+The UCD data files in `data/ucd` are downloaded from the UCD website and are
+licensed under the [Unicode Terms of Use](COPYING.UCD). These data files are
+used in their unmodified form. They have the following Copyright notice:
+
+    Copyright © 1991-2014 Unicode, Inc. All rights reserved.
+
+The files in `data/csur` are based on the information from the ConScript
+Unicode Registry maintained by John Cowan and Michael Everson.
+
+Local eSpeak source layout
+--------------------------
+Two upstream directories named tools were renamed to scripts. The related
+build-file paths were updated; the recorded upstream archive hashes remain
+unchanged.
+
+The optional UCD Doxygen configuration was moved beside its Makefile;
+its generated output now goes to build-docs.

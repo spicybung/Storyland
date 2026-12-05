@@ -15,6 +15,9 @@ struct StorylandMissionVoicePcm {
     int wordsPerMinute = 0;
     int pitch = 0;
     int volume = 0;
+    bool pitchShiftApplied = false;
+    bool rateShiftApplied = false;
+    bool energyApplied = false;
     bool roughnessApplied = false;
 };
 

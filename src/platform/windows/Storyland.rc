@@ -35,7 +35,7 @@ IDR_GTASA_ERROR_THEME WAVE "../../resources/gtasa_error_theme.wav"
 IDR_MANHUNT2_CRASH_THEME WAVE "../../resources/manhunt2_crash_theme.wav"
 IDR_STORYLAND_SPECIAL_THANKS_MUSIC WAVE "../../resources/storyland_about_credits.wav"
 
-VS_VERSION_INFO VERSIONINFO
+1 VERSIONINFO
  FILEVERSION STORYLAND_VERSION_RESOURCE_NUMBER
  PRODUCTVERSION STORYLAND_VERSION_RESOURCE_NUMBER
  FILEFLAGSMASK 0x3fL
@@ -53,6 +53,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Reigns Studios\0"
+            VALUE "Comments", STORYLAND_BUILD_RESOURCE_STRING
             VALUE "FileDescription", "Storyland - GTA Stories file analyzer, editor, and viewer\0"
             VALUE "FileVersion", STORYLAND_VERSION_RESOURCE_STRING
             VALUE "InternalName", "Storyland\0"

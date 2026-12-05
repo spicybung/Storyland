@@ -1,6 +1,7 @@
 #pragma once
 #include "src/platform/android/storyland_android_layout.h"
 #include "src/platform/android/storyland_android_presentation_data.h"
+#include "src/storyland/storyland_credits_visuals.h"
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@ public:
     void showThanks() {
         view = View::Thanks;
         elapsed = 0;
+        thanksElapsedMilliseconds = 0;
         credit = 0;
         paused = false;
     }
@@ -34,15 +36,20 @@ public:
     void advance(float seconds) {
         if (!std::isfinite(seconds) || seconds < 0 || !active()) return;
         if (view == View::Thanks && paused) return;
+        if (view == View::Thanks) {
+            const auto timeline = storylandCreditsTimeline(thanksElapsedMilliseconds + double(seconds) * 1000.0,
+                std::size(storylandAndroidCredits));
+            thanksElapsedMilliseconds = timeline.sequenceMilliseconds;
+            credit = timeline.creditIndex;
+            elapsed = timeline.seconds;
+            return;
+        }
         elapsed += seconds;
         if (view == View::Intro && elapsed >= 5.5f) close();
-        if (view == View::Thanks && elapsed >= 5.4f) {
-            elapsed = std::fmod(elapsed,5.4f);
-            credit = (credit + 1) % std::size(storylandAndroidCredits);
-        }
     }
 
-    void draw(const StorylandAndroidLayout& layout, ImFont* pixelFont, const std::string& musicError) {
+    void draw(const StorylandAndroidLayout& layout, ImFont* pixelFont, const std::string& musicError,
+        float musicBeat) {
         if (!active()) return;
         const auto flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
@@ -56,7 +63,7 @@ public:
         draw->AddRectFilled(layout.origin,end,IM_COL32(8,8,24,255));
         draw->PushClipRect(layout.origin,end,true);
         if (view == View::Intro) drawIntro(draw,layout);
-        else if (view == View::Thanks) drawThanks(draw,layout,pixelFont);
+        else if (view == View::Thanks) drawThanks(draw,layout,pixelFont,musicBeat);
         else drawAbout(draw,layout,pixelFont);
         draw->PopClipRect();
 
@@ -92,6 +99,7 @@ public:
 private:
     View view = View::None;
     float elapsed = 0;
+    double thanksElapsedMilliseconds = 0;
     size_t credit = 0;
     uint32_t quoteSeed = 0;
     bool paused = false;
@@ -123,9 +131,10 @@ private:
     }
 
     void changeCredit(int direction) {
-        const int count = int(std::size(storylandAndroidCredits));
+        const int count = int(std::size(storylandAndroidCredits)) + 1;
         credit = size_t((int(credit)+direction+count)%count);
         elapsed = 0;
+        thanksElapsedMilliseconds = double(credit) * storylandCreditsNameMilliseconds;
     }
 
     void drawIntro(ImDrawList* draw, const StorylandAndroidLayout& layout) const {
@@ -211,7 +220,8 @@ private:
             IM_COL32(0,0,0,int(std::clamp((elapsed-5.2f)/.3f,0.f,1.f)*255)));
     }
 
-    void drawThanks(ImDrawList* draw, const StorylandAndroidLayout& layout, ImFont* pixelFont) const {
+    void drawThanks(ImDrawList* draw, const StorylandAndroidLayout& layout, ImFont* pixelFont,
+        float musicBeat) const {
         const float unit = layout.unit;
         const auto origin = layout.origin;
         const auto size = layout.size;
@@ -220,26 +230,46 @@ private:
             origin.y+12*unit,size.x-24*unit,colour565(255,224,96),"SPECIAL THANKS");
         centeredText(draw,ImGui::GetFont(),13*unit,center,origin.y+44*unit,size.x-32*unit,
             colour565(176,192,224),"(I'm not affiliated with some of these peeps)");
-        const auto& entry = storylandAndroidCredits[credit];
+        const bool finale = credit == std::size(storylandAndroidCredits);
+        static const StorylandAndroidCredit finaleEntry{"YOU ROCK!", ""};
+        const auto& entry = finale ? finaleEntry : storylandAndroidCredits[credit];
         const float width = size.x-40*unit;
-        const float nameSize = pixelSize(pixelFont,entry.name,30*unit,width-16*unit);
+        const float nameSize = pixelSize(pixelFont,entry.name,(finale?52:30)*unit,width-16*unit);
         const float detailWidth = std::min(size.x-40*unit,680*unit);
         const auto detailSize = ImGui::GetFont()->CalcTextSizeA(16*unit,FLT_MAX,detailWidth,entry.contribution);
         const float availableTop = origin.y+78*unit;
         const float availableBottom = origin.y+size.y-66*unit;
         const float textHeight = nameSize+10*unit+detailSize.y;
         const float settledY = availableTop+std::max(0.f,(availableBottom-availableTop-textHeight)*.45f);
-        const float travel = std::clamp(elapsed/1.65f,0.f,1.f);
+        const float travel = std::clamp(elapsed/(finale?.65f:1.65f),0.f,1.f);
         const float eased = 1-std::pow(1-travel,3.f);
         const float nameY = availableBottom+(settledY-availableBottom)*eased;
-        const float visibility = elapsed<=3.05f?1.f:std::clamp(1-(elapsed-3.05f)/1.1f,0.f,1.f);
-        const float pulse = .5f+.5f*std::sin(elapsed*5.2f+float(credit));
+        const float visibility = finale ? storylandCreditsFinaleOpacity(elapsed) : storylandCreditsOpacity(elapsed);
+        const float pulse = std::isfinite(musicBeat) ? std::clamp(musicBeat,0.f,1.f) : 0.f;
         const bool ruby = std::strcmp(entry.name,"Ruby")==0;
+        const bool rockstar = std::strcmp(entry.name,"Rockstar Leeds")==0 ||
+            std::strcmp(entry.name,"Rockstar London")==0 || std::strcmp(entry.name,"Rockstar New York")==0;
+        const StorylandCreditsShape shape = ruby ? StorylandCreditsShape::Hearts :
+            rockstar ? StorylandCreditsShape::Stars : StorylandCreditsShape::Circles;
         const float time = (float(credit)*5.4f+elapsed)*3;
-        const auto nameColour = colour565(ruby?255:160+95*std::sin(time),
-            ruby?24+48*pulse:160+95*std::sin(time+2.0943951f),
-            ruby?40+48*pulse:160+95*std::sin(time+4.1887902f),visibility);
+        const auto nameColour = colour565(ruby||finale?255:160+95*std::sin(time),
+            ruby?24+48*pulse:finale?192+63*pulse:160+95*std::sin(time+2.0943951f),
+            ruby?40+48*pulse:finale?112+96*std::sin(time):160+95*std::sin(time+4.1887902f),visibility);
         draw->PushClipRect({origin.x,availableTop},{origin.x+size.x,availableBottom},true);
+        const int shapePixelSize = std::max(1,int(std::round(unit*2)));
+        const float settledCenterY = settledY+nameSize*.5f;
+        const float shapeClearance = std::max(0.f,std::min({center-origin.x,
+            origin.x+size.x-center,settledCenterY-availableTop,availableBottom-settledCenterY}));
+        const float maximumExpansion = 1.24f*(ruby?1.35f:1.f);
+        const float shapeRadius = std::min(size.x*.30f,
+            std::max(0.f,shapeClearance-2*shapePixelSize)/maximumExpansion);
+        if (!finale) {
+            storylandDrawCreditsBeatShapes(center,nameY+nameSize*.5f,shapeRadius,shapePixelSize,
+                elapsed,pulse,credit,shape,[&](int x,int y,int width,int height,uint8_t red,uint8_t green,uint8_t blue) {
+                    draw->AddRectFilled({float(x),float(y)},{float(x+width),float(y+height)},
+                        IM_COL32(red,green,blue,255));
+                });
+        }
         centeredText(draw,pixelFont,nameSize,center,nameY,width,nameColour,entry.name);
         centeredText(draw,ImGui::GetFont(),16*unit,center,nameY+nameSize+10*unit,
             detailWidth,colour565(244,224,255,visibility),entry.contribution);
@@ -252,43 +282,20 @@ private:
                 draw->AddRectFilled({x+column*pixel,nameY+nameSize*.35f+row*pixel},
                     {x+(column+1)*pixel,nameY+nameSize*.35f+(row+1)*pixel},colour565(248,36,56,visibility));
         }
-        drawFireworks(draw,layout);
+        drawFireworks(draw,layout,shape,finale);
         draw->PopClipRect();
-        const std::string count = std::to_string(credit+1)+" / "+std::to_string(std::size(storylandAndroidCredits));
+        const std::string count = std::to_string(credit+1)+" / "+std::to_string(std::size(storylandAndroidCredits)+1);
         centeredText(draw,pixelFont,13*std::max(1.f,std::floor(unit)),origin.x+size.x-40*unit,
             origin.y+size.y-42*unit,64*unit,colour565(176,192,224),count.c_str());
     }
 
-    void drawFireworks(ImDrawList* draw, const StorylandAndroidLayout& layout) const {
-        constexpr float circle = 6.283185307f;
-        constexpr float colours[][3] = {{255,80,80},{80,255,112},{96,144,255},{255,224,80},{208,96,255},{80,240,255}};
-        const float scale = std::min(layout.size.x/480,layout.size.y/270);
-        for(int burst=0;burst<3;++burst) {
-            const float time = elapsed-2.84f-float(burst)*.25f;
-            const ImVec2 origin{layout.origin.x+layout.size.x*(.30f+float(burst)*.19f),
-                layout.origin.y+layout.size.y*(.35f+float(burst%2)*.11f)};
-            if(time>=-.46f && time<0) {
-                const float ascent=1+time/.46f;
-                const float y=layout.origin.y+layout.size.y*.82f+
-                    (origin.y-layout.origin.y-layout.size.y*.82f)*ascent*ascent;
-                draw->AddRectFilled({origin.x-scale,y-8*scale},{origin.x+scale,y},colour565(255,224,80));
-            }
-            if(time<0 || time>=2.1f)continue;
-            const float fade=1-time/2.1f;
-            for(int particle=0;particle<64;++particle) {
-                const uint32_t seed=hash(uint32_t(particle+1)*0x9E3779B9u+uint32_t(credit)*131+uint32_t(burst)*317);
-                if(fade<float((seed>>19)&255)/255 && ((seed>>24)+uint32_t(time*18))%6)continue;
-                const float angle=circle*(float(particle)+float(seed&255)/1024)/64;
-                const float speed=31+float((seed>>16)%49);
-                const float ring=particle%4==0?.7f:1;
-                const float distance=speed*time*ring*(1-std::min(time*.12f,.23f));
-                const float x=std::round(origin.x/scale+std::cos(angle)*distance)*scale;
-                const float y=std::round(origin.y/scale+std::sin(angle)*distance+12*time*time)*scale;
-                const float radius=(fade>.75f&&particle%8==0?3:fade>.3f?2:1)*scale;
-                const auto& colour=colours[(seed>>7)%6];
-                draw->AddRectFilled({x-radius,y-radius},{x+radius,y+radius},colour565(colour[0],colour[1],colour[2],fade));
-            }
-        }
+    void drawFireworks(ImDrawList* draw, const StorylandAndroidLayout& layout,
+        StorylandCreditsShape shape, bool finale) const {
+        storylandDrawCreditsFireworks(layout.origin.x,layout.origin.y,layout.size.x,layout.size.y,
+            elapsed,credit,shape,[&](int x,int y,int width,int height,uint8_t red,uint8_t green,uint8_t blue) {
+                draw->AddRectFilled({float(x),float(y)},{float(x+width),float(y+height)},
+                    IM_COL32(red,green,blue,255));
+            },finale);
     }
 
     static void drawAbout(ImDrawList* draw, const StorylandAndroidLayout& layout, ImFont* pixelFont) {
@@ -300,6 +307,6 @@ private:
         centeredText(draw,ImGui::GetFont(),18*unit,center,layout.origin.y+76*unit,width,
             colour565(244,224,255),STORYLAND_VERSION "\nReigns Studios\nAuthor: spicybung");
         centeredText(draw,ImGui::GetFont(),15*unit,center,layout.origin.y+152*unit,width,
-            colour565(176,192,224),"LCS / VCS resource editing and playback\nGNU General Public License, version 3");
+            colour565(176,192,224),"Edit game files and play LCS / VCS\nGNU General Public License, version 3");
     }
 };

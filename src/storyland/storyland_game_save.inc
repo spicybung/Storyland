@@ -1,5 +1,5 @@
 #include "src/storyland/storyland_user_directories.h"
-#include "src/re/reVCS/services/storyland_army_tolerance.h"
+#include "src/re/reVCS/services/ArmyTolerance.h"
 #include "src/storyland/storyland_game_save_policy.h"
 #include "src/storyland/storyland_save_weapon_table.h"
 
@@ -80,7 +80,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
         bool restoreTurfs=false;
         if(!load) {
             if(gPlayTestRuntime.playerReaction.scriptedDive()||gPlayTestRuntime.playerReaction.holding()) {
-                gStorylandSaveStatus="Finish the paired action or scripted evasive dive before saving.";return false;
+                gStorylandSaveStatus="Wait until the character finishes the current action before saving.";return false;
             }
             if(!storylandCanSaveGame()){gStorylandSaveStatus="Save in free roam, on foot, outside missions and without a wanted level.";return false;}
             if(gPlayTestMissionVm.vcs&&gPlayTestVcsTurfs.gameplay().inCaptureWar()) {
@@ -96,7 +96,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
                 state.environment.radioChanged=true;
             }
             if(!storylandCaptureMissionCrouches(gPlayTestRuntime,state.environment)) {
-                gStorylandSaveStatus="The current crouch animation cannot be captured safely.";return false;
+                gStorylandSaveStatus="Stand up before saving. The current crouch animation cannot be saved.";return false;
             }
             state.environment.statistics=gPlayTestRuntime.statistics;
             auto& e=state.environment;e.x=gPlayerWorldX;e.y=gPlayerWorldY;e.z=gPlayerWorldZ;
@@ -154,7 +154,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             gPlayTestMissionEnvironment.clockResetRequested=false;
             gPlayTestMissionEnvironment.playerSprintEnergy=state.environment.playerSprintEnergy;
             gStorylandSaveStatus=saveNativePs2?"Game saved in LCS PS2 format.":
-                hasCoopState?"Game saved with co-op storage.":"Game saved.";
+                hasCoopState?"Game saved with co-op progress.":"Game saved.";
         } else {
             if(!gPlayTestGameMode||gPlayTestMissionEnvironment.cutscene.loaded||gPlayTestCutsceneActive) {
                 gStorylandSaveStatus="Load from Game mode outside a cutscene.";return false;
@@ -177,7 +177,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             }
             if (nativeCandidate) {
                 if (gPlayTestMissionVm.vcs || nativeCandidate->vcs) {
-                    gStorylandSaveStatus="VCS native player, garage and statistics restoration is not implemented.";
+                    gStorylandSaveStatus="Loading VCS PS2 saves is not supported yet.";
                     return false;
                 }
                 std::vector<int32_t> weapons;
@@ -188,7 +188,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             } else if(relcsPath.empty()) {
                 if(!storyland_save::read(readPath,gPlayTestMissionVm,state,gStorylandSaveStatus))return false;
             } else {
-                if(gPlayTestMissionVm.vcs){gStorylandSaveStatus="reLCS progress requires LCS Game mode.";return false;}
+                if(gPlayTestMissionVm.vcs){gStorylandSaveStatus="Start LCS with Play > Game before importing reLCS progress.";return false;}
                 StorylandRelcsProgress progress;
                 if(!storylandReadRelcsProgress(relcsPath,gPlayTestScm,progress,gStorylandSaveStatus))return false;
                 std::vector<uint32_t> offsets;
@@ -202,7 +202,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
                 state.mission.startRetail(gPlayTestScm.rawBytes(),gPlayTestScm.header().mainScriptOffset,false);
                 state.mission.state=StorylandMissionState::Idle;state.mission.isMissionThread=false;
                 if(!state.program.seedPersistentGlobals(progress.globals,state.mission)) {
-                    gStorylandSaveStatus="Saved LCS globals do not fit the script environment.";return false;
+                    gStorylandSaveStatus="The saved LCS script values do not match the loaded game.";return false;
                 }
                 state.environment.garages=progress.garages;state.vehicles=progress.vehicles;
                 for(const auto& garage:progress.garages) {
@@ -231,7 +231,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
                 gDtzArchive.unpackedBytes(),gStorylandSaveStatus))return false;
             if(!storyland_save::restoreWeaponTable(state,gPlayTestRuntime.weapons,gStorylandSaveStatus))return false;
             if(state.vehicles.size()>gPlayTestRuntime.vehicles.size()) {
-                gStorylandSaveStatus="Saved vehicle pool exceeds this build's capacity.";return false;
+                gStorylandSaveStatus="The saved game has more vehicles than this version of Storyland can load.";return false;
             }
             for(const auto& car:state.vehicles)if(!ensureStorylandPlayTestVehicleModel(car.model)) {
                 gStorylandSaveStatus="Cannot restore saved vehicle model "+std::to_string(car.model)+".";return false;
@@ -246,6 +246,10 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
                     gStorylandSaveStatus="Saved VCS vehicle controls do not match the loaded vehicle model.";
                     return false;
                 }
+                if(!vehicle.validComponentsFor(*definition)) {
+                    gStorylandSaveStatus="Saved vehicle components do not match the loaded vehicle model.";
+                    return false;
+                }
             }
             // Rebuild decoded animation residency before publishing the save.
             // Requests from the state being replaced must not make a restored
@@ -257,7 +261,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
                 uint32_t model=0;
                 const auto& name=state.environment.playerOutfit;
                 if(!gDtzArchive.findModelIdByName(name,model)||model>INT32_MAX) {
-                    gStorylandSaveStatus="Saved VCS clothing does not identify an original pedestrian model.";
+                    gStorylandSaveStatus="The saved VCS outfit does not match a character model in the game files.";
                     return false;
                 }
                 if(!storylandLoadPlayTestCharacterSkin(gDtzArchive,int32_t(model),name,
@@ -285,7 +289,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             }
             // Rebind to the destination before publishing, never to the temporary snapshot.
             if (!state.program.restoreBindings(gPlayTestMissionVm,gPlayTestMissionEnvironment)) {
-                gStorylandSaveStatus="Saved script execution does not match the loaded game. The current session was not replaced.";
+                gStorylandSaveStatus="The saved scripts do not match the loaded game. Your current game is unchanged.";
                 return false;
             }
             state.mission.environment=&gPlayTestMissionEnvironment;
@@ -294,6 +298,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             for(auto& generator:state.environment.carGenerators)generator.spawnedSlot=-1;
             stopStorylandMissionPassedTune(false);
             resetStorylandBuildingSwaps();
+            gStorylandGameScenePending=true;
             gPlayTestMissionEnvironment=std::move(state.environment);
             gMultiplayer.setFriendlyFire(gPlayTestMissionEnvironment.coopFriendlyFire);
             gPlayTestNativeCutscene.discard(gPlayTestMissionEnvironment);
@@ -349,12 +354,14 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             r.pedestrianContactPlayerVelocity={};r.nextVehiclePedContactIdentity=1;
             r.playerLastGunshotTime=-1000;r.playerLastGunshotPosition={};
             r.playerCorpseBlood={};r.bloodSplatSequence=0;r.roadSkids.clear();
+            r.roadSkidTrails.clear();r.snowFootprints.clear();r.playerSnowFootsteps={};
             r.tyreBloodContacts.clear();
             for(auto& entry:r.missionCombat) {
                 entry.second.corpseBlood={};entry.second.bulletReaction={};entry.second.vehicleContact={};
             }
             r.equalizerScope=false;r.equalizerScopeHeld=false;
             r.pcGrabHeld=false;r.pcCancelAim=false;r.combatControlWeapon=-1;
+            r.pcGrabCharge=false;r.pcGrabQuickStrike=false;r.pcGrabBodyStrike=false;
             r.playerFall={};
             r.playerJetSkiFall={};r.playerJetSkiFallActive=false;
             r.vehiclePhysicsError.clear();
@@ -389,7 +396,7 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             r.entryTransition=-1;r.entryFade=0;r.entryNeedsLeave=false;r.verticalSpeed=0;
             storylandResetPlayerSprint(r);
             r.wastedActive=false;r.busted=false;r.playerDeathTime=0;r.respawnFade=0;r.crime={};r.crime.vcs=gPlayTestMissionVm.vcs;
-            r.targetedPed=-1;r.shotTraces.clear();r.projectiles.clear();r.vcsSniperBullets={};r.waterCannons={};r.particles.clear();r.effects.clear();r.soundEvents.clear();
+            r.targetedPed=-1;r.targetedDriverIdentity=0;r.shotTraces.clear();r.projectiles.clear();r.vcsSniperBullets={};r.waterCannons={};r.particles.clear();r.effects.clear();r.soundEvents.clear();
             r.sniperTraceActive=false;r.drunkMovementHistory={};
             r.playerLastShotTime=-1000.0f;r.playerMelee={};
             r.livePaths=gDtzArchive.nativeWorld().paths;r.appliedRoadChanges=0;
@@ -454,8 +461,8 @@ static bool storylandGameSaveSlot(int slot,bool load,const std::filesystem::path
             gPlayerCameraLastTick=0;
             gNativeTrafficLastTick=storylandFrameTimeSeconds();
             gStorylandSaveStatus=gStorylandPs2Session?
-                "Loaded LCS PS2 progress, player rewards, garages and statistics. MAIN is restarting from persistent variables; saves remain in PS2 format.":relcsPath.empty()?"Game loaded.":
-                "Imported reLCS garages, supported stored cars, script progress, statistics, last completed mission, money and clock. LCS MAIN restarts; this profile does not restore weapons or running entity pools.";
+                "Loaded LCS PS2 progress, player rewards, garages and statistics. Game scripts restart using the saved progress. Future saves use PS2 format.":relcsPath.empty()?"Game loaded.":
+                "Imported reLCS garages, supported stored cars, mission progress, statistics, money and time. Game scripts restart using this progress. Weapons and other active game objects are not restored.";
         }
         gPlayTestMissionEnvironment.saveMenuRequested=false;gPlayTestMissionEnvironment.saveGameFinished=true;
         return true;
@@ -509,7 +516,7 @@ static void storylandFindSave() {
         gStorylandPs2Slots = std::move(slots);
         gStorylandSaveStatus = gStorylandPs2Slots.empty()
             ? "No supported LCS or VCS saves were found on this card."
-            : "PS2 saves verified. Expand a save below to load it. VCS restoration is not available yet.";
+            : "PS2 saves checked. Expand an LCS save below to load it. Loading VCS saves is not supported yet.";
     } catch (const std::exception& error) {
         gStorylandSaveStatus = error.what();
     }
@@ -549,7 +556,7 @@ static void storylandDrawSaveSlots() {
             ImGui::PopID();
         }
         if(!gPlayTestMissionVm.vcs) {
-            ImGui::TextWrapped("reLCS import: garages, supported stored cars, script progress, statistics, money and time. Original files are kept.");
+            ImGui::TextWrapped("Import garages, supported stored cars, mission progress, statistics, money and time from a reLCS save. The original save file is kept.");
             if(ImGui::Button("Import reLCS progress...")) {
                 const auto selected=openFileDialog(L"reLCS PC saves\0*.b\0All files\0*.*\0");
                 if(!selected.empty())storylandGameSaveSlot(1,true,std::filesystem::path(selected));
@@ -564,7 +571,7 @@ static void storylandDrawSaveSlots() {
                     gStorylandPs2Slots = card.open(std::filesystem::path(selected));
                     gStorylandSaveStatus = gStorylandPs2Slots.empty()
                         ? "No supported LCS or VCS saves were found on this card."
-                        : "Card read successfully. Game-state restoration from PS2 saves is not available yet.";
+                        : "Memory card opened. Expand an LCS save below to load it. Loading VCS saves is not supported yet.";
                 } catch (const std::exception& error) {
                     gStorylandSaveStatus = error.what();
                 }
@@ -576,10 +583,10 @@ static void storylandDrawSaveSlots() {
             if (ImGui::TreeNode(slot.name.c_str())) {
                 ImGui::Text("%s PS2", slot.vcs ? "VCS" : "LCS");
                 ImGui::TextUnformatted(slot.directory.c_str());
-                ImGui::TextUnformatted("Save checksum passed");
+                ImGui::TextUnformatted("Saved game file checked");
                 if (!slot.vcs && ImGui::Button("Load LCS PS2 save"))
                     storylandGameSaveSlot(1, true, {}, {}, &slot);
-                if (!slot.vcs && ImGui::Button("Inspect converted LCS state")) {
+                if (!slot.vcs && ImGui::Button("View LCS save details")) {
                     try {
                         const auto converted = storyland_ps2_save::convertLcs(slot);
                         std::string frames;
@@ -594,14 +601,14 @@ static void storylandDrawSaveSlots() {
                                 const auto restored = storyland_ps2_save::restoreLcsThread(thread, scm, converted.mainSize);
                                 count += restored.functionFrames.size();
                             }
-                            frames = " Converted " + std::to_string(count) + " saved function frames.";
+                            frames = " Read " + std::to_string(count) + " saved script calls.";
                         }
-                        gStorylandSaveStatus = "Decoded " + std::to_string(converted.threads.size()) +
-                            " native threads, " + std::to_string(converted.garages.size()) +
+                        gStorylandSaveStatus = "Read " + std::to_string(converted.threads.size()) +
+                            " scripts, " + std::to_string(converted.garages.size()) +
                             " garages and " + std::to_string(converted.statistics.size()) +
                             " statistics. Money: " + std::to_string(converted.player.money) +
                             ". Last mission: " + converted.lastMission +
-                            "." + frames + " This inspection does not replace the running game.";
+                            "." + frames + " Viewing these details does not change the running game.";
                     } catch (const std::exception& error) {
                         gStorylandSaveStatus = error.what();
                     }

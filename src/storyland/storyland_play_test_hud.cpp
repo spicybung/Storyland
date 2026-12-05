@@ -1,12 +1,17 @@
+#include "src/storyland/storyland_vehicle_driver_aim.h"
+#include "src/leeds/leeds_dtz_artwork.h"
 #include "src/storyland/storyland_ui_glow.h"
+#include "src/storyland/storyland_hud_fade_imgui.h"
+#include "src/storyland/storyland_gps_overlay.h"
+#include "src/storyland/storyland_mission_gps.h"
 #include "src/storyland/storyland_mission_radar.h"
 #include "src/storyland/storyland_player_restart.h"
 #include "src/storyland/storyland_play_test_hud.h"
 #include "src/storyland/storyland_loading_screens.h"
 #include "src/storyland/storyland_inverted_map.h"
 #include "src/storyland/storyland_play_test_camera.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_pickup_presentation.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_host_queries.h"
+#include "src/re/reLCS2/control/PickupPresentation.h"
+#include "src/re/reLCS2/core/HostQueries.h"
 #include "src/storyland/storyland_play_test_weapons.h"
 #include "src/leeds/leeds_native_texture.h"
 #include "src/storyland/storyland_hud_geometry.h"
@@ -16,8 +21,8 @@
 #include "src/storyland/storyland_hud_names.h"
 #include "src/storyland/storyland_script_corona.h"
 #include "src/storyland/storyland_gxt.h"
-#include "src/re/reVCS/runtime/storyland_vcs_clock_event.h"
-#include "src/re/reVCS/hud/storyland_vcs_hud_components.h"
+#include "src/re/reVCS/runtime/ClockEvent.h"
+#include "src/re/reVCS/hud/HUDComponents.h"
 #include <imgui.h>
 #include <algorithm>
 #include <array>
@@ -201,18 +206,30 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
     const std::vector<std::wstring>& looseCandidates) {
     const bool vcs=archive.gameVariant()==StorylandDtzGameVariant::Vcs;
     auto hudCandidates=looseCandidates;
+    const auto lcsPspScreens=!vcs&&archive.isPsp()?storylandLcsPspScreenFiles(archive.sourcePath()):
+        std::map<std::string,std::filesystem::path>{};
+    // These dictionaries contain script-named pictures, including the three island transitions.
+    for(const auto& item:lcsPspScreens) {
+        if(item.first.rfind("loadsc",0)==0&&storylandLoadingArtworkOrder(item.first).second>3)continue;
+        if(std::find(hudCandidates.begin(),hudCandidates.end(),item.second.wstring())==hudCandidates.end())
+            hudCandidates.push_back(item.second.wstring());
+    }
     if(vcs&&!archive.sourcePath().empty()) {
-        const auto folder=std::filesystem::path(archive.sourcePath()).parent_path();
-        std::vector<std::filesystem::path> roots{folder};
-        const auto name=lowerHudName(folder.filename().string());
-        if(name=="ps2"||name=="psp")roots.push_back(folder.parent_path());
-        for(const auto& root:roots) {
-            // SLUS_215.90 1067F4..10680C loads cdrom0:/RUNDATA/EMPHUD.XTX.
-            const auto runtime=findHudDirectoryEntry(root,"rundata",true);
-            if(runtime.empty())continue;
-            const auto file=findHudDirectoryEntry(runtime,"emphud.xtx",false);
+        auto folder=std::filesystem::path(archive.sourcePath()).parent_path();
+        const auto addCandidate=[&](const std::filesystem::path& directory) {
+            if(directory.empty())return;
+            const auto file=findHudDirectoryEntry(directory,"emphud.xtx",false);
             if(!file.empty()&&std::find(hudCandidates.begin(),hudCandidates.end(),file.wstring())==hudCandidates.end())
                 hudCandidates.push_back(file.wstring());
+        };
+        // GAME.DTZ can reside in RUNDATA itself or in RUNDATA/PSP. In both
+        // layouts EMPHUD.XTX is a sibling of the platform directory.
+        for(unsigned level=0;level<3&&!folder.empty();++level) {
+            addCandidate(folder);
+            addCandidate(findHudDirectoryEntry(folder,"rundata",true));
+            const auto parent=folder.parent_path();
+            if(parent==folder)break;
+            folder=parent;
         }
     }
     // A new run can reuse the decoded HUD when every contributing source matches.
@@ -308,7 +325,7 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
         if(stem.find("font")!=std::string::npos||role=="font1"||role=="font2"||role=="font3"||
             role=="fancytext"||role=="gametext"||name=="bigtext"||name=="pagertext")++fontSprites;
         if(stem.find("menu")!=std::string::npos||stem=="emphud")++menuSprites;
-        if(stem.find("loadsc")==0||stem.find("splash")==0) {sprites.emplace("splash:"+stem,pixels);++splashSprites;}
+        if(stem.find("loadsc")==0||stem.find("splash")==0||lcsPspScreens.count(stem)) {sprites.emplace("splash:"+stem,pixels);++splashSprites;}
         if(origin=="GAME.DTZ:particle")sprites.emplace("particle:"+name,pixels);
         const bool existingRole=sprites.count(role)!=0;
         sprites.emplace(name,pixels);
@@ -372,7 +389,8 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
                 }
             }
             if(role!="bar_inside1dark"&&role!="bar_inside2dark"&&sprites.count(name)&&(role.empty()||sprites.count(role))&&
-                (tile<0||radarTiles.count(tile))&&!nativeWeaponMissing&&!nativeRoleMissing)continue;
+                (tile<0||radarTiles.count(tile))&&!nativeWeaponMissing&&!nativeRoleMissing&&
+                (!lcsPspScreens.count(dictionary)||sprites.count("splash:"+dictionary)))continue;
             // Check before decode allocates its RGBA output.
             if(entries[index].width<4||entries[index].height<4||entries[index].width>2048||entries[index].height>2048)continue;
             RgbaImage image;std::string error;
@@ -384,7 +402,7 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
         const auto path = std::filesystem::path(candidate);
         const auto name = lowerHudName(path.stem().string());
         if(!storylandHudDictionaryWanted(name)&&!weaponDictionaries.count(name)&&name.find("loadsc")!=0&&
-            name.find("splash")!=0&&name!="emphud")continue;
+            name.find("splash")!=0&&name!="emphud"&&!lcsPspScreens.count(name))continue;
         LeedsTextureArchive textures; std::string error;
         if (textures.loadFromFile(candidate, LeedsPlatform::Auto, error))
             absorb(textures, path.filename().string());
@@ -416,14 +434,14 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
     {
         // Both GTA Stories games ship their gun flashes in GAME.DTZ's native
         // particle dictionary; they are not just VCS HUD sprites.
-        const std::set<std::string> particleNames{"triangle16","muzzleflash","muzzleflashback",
+        const std::set<std::string> particleNames{"triangle16","muzzleflash","muzzleflashback","beastie",
             "gunflash1","gunflash2","gunflash3","gunflash4","flame1","flame2","flame3","flame4","flame5",
-            "coronastar","corona","coronaring","shad_exp","shad_car","shad_bike","shad_ped","headlight_single",
+            "coronastar","corona","coronaring","coronaringa","shad_exp","shad_car","shad_bike","shad_ped","headlight_single",
             "explo01","explo02","explo03","explo04","explo05","explo06",
             "smokeii_3","smoke1","smoke2","smoke3","smoke4","smoke5",
             "cloudmasked","collisionsmoke",
             "rubber1","rubber2","rubber3","rubber4","rubber5",
-            "blood","bloodpool_64","bloodsplat2","skid","gameleaf01_64","gameleaf02_64",
+            "blood","bloodpool_64","bloodsplat2","skid","particleskid","gameleaf01_64","gameleaf02_64",
             "newspaper01_64","newspaper02_64",
             "boatwake2","raindrop4","rainsmall",
             "splash1","splash2","splash3","splash4","splash5","splash_up1","splash_up2",
@@ -431,6 +449,13 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
             "dollar","zonewhite64","xv_white_sl","ringborderblur"};
         for(auto& texture:storylandFindNativeDictionaryTextures(data,vcs,"particle",particleNames))
             store(texture.name,std::move(texture.image),"GAME.DTZ:particle");
+        // The shipped particle dictionary calls this raster particleskid;
+        // the road-mark renderer and PC artwork use the skid role.
+        const auto skid=sprites.find("particle:particleskid");
+        if(skid!=sprites.end()) {
+            sprites.emplace("particle:skid",skid->second);
+            sprites.emplace("skid",skid->second);
+        }
         for(const auto* name:{"zonewhite64","xv_white_sl","ringborderblur"}) {
             if(sprites.count(name))continue;
             RgbaImage image;
@@ -440,15 +465,16 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
     }
     std::set<size_t> compressedOffsets;
     std::set<uint32_t> nativeDictionaries;
-    for (const size_t header : (vcs?std::array<size_t,2>{0xE0,0xFC}:
-        std::array<size_t,2>{0xD4,0xDC})) {
+    const auto artworkHeaders = storylandDtzArtworkHeaders(archive);
+    for (const uint32_t header : {artworkHeaders.menu, artworkHeaders.fonts}) {
         const uint32_t pointer=hudU32(data,header);
         if(!pointer || pointer>=data.size()||!compressedOffsets.insert(pointer).second)continue;
         std::vector<uint8_t> unpacked;
         if(!inflateHudResource(data,pointer,unpacked))continue;
         LeedsTextureArchive textures;std::string error;
-        if(textures.loadFromMemory(unpacked,LeedsPlatform::Ps2,error,L"GAME.DTZ:CHK")) {
-            const bool fontDictionary=header==(vcs?0xFCu:0xDCu);
+        const auto platform=archive.isPsp()?LeedsPlatform::Psp:LeedsPlatform::Ps2;
+        if(textures.loadFromMemory(unpacked,platform,error,L"GAME.DTZ:CHK")) {
+            const bool fontDictionary=header==artworkHeaders.fonts;
             absorb(textures,fontDictionary?"GAME.DTZ:fonts.chk":"GAME.DTZ:menu.chk",false,
                 fontDictionary?(vcs?"fsfonts":"fonts"):nullptr);
         }
@@ -501,7 +527,8 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
                     std::vector<uint8_t> inflated;
                     if (!inflateHudResource(data, offset, inflated)) continue;
                     LeedsTextureArchive textures; std::string error;
-                    if (textures.loadFromMemory(inflated, LeedsPlatform::Ps2, error, L"GAME.DTZ:HUD"))
+                    const auto platform=archive.isPsp()?LeedsPlatform::Psp:LeedsPlatform::Ps2;
+                    if (textures.loadFromMemory(inflated, platform, error, L"GAME.DTZ:HUD"))
                         absorb(textures,resourceName,false,resourceName.c_str());
                 }
             }
@@ -557,7 +584,8 @@ void StorylandRetailHudAssets::load(const StorylandDtzArchive& archive,
         ++candidates;
         std::vector<uint8_t> bytes(data.begin() + offset, data.begin() + offset + length);
         LeedsTextureArchive textures; std::string error;
-        if (textures.loadFromMemory(bytes, LeedsPlatform::Ps2, error, L"GAME.DTZ:HUD"))
+        const auto platform=archive.isPsp()?LeedsPlatform::Psp:LeedsPlatform::Ps2;
+        if (textures.loadFromMemory(bytes, platform, error, L"GAME.DTZ:HUD"))
             absorb(textures, "GAME.DTZ",true);
     }
     bindNumbers();
@@ -658,19 +686,245 @@ static void drawVcsMissionRadarTrace(ImDrawList* draw,ImVec2 point,uint8_t exten
     draw->Flags=flags;
 }
 
-void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
+static std::vector<const StorylandMissionEnvironment::RadarBlip*> storylandOrderedHudBlips(
+        const StorylandMissionEnvironment* mission,bool vcs) {
+    std::vector<const StorylandMissionEnvironment::RadarBlip*> radarBlips;
+    if(mission) {
+        radarBlips.reserve(mission->radarBlips.size());
+        for(const auto& blip:mission->radarBlips)radarBlips.push_back(&blip);
+        if(!vcs) {
+            const auto pass=[](const auto* blip) {
+                using Entity=StorylandMissionEnvironment::BlipEntity;
+                const bool coordinate=blip->entity==Entity::Coordinate||blip->entity==Entity::ContactPoint;
+                return storylandLcsRadarBlipPass(coordinate,blip->sprite);
+            };
+            std::stable_sort(radarBlips.begin(),radarBlips.end(),
+                [&](const auto* first,const auto* second){return pass(first)<pass(second);});
+        }
+    }
+    return radarBlips;
+}
+
+void storylandDrawPauseMap(ImDrawList* draw,StorylandPlayTestRuntime& runtime,
+        const StorylandNativePaths& paths,const std::vector<StorylandNativeTrafficActor>& pedestrians,
+    const StorylandNativePoint& player,float heading,bool vcs,
+        const StorylandRetailHudAssets* retailHud,StorylandMissionEnvironment* mission,bool invertedMap,
+        ImVec2 first,ImVec2 last,bool showPlayer,bool allowPointer,bool authorBounds) {
+    if(!mission||!retailHud||retailHud->radarGrid<=0||retailHud->radarTileSize<=0)return;
+    const auto size=ImGui::GetIO().DisplaySize;
+    const float side=std::min(last.x-first.x,last.y-first.y);
+    if(side<=0||size.x<=0||size.y<=0)return;
+    const ImVec2 top((first.x+last.x-side)*.5f,(first.y+last.y-side)*.5f);
+    const ImVec2 bottom(top.x+side,top.y+side);
+    const bool gpsEnabled=runtime.extendedAndSaFeatures&&showPlayer;
+    const bool gpsVisible=storylandGpsVehicleVisible(runtime.occupiedVehicle,runtime.vehicleAction,
+        runtime.transitionVehicle,runtime.vehicleTransitionPrepared,runtime.vehiclePhase.phase);
+    const bool stadiumRadar=vcs?mission->playerInStadium:mission->lcsExtendedWorld.playerInStadium;
+    const auto radarBlips=storylandOrderedHudBlips(mission,vcs);
+    const auto sprite=[&](const std::string& role,ImVec2 pos,ImVec2 extent,
+            ImVec2 uv0=ImVec2(0,0),ImVec2 uv1=ImVec2(1,1),ImU32 tint=IM_COL32_WHITE) {
+        const auto texture=storylandRetailSpriteTexture(retailHud,role);
+        if(!texture)return false;
+        draw->AddImage(texture,pos,ImVec2(pos.x+extent.x,pos.y+extent.y),uv0,uv1,tint);
+        return true;
+    };
+    const int grid=retailHud->radarGrid;
+    const float minimum=retailHud->radarWorldMinimum;
+    const float span=retailHud->radarTileSize*float(grid);
+    const float zoom=std::clamp(runtime.pauseMapZoom,1.0f,8.0f);
+    const auto project=[&](const StorylandNativePoint& point) {
+        return ImVec2(top.x+side*.5f+storylandInvertedMapHorizontal(
+            float((double(point.x)-minimum-span*.5-runtime.pauseMapPanX)/span*side*zoom),invertedMap),
+            top.y+side*.5f-float((double(point.y)-minimum-span*.5-runtime.pauseMapPanY)/span*side*zoom));
+    };
+    const auto inside=[&](const ImVec2& point) {
+        return std::isfinite(point.x)&&std::isfinite(point.y)&&point.x>=top.x&&point.x<=bottom.x&&
+            point.y>=top.y&&point.y<=bottom.y;
+    };
+    if(allowPointer && (vcs || gpsEnabled) && !stadiumRadar && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && inside(ImGui::GetIO().MousePos)) {
+        auto& target=runtime.pauseMapWaypoint;
+        target.cursorX=std::clamp((ImGui::GetIO().MousePos.x-top.x)*2.0f/side-1.0f,-1.0f,1.0f);
+        target.cursorY=std::clamp((ImGui::GetIO().MousePos.y-top.y)*2.0f/side-1.0f,-1.0f,1.0f);
+        storylandTogglePauseMapWaypoint(target,minimum,span,zoom,
+            runtime.pauseMapPanX,runtime.pauseMapPanY,invertedMap);
+    }
+    draw->AddRectFilled(top,bottom,stadiumRadar?IM_COL32(204,204,204,255):IM_COL32(20,28,34,255));
+    draw->PushClipRect(top,bottom,true);
+    if(!stadiumRadar)for(const auto& tile:retailHud->radarTiles) {
+        const float width=side/float(grid)*zoom;
+        const StorylandNativePoint corner{minimum+float(tile.first%grid)*retailHud->radarTileSize,
+            minimum+float(grid-tile.first/grid)*retailHud->radarTileSize,0};
+        const ImVec2 projected=project(corner);
+        const ImVec2 cornerOnScreen=invertedMap?ImVec2(projected.x-width,projected.y):projected;
+        sprite(tile.second,cornerOnScreen,ImVec2(width,width),
+            invertedMap?ImVec2(1,0):ImVec2(0,0),
+            invertedMap?ImVec2(0,1):ImVec2(1,1));
+    }
+    const auto gpsDestination=storylandResolveMissionGpsDestination(runtime.pauseMapWaypoint,
+        mission,player,runtime.missionRoutesEnabled,vcs);
+    runtime.gpsRoute.update(paths, player, gpsDestination, gpsEnabled,
+        mission ? &mission->roadChanges : nullptr);
+    if(gpsEnabled && gpsVisible && gpsDestination.active && !stadiumRadar) {
+        const auto& points=runtime.gpsRoute.points();
+        const float width=std::clamp(side/280.0f,1.0f,3.0f);
+        for(size_t index=1;index<points.size();++index) {
+            const auto first=project(points[index-1]);
+            const auto second=project(points[index]);
+            if(!std::isfinite(first.x)||!std::isfinite(first.y)||
+               !std::isfinite(second.x)||!std::isfinite(second.y))continue;
+            draw->AddLine(first,second,storylandGpsOutlineColor(vcs),width+2.0f);
+            draw->AddLine(first,second,storylandGpsRouteColor(vcs),width);
+        }
+    }
+    if(showPlayer&&!stadiumRadar) {
+        const size_t count=std::min(pedestrians.size(),runtime.pedestrians.size());
+        for(size_t index=0;index<count;++index) {
+            if(!storylandShowInfectedBlip(runtime.pedestrians[index]))continue;
+            const auto point=project(pedestrians[index].position);
+            if(inside(point))draw->AddCircleFilled(point,std::clamp(side*.006f,2.0f,4.0f),storylandInfectedBlipColor);
+        }
+    }
+    const bool pauseWide=size.x/size.y>1.5f;
+    const ImVec2 pauseScale(size.x/480.0f,size.y/272.0f);
+    for(const auto* item:radarBlips) {
+        const auto& blip=*item;
+        if(!storylandMissionRadarTraceDisplayed(*mission,blip,vcs,true))continue;
+        StorylandNativePoint position;
+        if(!storylandMissionBlipPosition(*mission,blip,position,vcs))continue;
+        const auto point=project(storylandRadarBlipPoint(*mission,blip,position,true));
+        if(!inside(point))continue;
+        auto rgba=storylandMissionRadarTint(blip,vcs);
+        const ImU32 tint=IM_COL32(rgba[0],rgba[1],rgba[2],rgba[3]);
+        const char* name=storylandRadarSpriteName(vcs,blip.sprite);
+        const auto nativeHalf=storylandLcsRadarSpriteHalfSize(pauseWide);
+        const ImVec2 extent(vcs?12*pauseScale.x:2*nativeHalf[0]*pauseScale.x,
+            vcs?12*pauseScale.y:2*nativeHalf[1]*pauseScale.y);
+        const bool drawn=blip.sprite>0&&*name&&sprite(name,
+            ImVec2(point.x-extent.x*.5f,point.y-extent.y*.5f),extent,
+            ImVec2(0,0),ImVec2(1,1),tint);
+        if(drawn||(!vcs&&blip.sprite>0))continue;
+        rgba=storylandMissionBlipColor(blip.color,blip.bright,vcs);
+        rgba[3]=255;
+        const auto height=storylandRadarHeight(position.z,storylandRadarMapPlayer(*mission).z);
+        if(vcs)drawVcsMissionRadarTrace(draw,point,uint8_t(blip.scale),height,rgba,
+            ImVec2(size.x/480,size.y/272),size.x/size.y>1.5f);
+        else drawLcsMissionRadarTrace(draw,point,int16_t(blip.scale),height,rgba,pauseScale,pauseWide);
+    }
+    if(runtime.mapCollectibleLayer>=0&&runtime.mapCollectibleLayer<3) {
+        const int layer=runtime.mapCollectibleLayer;
+        // Retail MAIN registers completed jumps/rampages/balloons in
+        // layers0/1/2; the pause-map selector displays one layer.
+        const char* name=storylandVcsRadarSpriteName(48+layer);
+        for(const auto& position:mission->toggleableRadarBlips[size_t(layer)]) {
+            const auto point=project({position[0],position[1],0});
+            if(!inside(point))continue;
+            if(!sprite(name,ImVec2(point.x-8,point.y-8),ImVec2(16,16)))
+                draw->AddCircleFilled(point,4,IM_COL32_WHITE,12);
+        }
+    }
+    if((vcs || gpsEnabled) && runtime.pauseMapWaypoint.active) {
+        const auto target=project({runtime.pauseMapWaypoint.x,runtime.pauseMapWaypoint.y,0});
+        if(inside(target)) {
+            const float marker=std::max(4.0f,side*.018f);
+            draw->AddCircleFilled(target,marker+2.0f,IM_COL32(90,10,55,255),16);
+            draw->AddCircleFilled(target,marker,IM_COL32(255,199,55,255),16);
+        }
+    }
+    auto mapPlayer=storylandRadarMapPlayer(*mission);
+    if(!vcs&&stadiumRadar) {mapPlayer.x=-1302.530029296875f;mapPlayer.y=1332.8499755859375f;}
+    const auto point=project(mapPlayer);
+    if(showPlayer&&inside(point)&&!vcs) {
+        const uint32_t pauseMilliseconds=uint32_t(uint64_t(ImGui::GetTime()*1000.0));
+        if(mission->lcsRadarBlink.update(pauseMilliseconds)) {
+            const float worldHeading=heading*.0174532925199433f;
+            const float nativeHeading=std::atan2(-std::cos(worldHeading),std::sin(worldHeading));
+            const unsigned index=storylandLcsPausePlayerSprite(nativeHeading);
+            const char* name=storylandLcsRadarSpriteName(int(index)+54);
+            const float halfWidth=float(int(storylandLcsRadarHorizontal(16.0f,pauseWide)))*pauseScale.x;
+            const float halfHeight=16.0f*pauseScale.y;
+            const ImVec2 origin(point.x-halfWidth,point.y-halfHeight),extent(2*halfWidth,2*halfHeight);
+            const ImVec2 uv0(invertedMap?1.0f:0.0f,0),uv1(invertedMap?0.0f:1.0f,1);
+            sprite(name,ImVec2(origin.x+pauseScale.x,origin.y+pauseScale.y),extent,uv0,uv1,
+                IM_COL32(0,0,0,209));
+            sprite(name,origin,extent,uv0,uv1,IM_COL32(255,255,255,209));
+        }
+    } else if(showPlayer&&inside(point)) {
+        const float marker=std::clamp(side*.04f,6.0f,14.0f);
+        draw->AddCircleFilled(point,marker*.4f,IM_COL32(255,210,235,255),16);
+        const ImVec2 tip(point.x-marker*.25f,point.y+marker*.25f);
+        const ImVec2 base(point.x-marker*1.35f,point.y+marker*1.35f);
+        const ImVec2 normal(marker*.38f,marker*.38f);
+        draw->AddTriangleFilled(tip,ImVec2(base.x-normal.x,base.y-normal.y),
+            ImVec2(base.x+normal.x,base.y+normal.y),IM_COL32(110,15,72,255));
+        const ImVec2 inner(point.x-marker*.48f,point.y+marker*.48f);
+        draw->AddTriangleFilled(inner,ImVec2(base.x-normal.x*.65f,base.y-normal.y*.65f),
+            ImVec2(base.x+normal.x*.65f,base.y+normal.y*.65f),IM_COL32(255,165,216,255));
+        const float textHeight=std::clamp(side*.055f,9.0f,18.0f);
+        const auto textSize=storylandMeasurePlayTestText(retailHud,"You Are Here",textHeight,0,"gametext");
+        const float labelRight=std::max(top.x+2.0f,bottom.x-textSize.x-2.0f);
+        const ImVec2 label(std::clamp(base.x-marker*4.0f,top.x+2.0f,labelRight),
+            std::clamp(base.y+2.0f,top.y+2.0f,std::max(top.y+2.0f,bottom.y-textHeight)));
+        storylandDrawPlayTestText(draw,retailHud,ImVec2(label.x+1,label.y+1),IM_COL32(75,0,38,255),
+            "You Are Here",textHeight,0,"gametext");
+        storylandDrawPlayTestText(draw,retailHud,label,IM_COL32(255,188,225,255),
+            "You Are Here",textHeight,0,"gametext");
+    }
+    if((vcs || gpsEnabled) && !stadiumRadar) {
+        const ImVec2 cursor(top.x+(runtime.pauseMapWaypoint.cursorX+1.0f)*side*.5f,
+            top.y+(runtime.pauseMapWaypoint.cursorY+1.0f)*side*.5f);
+        const float arm=std::clamp(side*.022f,4.0f,9.0f);
+        draw->AddLine(ImVec2(cursor.x-arm,cursor.y),ImVec2(cursor.x+arm,cursor.y),IM_COL32(20,20,20,255),3.0f);
+        draw->AddLine(ImVec2(cursor.x,cursor.y-arm),ImVec2(cursor.x,cursor.y+arm),IM_COL32(20,20,20,255),3.0f);
+        draw->AddLine(ImVec2(cursor.x-arm,cursor.y),ImVec2(cursor.x+arm,cursor.y),IM_COL32_WHITE,1.0f);
+        draw->AddLine(ImVec2(cursor.x,cursor.y-arm),ImVec2(cursor.x,cursor.y+arm),IM_COL32_WHITE,1.0f);
+    }
+    draw->PopClipRect();
+    draw->AddRect(top,bottom,IM_COL32(244,112,196,255),0,0,2);
+    if(gpsEnabled && gpsVisible && gpsDestination.active && !runtime.gpsRoute.status().empty()) {
+        const float height=std::clamp(side*.042f,10.0f,16.0f);
+        const ImVec2 label(top.x+6.0f,bottom.y-height-5.0f);
+        storylandDrawPlayTestText(draw,retailHud,ImVec2(label.x+1.0f,label.y+1.0f),
+            IM_COL32(30,10,20,255),runtime.gpsRoute.status().c_str(),height,side-12.0f,"gametext");
+        storylandDrawPlayTestText(draw,retailHud,label,IM_COL32(255,185,210,255),
+            runtime.gpsRoute.status().c_str(),height,side-12.0f,"gametext");
+    }
+    if(vcs && runtime.pauseMapWaypoint.legend) {
+        const float scale=std::clamp(size.y/480.0f,.6f,1.4f);
+        const float line=17.0f*scale, x=authorBounds?first.x+8.0f*scale:8.0f*scale,
+            y=authorBounds?first.y+8.0f*scale:43.0f*scale;
+        const float width=std::min(size.x*.42f,140.0f*scale);
+        draw->AddRectFilled(ImVec2(x,y),ImVec2(x+width,y+line*6.0f),IM_COL32(10,10,18,220));
+        const char* items[]={"You Are Here","Target","Mission blips","Unique jumps","Rampages","Balloons"};
+        const ImU32 colors[]={IM_COL32(255,188,225,255),IM_COL32(255,199,55,255),IM_COL32_WHITE,
+            IM_COL32_WHITE,IM_COL32_WHITE,IM_COL32_WHITE};
+        for(int index=0;index<6;++index) {
+            draw->AddCircleFilled(ImVec2(x+8*scale,y+(index+.5f)*line),3*scale,colors[index],10);
+            storylandDrawPlayTestText(draw,retailHud,ImVec2(x+16*scale,y+index*line),colors[index],
+                items[index],12*scale,std::max(1.0f,width-18*scale),"gametext");
+        }
+    }
+}
+
+void storylandDrawPlayTestHud(StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
     const std::vector<StorylandNativeTrafficActor>& pedestrians,const std::vector<StorylandNativeTrafficActor>& cars,
     const StorylandNativePoint& player,float heading,float cameraYaw,bool vcs,bool debugMenuOpen,bool cutsceneActive,
     const StorylandRetailHudAssets* retailHud,StorylandMissionEnvironment* mission,const StorylandStoriesCamera* camera,float cinematicViewportTop,
-    bool invertedMap,StorylandRadarOverlay radarOverlay,const StorylandPcHelpBindings* helpBindings) {
+    bool invertedMap,StorylandRadarOverlay radarOverlay,const StorylandPcHelpBindings* helpBindings,int activeMission) {
     const auto size=ImGui::GetIO().DisplaySize;
     if(size.x<240||size.y<180) return;
     auto* draw=ImGui::GetForegroundDrawList();
+    const bool gpsEnabled = runtime.extendedAndSaFeatures;
+    const bool gpsVisible = storylandGpsVehicleVisible(runtime.occupiedVehicle, runtime.vehicleAction,
+        runtime.transitionVehicle, runtime.vehicleTransitionPrepared, runtime.vehiclePhase.phase);
+    const bool scriptedCamera=mission&&(mission->camera.active||mission->camera.cutsceneOwned||
+        mission->camera.transitioning||mission->camera.transitionPending||mission->cutscene.playing);
+    const float cameraHudOpacity=runtime.missionHudCameraFade.update(runtime.extendedAndSaFeatures,
+        activeMission,scriptedCamera,runtime.elapsed);
     const ImU32 accent=vcs?IM_COL32(244,112,196,255):IM_COL32(124,178,225,255);
     const float left=22;
     const bool retailCutsceneHudSuppressed = cutsceneActive ||
         (mission && (mission->widescreen || mission->cutscene.playing));
-    if(!retailCutsceneHudSuppressed && runtime.playerRestart.active()) {
+    if(!runtime.pauseMenu && !retailCutsceneHudSuppressed && runtime.playerRestart.active()) {
         const auto presentation=storylandPlayerRestartPresentation(runtime.playerRestart);
         if(presentation.showMessage) {
             const float height=std::clamp(size.y*0.075f,30.0f,64.0f);
@@ -690,11 +944,11 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
             return;
         }
     }
-    if(!retailCutsceneHudSuppressed && !runtime.playerRestart.active() && runtime.respawnFade>0) {
+    if(!runtime.pauseMenu && !retailCutsceneHudSuppressed && !runtime.playerRestart.active() && runtime.respawnFade>0) {
         draw->AddRectFilled(ImVec2(0,0),size,IM_COL32(0,0,0,int(255*std::clamp(runtime.respawnFade,0.0f,1.0f))));
         return;
     }
-    if(!runtime.missionText.empty()) {
+    if(!runtime.pauseMenu && !runtime.missionText.empty()) {
         const float width=std::min(680.0f,size.x-80.0f);
         float height=std::clamp(size.y/28.0f,18.0f,30.0f);
         auto extent=storylandMeasurePlayTestText(retailHud,runtime.missionText.c_str(),height,width);
@@ -719,13 +973,17 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
         if(cinematic)draw->PopClipRect();
     }
     if(mission&&!runtime.pauseMenu)storylandDrawMissionPresentation(draw,retailHud,*mission,size,camera,&runtime,vcs);
-    if (retailCutsceneHudSuppressed ||
+    if ((!runtime.pauseMenu && retailCutsceneHudSuppressed) ||
         (!runtime.pauseMenu && (!runtime.hud || (mission && !mission->wantsHud)))) {
         if (vcs && mission) {
             drawScriptFrameText(draw, retailHud, *mission, size, true);
         }
         return;
     }
+    const float missionHudOpacity=runtime.pauseMenu?1.0f:std::min(cameraHudOpacity,storylandMissionHudFadeOpacity(runtime.extendedAndSaFeatures,
+        runtime.pauseMenu,mission!=nullptr,mission?mission->fadeAlpha:0.0f,
+        StorylandHudFadeDirection::AgainstScreenOverlay));
+    StorylandHudFadeVertices missionHudFade(draw,missionHudOpacity);
     if(!vcs&&mission&&!debugMenuOpen&&!runtime.pauseMenu&&!runtime.paused&&
         !mission->widescreen&&!mission->cutscene.playing)
         storylandDrawLcsNavigationArrow(draw,retailHud,*mission,player,cameraYaw,size);
@@ -740,14 +998,14 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
     const auto textureFor = [&](const std::string& role)->ImTextureID {
         return storylandRetailSpriteTexture(retailHud,role);
     };
-    const auto pcSpriteBound = [&](const std::string& role) {
+    const auto pcSpriteBound = [&](const char* role,const char* pcSource) {
         if(!retailHud||!retailHud->pcMode)return false;
         const auto current=retailHud->sprites.find(role);
-        const auto replacement=retailHud->sprites.find("pc:"+role);
+        const auto replacement=retailHud->sprites.find(pcSource);
         return current!=retailHud->sprites.end()&&replacement!=retailHud->sprites.end()&&
             current->second&&current->second==replacement->second;
     };
-    if(camera&&!debugMenuOpen)
+    if(camera&&!debugMenuOpen&&!runtime.pauseMenu)
         storylandDrawTargetIndicator(draw,textureFor("triangle16"),textureFor("sitem16"),runtime,pedestrians,*camera,size,
             mission?mission->cameraNearClip:.1f);
     if(!vcs&&mission&&camera&&!runtime.pauseMenu&&!debugMenuOpen) {
@@ -779,20 +1037,6 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
         return true;
     };
     const bool stadiumRadar=mission&&(vcs?mission->playerInStadium:mission->lcsExtendedWorld.playerInStadium);
-    std::vector<const StorylandMissionEnvironment::RadarBlip*> radarBlips;
-    if(mission) {
-        radarBlips.reserve(mission->radarBlips.size());
-        for(const auto& blip:mission->radarBlips)radarBlips.push_back(&blip);
-        if(!vcs) {
-            const auto pass=[](const auto* blip) {
-                using Entity=StorylandMissionEnvironment::BlipEntity;
-                const bool coordinate=blip->entity==Entity::Coordinate||blip->entity==Entity::ContactPoint;
-                return storylandLcsRadarBlipPass(coordinate,blip->sprite);
-            };
-            std::stable_sort(radarBlips.begin(),radarBlips.end(),
-                [&](const auto* first,const auto* second){return pass(first)<pass(second);});
-        }
-    }
     if(runtime.pauseMenu) {
         if(!vcs) {
         auto* background=ImGui::GetBackgroundDrawList();
@@ -813,105 +1057,28 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
                 std::min(size.x-320.0f,size.y-60.0f));
             const ImVec2 top(vcs?(size.x-side)*.5f:290.0f+(size.x-320.0f-side)*.5f,
                 vcs?cinematicViewportTop+viewportHeight*45.0f/272.0f:(size.y-side)*.5f);
-            const ImVec2 bottom(top.x+side,top.y+side);
-            const int grid=retailHud->radarGrid;
-            const float minimum=retailHud->radarWorldMinimum;
-            const float span=retailHud->radarTileSize*float(grid);
-            const float zoom=std::clamp(runtime.pauseMapZoom,1.0f,8.0f);
-            const auto project=[&](const StorylandNativePoint& point) {
-                return ImVec2(top.x+side*.5f+storylandInvertedMapHorizontal(
-                    float((double(point.x)-minimum-span*.5-runtime.pauseMapPanX)/span*side*zoom),invertedMap),
-                    top.y+side*.5f-float((double(point.y)-minimum-span*.5-runtime.pauseMapPanY)/span*side*zoom));
-            };
-            const auto inside=[&](const ImVec2& point) {
-                return std::isfinite(point.x)&&std::isfinite(point.y)&&point.x>=top.x&&point.x<=bottom.x&&
-                    point.y>=top.y&&point.y<=bottom.y;
-            };
-            draw->AddRectFilled(top,bottom,stadiumRadar?IM_COL32(204,204,204,255):IM_COL32(20,28,34,255));
-            draw->PushClipRect(top,bottom,true);
-            if(!stadiumRadar)for(const auto& tile:retailHud->radarTiles) {
-                const float width=side/float(grid)*zoom;
-                const StorylandNativePoint corner{minimum+float(tile.first%grid)*retailHud->radarTileSize,
-                    minimum+float(grid-tile.first/grid)*retailHud->radarTileSize,0};
-                const ImVec2 projected=project(corner);
-                const ImVec2 cornerOnScreen=invertedMap?ImVec2(projected.x-width,projected.y):projected;
-                sprite(tile.second,cornerOnScreen,ImVec2(width,width),
-                    invertedMap?ImVec2(1,0):ImVec2(0,0),
-                    invertedMap?ImVec2(0,1):ImVec2(1,1));
-            }
-            const bool pauseWide=size.x/size.y>1.5f;
-            const ImVec2 pauseScale(size.x/480.0f,size.y/272.0f);
-            for(const auto* item:radarBlips) {
-                const auto& blip=*item;
-                if(!storylandMissionRadarTraceDisplayed(*mission,blip,vcs,true))continue;
-                StorylandNativePoint position;
-                if(!storylandMissionBlipPosition(*mission,blip,position,vcs))continue;
-                const auto point=project(storylandRadarBlipPoint(*mission,blip,position,true));
-                if(!inside(point))continue;
-                auto rgba=storylandMissionRadarTint(blip,vcs);
-                const ImU32 tint=IM_COL32(rgba[0],rgba[1],rgba[2],rgba[3]);
-                const char* name=storylandRadarSpriteName(vcs,blip.sprite);
-                const auto nativeHalf=storylandLcsRadarSpriteHalfSize(pauseWide);
-                const ImVec2 extent(vcs?12*pauseScale.x:2*nativeHalf[0]*pauseScale.x,
-                    vcs?12*pauseScale.y:2*nativeHalf[1]*pauseScale.y);
-                const bool drawn=blip.sprite>0&&*name&&sprite(name,
-                    ImVec2(point.x-extent.x*.5f,point.y-extent.y*.5f),extent,
-                    ImVec2(0,0),ImVec2(1,1),tint);
-                if(drawn||blip.sprite>0)continue;
-                rgba=storylandMissionBlipColor(blip.color,blip.bright,vcs);
-                rgba[3]=255;
-                const auto height=storylandRadarHeight(position.z,storylandRadarMapPlayer(*mission).z);
-                if(vcs)drawVcsMissionRadarTrace(draw,point,uint8_t(blip.scale),height,rgba,
-                    ImVec2(size.x/480,size.y/272),size.x/size.y>1.5f);
-                else drawLcsMissionRadarTrace(draw,point,int16_t(blip.scale),height,rgba,pauseScale,pauseWide);
-            }
-            if(runtime.mapCollectibleLayer>=0&&runtime.mapCollectibleLayer<3) {
-                const int layer=runtime.mapCollectibleLayer;
-                // Retail MAIN registers completed jumps/rampages/balloons in
-                // layers0/1/2; the pause-map selector displays one layer.
-                const char* name=storylandVcsRadarSpriteName(48+layer);
-                for(const auto& position:mission->toggleableRadarBlips[size_t(layer)]) {
-                    const auto point=project({position[0],position[1],0});
-                    if(!inside(point))continue;
-                    if(!sprite(name,ImVec2(point.x-8,point.y-8),ImVec2(16,16)))
-                        draw->AddCircleFilled(point,4,IM_COL32_WHITE,12);
-                }
-            }
-            auto mapPlayer=storylandRadarMapPlayer(*mission);
-            if(!vcs&&stadiumRadar) {mapPlayer.x=-1302.530029296875f;mapPlayer.y=1332.8499755859375f;}
-            const auto point=project(mapPlayer);
-            if(inside(point)&&!vcs) {
-                const uint32_t pauseMilliseconds=uint32_t(uint64_t(ImGui::GetTime()*1000.0));
-                if(mission->lcsRadarBlink.update(pauseMilliseconds)) {
-                    const float worldHeading=heading*.0174532925199433f;
-                    const float nativeHeading=std::atan2(-std::cos(worldHeading),std::sin(worldHeading));
-                    const unsigned index=storylandLcsPausePlayerSprite(nativeHeading);
-                    const char* name=storylandLcsRadarSpriteName(int(index)+54);
-                    const float halfWidth=float(int(storylandLcsRadarHorizontal(16.0f,pauseWide)))*pauseScale.x;
-                    const float halfHeight=16.0f*pauseScale.y;
-                    const ImVec2 origin(point.x-halfWidth,point.y-halfHeight),extent(2*halfWidth,2*halfHeight);
-                    const ImVec2 uv0(invertedMap?1.0f:0.0f,0),uv1(invertedMap?0.0f:1.0f,1);
-                    sprite(name,ImVec2(origin.x+pauseScale.x,origin.y+pauseScale.y),extent,uv0,uv1,
-                        IM_COL32(0,0,0,209));
-                    sprite(name,origin,extent,uv0,uv1,IM_COL32(255,255,255,209));
-                }
-            } else if(inside(point)) {
-                const float angle=heading*.0174532925199433f;
-                const ImVec2 direction(storylandInvertedMapHorizontal(std::sin(angle),invertedMap),-std::cos(angle));
-                draw->AddTriangleFilled(ImVec2(point.x+direction.x*8,point.y+direction.y*8),
-                    ImVec2(point.x-direction.x*5+direction.y*5,point.y-direction.y*5-direction.x*5),
-                    ImVec2(point.x-direction.x*5-direction.y*5,point.y-direction.y*5+direction.x*5),IM_COL32_WHITE);
-            }
-            draw->PopClipRect();
-            draw->AddRect(top,bottom,IM_COL32(244,112,196,255),0,0,2);
+            storylandDrawPauseMap(draw,runtime,paths,pedestrians,player,heading,vcs,retailHud,mission,
+                invertedMap,top,ImVec2(top.x+side,top.y+side),true,true);
         }
         return;
     }
+    const auto radarBlips=storylandOrderedHudBlips(mission,vcs);
     if(!runtime.suppressLevelSplash&&!runtime.splashScreen.empty()&&runtime.elapsed-runtime.splashStartedAt<3.5f) {
         std::string splash=lowerHudName(runtime.splashScreen);
         const auto extension=splash.find('.');
         if(extension!=std::string::npos)splash.resize(extension);
-        if(sprite("splash:"+splash,ImVec2(0,0),size))return;
+        const auto key="splash:"+splash;
+        if(retailHud) {
+            const auto found=retailHud->sprites.find(key);
+            if(found!=retailHud->sprites.end()&&found->second&&found->second->pspRaster) {
+                const float scale=std::min(size.x/480.0f,(size.y-cinematicViewportTop)/272.0f);
+                const ImVec2 extent(480*scale,272*scale);
+                const ImVec2 origin((size.x-extent.x)*.5f,(size.y+cinematicViewportTop-extent.y)*.5f);
+                draw->AddRectFilled(ImVec2(0,cinematicViewportTop),size,IM_COL32_BLACK);
+                if(sprite(key,origin,extent))return;
+            }
+        }
+        if(sprite(key,ImVec2(0,0),size))return;
     }
     if(!runtime.missionHelp.empty()) {
         const float width=std::min(430.0f,size.x-44.0f);
@@ -970,7 +1137,7 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
     const uint32_t hudFrame=mission?mission->nativeFrameCounter:runtime.trafficClockMilliseconds*30u/1000u;
     const uint32_t hudTime=mission?mission->gameMilliseconds:runtime.trafficClockMilliseconds;
     const auto numberUv=[&](unsigned char code,std::array<float,4>& uv) {
-        if(!pcSpriteBound("hudnumbers"))return false;
+        if(!pcSpriteBound("hudnumbers","pc:hudnumbers"))return false;
         const auto image=retailHud->sprites.find("hudnumbers");
         const auto font=retailHud->fonts.find("hudnumbers");
         if(image==retailHud->sprites.end()||!image->second||font==retailHud->fonts.end())return false;
@@ -1002,11 +1169,14 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
         }
     };
     const auto lcsNumericText=[&](float x,float y,const char* value,bool money=false) {
+        // The LCS PC atlas has the same tile layout and colored ink as retail.
+        const bool lcsAtlas=retailHud&&retailHud->pcMode&&retailHud->sprites.count("pc:lcs:hudnumbers");
         size_t character=0;
         for(const auto& glyph:storylandLcsHudNumbers(value,x,y,money,nativeWide)) {
             const auto& rectangle=glyph.rectangle;
             auto uv=glyph.uv;
-            numberUv(static_cast<unsigned char>(value[character++]),uv);
+            if(!lcsAtlas)numberUv(static_cast<unsigned char>(value[character]),uv);
+            ++character;
             const auto& color=glyph.color;
             sprite("hudnumbers",ImVec2(lcsHud.x(rectangle[0]),lcsHud.y(rectangle[1])),
                 ImVec2(lcsHud.x(rectangle[2]-rectangle[0]),(rectangle[3]-rectangle[1])*lcsHud.scaleY),
@@ -1309,7 +1479,6 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
     };
     const auto inside=[&](ImVec2 point) {return std::hypot((point.x-center.x)/radarRadius.x,
         (point.y-center.y)/radarRadius.y)<1-3/radius;};
-    (void)paths;
     if(retailHud&&!stadiumRadar&&(!mission||mission->radarDisplayMode!=1))for(const auto& tile:retailHud->radarTiles) {
         const int grid=retailHud->radarGrid;
         const float tileSize=retailHud->radarTileSize;
@@ -1337,10 +1506,28 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
                 IM_COL32(255,255,255,vcs?255:209));
         }
     }
-    if(vcs&&radarOverlay)radarOverlay(draw,center,radarRadius,radarOrigin,cameraYaw,range,invertedMap);
-    const bool pcRadarFrame=pcSpriteBound("radardisc");
-    if(pcRadarFrame&&(vcs||!mission||mission->radarDisplayMode!=1)) {
-        // The supplied PC image is the upper-left quarter, with four pixels of outer padding.
+    if(vcs&&radarOverlay)radarOverlay(draw,center,radarRadius,radarOrigin,cameraYaw,range,invertedMap,
+        StorylandRadarLayer::Areas);
+    const auto gpsDestination=storylandResolveMissionGpsDestination(runtime.pauseMapWaypoint,
+        mission,player,runtime.missionRoutesEnabled,vcs);
+    runtime.gpsRoute.update(paths, player, gpsDestination, gpsEnabled,
+        mission ? &mission->roadChanges : nullptr);
+    if(gpsEnabled && gpsVisible && gpsDestination.active && !stadiumRadar &&
+       (!mission || mission->radarDisplayMode!=1)) {
+        const auto& points=runtime.gpsRoute.points();
+        const ImVec2 clipRadius(std::max(0.1f,radarRadius.x-3.0f),std::max(0.1f,radarRadius.y-3.0f));
+        const float width=std::clamp(radarRadius.y/55.0f,1.0f,2.5f);
+        for(size_t index=1;index<points.size();++index) {
+            auto first=radar(points[index-1]);
+            auto second=radar(points[index]);
+            if(!storylandClipGpsRadarSegment(center,clipRadius,first,second))continue;
+            draw->AddLine(first,second,storylandGpsOutlineColor(vcs),width+2.0f);
+            draw->AddLine(first,second,storylandGpsRouteColor(vcs),width);
+        }
+    }
+    const bool quarterRadar=pcSpriteBound("radardisc","pc:radardisc_quarter");
+    if(quarterRadar&&(vcs||!mission||mission->radarDisplayMode!=1)) {
+        // The shared PC pack stores a quarter. The LCS HD pack contains the full circle.
         constexpr float outer=4.0f/64.0f;
         for(unsigned row=0;row<2;++row)for(unsigned column=0;column<2;++column) {
             const ImVec2 position(column?center.x:radarTop.x,row?center.y:radarTop.y);
@@ -1349,10 +1536,15 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
                 ImVec2(column?outer:1.0f,row?outer:1.0f));
         }
     }
-    else if(vcs)sprite("radardisc",radarTop,radarSize,ImVec2(2.0f/64,2.0f/64),ImVec2(62.0f/64,62.0f/64));
+    else if(vcs) {
+        sprite("radardisc",radarTop,radarSize,ImVec2(2.0f/64,2.0f/64),ImVec2(62.0f/64,62.0f/64));
+        draw->AddEllipse(center,ImVec2(radarRadius.x+1,radarRadius.y+1),accent,0,96,2);
+    }
     else if(!mission||mission->radarDisplayMode!=1)
         sprite("radardisc",ImVec2(lcsHud.x(lcsRadar.left-4),lcsHud.y(lcsRadar.top-4)),
             ImVec2((lcsRadar.width+8)*lcsHud.scaleX,(lcsRadar.height+8)*lcsHud.scaleY));
+    if(vcs&&radarOverlay)radarOverlay(draw,center,radarRadius,radarOrigin,cameraYaw,range,invertedMap,
+        StorylandRadarLayer::Markers);
     if(!vcs) {
         const auto texture=textureFor("radar_centre");
         if(texture) {
@@ -1375,8 +1567,16 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
             ImVec2(0,0),ImVec2(1,1),IM_COL32(255,255,255,209));
     }
     if(!mission||mission->radarDisplayMode!=2) {
+    for(size_t index=0;index<pedestrians.size();++index) {
+        const auto dot=index<runtime.pedestrians.size()?storylandPedRadarDot(runtime.pedestrians[index],vcs):
+            (vcs?StorylandPedRadarDot::Normal:StorylandPedRadarDot::Hidden);
+        if(dot==StorylandPedRadarDot::Hidden)continue;
+        const bool infected=dot==StorylandPedRadarDot::Infected;
+        const auto point=radar(pedestrians[index].position);
+        if(inside(point))draw->AddCircleFilled(point,infected?3.0f:2.0f,
+            infected?storylandInfectedBlipColor:IM_COL32_WHITE);
+    }
     if(vcs) {
-    for(const auto& actor:pedestrians) {const auto point=radar(actor.position);if(inside(point)) draw->AddCircleFilled(point,2,IM_COL32_WHITE);}
     for(const auto& actor:cars) {
         const auto point=radar(actor.position);
         if(!inside(point)) continue;
@@ -1412,7 +1612,9 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
             ImVec2(2*half[0]*lcsHud.scaleX,2*half[1]*lcsHud.scaleY);
         const bool drawn=blip.sprite>0&&*textureName&&sprite(textureName,
             ImVec2(point.x-extent.x*.5f,point.y-extent.y*.5f),extent,ImVec2(0,0),ImVec2(1,1),tint);
-        if(drawn||blip.sprite>0)continue;
+        // A missing VCS sprite must not make the mission marker disappear.
+        // Draw the ordinary trace as a fallback until its texture is available.
+        if(drawn||(!vcs&&blip.sprite>0))continue;
         rgba=storylandMissionBlipColor(blip.color,blip.bright,vcs);
         rgba[3]=255;
         const auto height=storylandRadarHeight(position.z,player.z);
@@ -1420,6 +1622,18 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
             ImVec2(vcsHud.scaleX,vcsHud.scaleY),nativeWide);
         else drawLcsMissionRadarTrace(draw,point,int16_t(blip.scale),height,rgba,
             ImVec2(lcsHud.scaleX,lcsHud.scaleY),nativeWide);
+    }
+    if((vcs || gpsEnabled)&&runtime.pauseMapWaypoint.active) {
+        const StorylandNativePoint target{runtime.pauseMapWaypoint.x,runtime.pauseMapWaypoint.y,radarOrigin.z};
+        const auto projected=storylandProjectMissionBlip(target,radarOrigin,cameraYaw,range,false);
+        if(projected.valid&&projected.visible) {
+            const float edgeInset=projected.atEdge?.91f:1.0f;
+            const ImVec2 point(center.x+storylandInvertedMapHorizontal(projected.x*radarRadius.x*edgeInset,invertedMap),
+                center.y+projected.y*radarRadius.y*edgeInset);
+            const float marker=std::clamp(radarRadius.y*.10f,3.0f,8.0f);
+            draw->AddCircleFilled(point,marker+1.5f,IM_COL32(90,10,55,255),16);
+            draw->AddCircleFilled(point,marker,IM_COL32(255,199,55,255),16);
+        }
     }
     }
     if(vcs) {
@@ -1431,12 +1645,60 @@ void storylandDrawPlayTestHud(const StorylandPlayTestRuntime& runtime,const Stor
             ImVec2(center.x-direction.x*5-direction.y*5,center.y-direction.y*5+direction.x*5),IM_COL32_WHITE);
     const auto north=radar({radarOrigin.x,radarOrigin.y+range,radarOrigin.z});
         const ImVec2 extent(vcsHud.x(12),12*vcsHud.scaleY);
-        sprite("radar_north",ImVec2(north.x-extent.x*.5f,north.y-extent.y*.5f),extent,
-            ImVec2(0,0),ImVec2(1,1),IM_COL32(255,255,255,209));
-    if(!pcRadarFrame)draw->AddEllipse(center,ImVec2(radarRadius.x+1,radarRadius.y+1),accent,0,96,2);
+        sprite("radar_north",ImVec2(north.x-extent.x*.5f,north.y-extent.y*.5f),extent);
     }
     }
-    if(runtime.radioPopupTime>0&&!runtime.radioStationLabel.empty()) {
+    if(runtime.radioPopupTime>0&&!runtime.radioStationLabel.empty()&&
+        runtime.radioCarouselEnabled&&runtime.radioCarousel.active()) {
+        const float popupAlpha=std::clamp(runtime.radioPopupTime/0.5f,0.0f,1.0f);
+        const float scale=std::clamp(size.y/720.0f,0.45f,1.35f);
+        const float spacing=std::min(136.0f*scale,size.x*0.24f);
+        const float iconHeight=std::min(78.0f*scale,spacing*0.72f);
+        const float centerX=size.x*0.5f;
+        const float top=std::max(8.0f,size.y*0.035f);
+        const float clipHalf=std::min(size.x*0.49f,spacing*1.65f);
+        draw->PushClipRect(ImVec2(centerX-clipHalf,top),
+            ImVec2(centerX+clipHalf,top+iconHeight*1.8f),true);
+        for(const auto& item:runtime.radioCarousel.frame()) {
+            const float alpha=std::clamp(item.opacity*popupAlpha,0.0f,1.0f);
+            if(alpha<=0.0f)continue;
+            const float emphasis=1.0f-0.22f*std::min(1.0f,std::fabs(item.offset));
+            ImVec2 dimensions(iconHeight*emphasis,iconHeight*emphasis);
+            auto key=storylandRadioLogoKey(item.key);
+            if(!vcs&&key=="flash"&&retailHud&&retailHud->sprites.count("radio:flashback"))key="flashback";
+            const auto spriteName=vcs?storylandVcsRadioSpriteName(item.key):
+                key.empty()?std::string{}:"radio:"+key;
+            if(retailHud&&!spriteName.empty()) {
+                const auto found=retailHud->sprites.find(spriteName);
+                if(found!=retailHud->sprites.end()&&found->second&&found->second->height>0) {
+                    dimensions.x=dimensions.y*float(found->second->width)/float(found->second->height);
+                    if(dimensions.x>spacing*0.92f) {
+                        const float fit=spacing*0.92f/dimensions.x;
+                        dimensions.x*=fit;
+                        dimensions.y*=fit;
+                    }
+                }
+            }
+            const float x=centerX+item.offset*spacing;
+            const auto tint=IM_COL32(255,255,255,int(alpha*255));
+            const bool drawn=!spriteName.empty()&&sprite(spriteName,
+                ImVec2(x-dimensions.x*0.5f,top+(iconHeight-dimensions.y)*0.5f),
+                dimensions,ImVec2(0,0),ImVec2(1,1),tint);
+            if(!drawn&&!item.label.empty()) {
+                const float fontHeight=std::clamp(15.0f*scale,10.0f,20.0f);
+                storylandDrawPlayTestText(draw,retailHud,ImVec2(x+1,top+iconHeight*0.4f+1),
+                    IM_COL32(0,0,0,int(alpha*220)),item.label.c_str(),fontHeight,spacing*0.9f,"gametext",true);
+                storylandDrawPlayTestText(draw,retailHud,ImVec2(x,top+iconHeight*0.4f),
+                    tint,item.label.c_str(),fontHeight,spacing*0.9f,"gametext",true);
+            }
+        }
+        draw->PopClipRect();
+        const float labelHeight=std::clamp(18.0f*scale,12.0f,24.0f);
+        storylandDrawPlayTestText(draw,retailHud,ImVec2(centerX+1,top+iconHeight+4*scale+1),
+            IM_COL32(0,0,0,int(popupAlpha*220)),runtime.radioStationLabel.c_str(),labelHeight,spacing*2.0f,"gametext",true);
+        storylandDrawPlayTestText(draw,retailHud,ImVec2(centerX,top+iconHeight+4*scale),
+            IM_COL32(255,255,255,int(popupAlpha*255)),runtime.radioStationLabel.c_str(),labelHeight,spacing*2.0f,"gametext",true);
+    } else if(runtime.radioPopupTime>0&&!runtime.radioStationLabel.empty()) {
         const float opacity=std::clamp(std::min(runtime.radioPopupTime/0.5f,(3.0f-runtime.radioPopupTime)/0.15f),0.0f,1.0f);
         const auto color=IM_COL32(255,255,255,int(opacity*255));
         auto key=storylandRadioLogoKey(runtime.radioStationStem);
@@ -2265,6 +2527,14 @@ bool storylandResolveTargetIndicator(const StorylandPlayTestRuntime& runtime,
     const auto finite=[](const StorylandNativePoint& point) {
         return std::isfinite(point.x)&&std::isfinite(point.y)&&std::isfinite(point.z);
     };
+    if(runtime.targetedDriverIdentity) {
+        const auto slot=storylandFindTargetedDriver(runtime);
+        if(slot==SIZE_MAX)return false;
+        const auto& aim=runtime.vehicles[slot].driverAim;
+        indicator.origin=aim.root;indicator.position={aim.root.x,aim.root.y,(aim.root.z+aim.head.z)*.5f};
+        indicator.character=true;indicator.health=indicator.maximumHealth=100;
+        indicator.positionValid=finite(indicator.position);return finite(indicator.origin);
+    }
     const auto* mission=runtime.missionEnvironment;
     const auto character=[&](int32_t handle) {
         if(!mission)return false;
@@ -2347,6 +2617,31 @@ void storylandDrawTargetIndicator(ImDrawList* draw,ImTextureID texture,ImTexture
     if(mission&&(!mission->wantsHud||mission->widescreen||mission->cutscene.playing))return;
     if((runtime.playerAiming&&runtime.freeAimActive&&camera.freeAimActive&&storylandCanFreeAimPlayTestWeapon(runtime))||
         (runtime.manualAimActive&&camera.manualAimActive&&camera.manualAimMode==11)) {
+        if(runtime.freeAimActive&&camera.freeAimActive&&runtime.freeAimLock.active()&&texture) {
+            const auto& point=runtime.freeAimLock.position;
+            const float dx=camera.target.x-camera.eye.x,dy=camera.target.y-camera.eye.y,
+                dz=camera.target.z-camera.eye.z;
+            const float length=std::hypot(dx,dy,dz);
+            const float depth=length>0?((point.x-camera.eye.x)*dx+(point.y-camera.eye.y)*dy+
+                (point.z-camera.eye.z)*dz)/length:0;
+            std::array<float,2> screen{};
+            const float aspect=displaySize.x/displaySize.y;
+            if(std::isfinite(depth)&&depth>nearClip&&depth<2000&&
+                storylandCameraScreenCoordinates(camera,point,aspect,screen)) {
+                const bool character=runtime.freeAimLock.kind!=StorylandFreeAimLockKind::Object;
+                const ImU32 color=storylandTargetIndicatorColor(runtime.crime.vcs,character,
+                    runtime.freeAimLock.healthRatio);
+                const ImVec2 scale(displaySize.x/480.0f,displaySize.y/272.0f);
+                const auto coordinate=[&](ImVec2 value) {return ImVec2(value.x*scale.x,value.y*scale.y);};
+                draw->PushClipRect({0,0},displaySize,true);
+                for(const auto& quad:storylandTargetIndicatorQuads({screen[0],screen[1]},depth,aspect))
+                    draw->AddImageQuad(texture,coordinate(quad.corners[0]),coordinate(quad.corners[1]),
+                        coordinate(quad.corners[2]),coordinate(quad.corners[3]),
+                        quad.uv[0],quad.uv[1],quad.uv[2],quad.uv[3],color);
+                draw->PopClipRect();
+                return;
+            }
+        }
         if(!firearmSight)return;
         const ImVec2 center(displaySize.x*.5f,displaySize.y*.5f);
         // VCS319370 binds hud:siteM16. Native3193CC uses half extents

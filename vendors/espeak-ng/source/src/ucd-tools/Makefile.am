@@ -93,7 +93,7 @@ SUFFIXES=.html .md
 		kramdown --template _layouts/webpage.html > $@
 
 html:
-	doxygen docs/ucd-tools.conf
+	doxygen ucd-doxygen.conf
 
 docs:	html \
 	ChangeLog.html \
@@ -101,21 +101,21 @@ docs:	html \
 
 ############################# libucd ##########################################
 
-tools/ucd.py: data/ucd/PropertyValueAliases.txt
+scripts/ucd.py: data/ucd/PropertyValueAliases.txt
 
-tools/case.py: tools/ucd.py \
+scripts/case.py: scripts/ucd.py \
 	data/ucd/UnicodeData.txt
 
-tools/categories.py: tools/ucd.py \
+scripts/categories.py: scripts/ucd.py \
 	data/ucd/UnicodeData.txt
 
-tools/scripts.py: tools/ucd.py \
+scripts/scripts.py: scripts/ucd.py \
 	data/ucd/Scripts.txt
 
-ucd-update: tools/case.py tools/categories.py tools/scripts.py
-	tools/case.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/case.c
-	tools/categories.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/categories.c
-	tools/scripts.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/scripts.c
+ucd-update: scripts/case.py scripts/categories.py scripts/scripts.py
+	scripts/case.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/case.c
+	scripts/categories.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/categories.c
+	scripts/scripts.py ${UCD_ROOTDIR} ${UCD_VERSION} ${UCD_FLAGS} > src/scripts.c
 
 libucd_includedir = $(includedir)/ucd
 libucd_include_HEADERS = \
@@ -145,14 +145,14 @@ noinst_bin_PROGRAMS           += tests/printucddata_cpp
 tests_printucddata_cpp_SOURCES = tests/printucddata_cpp.cpp
 tests_printucddata_cpp_LDADD   = src/libucd.la
 
-tests/unicode-data.expected: tools/printdata.py tools/ucd.py \
+tests/unicode-data.expected: scripts/printdata.py scripts/ucd.py \
 	data/emoji/emoji-data.txt \
 	data/espeak-ng/PropList.txt \
 	data/ucd/UnicodeData.txt \
 	data/ucd/PropList.txt \
 	data/ucd/DerivedCoreProperties.txt \
 	data/ucd/Scripts.txt
-	tools/printdata.py ${UCD_ROOTDIR} ${UCD_FLAGS} > $@
+	scripts/printdata.py ${UCD_ROOTDIR} ${UCD_FLAGS} > $@
 
 tests/unicode-data-capi.actual: tests/printucddata
 	tests/printucddata > $@

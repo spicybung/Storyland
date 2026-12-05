@@ -6,7 +6,10 @@
   "catalogue": "vcs_approved_voice_lines.json",
   "profiles": {
     "vcs.victor_vance": {
-      "reference_audio": "references/vcs.victor_vance.wav"
+      "reference_audio_by_language": {
+        "en": "references/vcs.victor_vance.en.wav",
+        "ru": "references/vcs.victor_vance.ru.wav"
+      }
     },
     "vcs.lance_vance": {
       "reference_audio": "references/vcs.lance_vance.wav"

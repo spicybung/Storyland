@@ -1,5 +1,6 @@
 #pragma once
 #include "src/storyland/storyland_media.h"
+#include "src/storyland/storyland_vag_bank.h"
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,7 @@ struct StorylandGameAudioTicket {
     std::atomic<uint32_t> playbackMilliseconds{0};
     std::atomic<bool> playbackPositionValid{false};
     bool looping=false;
+    bool worldReverb=false;
     StorylandFrontendAmbience frontendAmbience=StorylandFrontendAmbience::None;
 };
 
@@ -123,6 +125,7 @@ class StorylandGameAudio {
                     voice.player->setPlaybackLooping(voice.ticket->looping);
                     voice.player->setPlaybackPitch(voice.ticket->pitch);
                     voice.player->setPlaybackGain(voice.ticket->gain);
+                    voice.player->setPlaybackWorldReverb(voice.ticket->worldReverb);
                     voice.started=voice.player->play(error);
                     voice.ticket->started = voice.started;
                     if (!voice.started) {
@@ -175,10 +178,14 @@ public:
     }
     std::shared_ptr<StorylandGameAudioTicket> submit(const std::wstring& path,size_t sample,
         bool bank,float gain,bool playImmediately,bool looping=false,bool priority=false,
-        StorylandFrontendAmbience ambience=StorylandFrontendAmbience::None) {
+        StorylandFrontendAmbience ambience=StorylandFrontendAmbience::None, bool worldReverb=true) {
         auto ticket=std::make_shared<StorylandGameAudioTicket>();
         ticket->gain=gain;ticket->requested=playImmediately;ticket->looping=looping;
         ticket->frontendAmbience=ambience;
+        // A PSP RAW file contains many VAG samples. Loading it as a standalone
+        // sound discards the selected slot and plays the first recording.
+        bank = bank || storylandPspVagBankNumber(std::filesystem::path(path)) >= 0;
+        ticket->worldReverb=bank && worldReverb && ambience==StorylandFrontendAmbience::None;
         {
             std::lock_guard<std::mutex> lock(mutex);
             for(auto it=requests.begin();it!=requests.end();) {

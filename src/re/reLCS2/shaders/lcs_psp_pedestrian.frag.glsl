@@ -27,26 +27,26 @@ void main(){
     else if (uDualTextureMode == 2) texel.rgb += second.rgb * second.a * amount;
     else if (uDualTextureMode == 3) texel.rgb = mix(texel.rgb, second.rgb, second.a * amount);
   }
-  vec3 runtime = clamp(vLighting, 0.0, 1.18);
-  vec3 vertexColor = clamp(vColor.rgb, 0.0, 1.0);
-  if (uPrelightMode == 0) vertexColor *= 1.0;
+  vec4 color = clamp(vColor * gl_FragCoord.w, 0.0, 1.0);
+  vec3 vertexColor = color.rgb;
   vec3 lit = texel.rgb;
-  float outAlpha = texel.a * clamp(vColor.a, 0.0, 1.0);
+  float outAlpha = texel.a * color.a;
 
   if(uPrelightMode == 1){
     lit = texel.rgb * vertexColor;
   } else if(uPrelightMode == 2){
     lit = texel.rgb;
   } else if(uRenderMode == 0 || uRenderMode == 2){
+    vec3 runtime = clamp(vLighting * gl_FragCoord.w, 0.0, 1.18);
     vec3 authored = texel.rgb * vertexColor;
-    lit = authored * mix(vec3(1.0), runtime, 0.180) + vSpecular * mix(vec3(1.0), texel.rgb, 0.08) * texel.a;
+    lit = authored * mix(vec3(1.0), runtime, 0.180) + vSpecular * gl_FragCoord.w * mix(vec3(1.0), texel.rgb, 0.08) * texel.a;
   } else {
     lit = texel.rgb * vertexColor;
   }
 
   // Preserve native timecycle colours; console modulation saturates without a tone curve.
   if(uPrelightMode != 1){
-    lit = mix(uFogColor, clamp(lit, 0.0, 1.0), vFog);
+    lit = mix(uFogColor, clamp(lit, 0.0, 1.0), vFog * gl_FragCoord.w);
   }
   gl_FragColor = vec4(clamp(lit, 0.0, 1.0), outAlpha);
 }

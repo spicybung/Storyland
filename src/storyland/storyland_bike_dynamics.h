@@ -24,6 +24,15 @@ inline float centerOfMassShift(const StorylandVehicleDefinition& definition,floa
         std::clamp(lean,-1.0f,1.0f);
 }
 
+inline std::array<float,3> centerOfMass(const StorylandVehicleDefinition& definition,
+    float lean,bool unbalanced) {
+    auto center=definition.centerOfMass;
+    if(!definition.twoWheels()||!definition.hasNativeBikeDynamics)return center;
+    if(unbalanced)center[2]=definition.bikeNoPlayerCenterZ;
+    else center[1]+=centerOfMassShift(definition,lean);
+    return center;
+}
+
 inline float steeringAngle(const StorylandVehicleDefinition& definition,float angle,
     float speed,float leanRadians,float tractionMultiplier,float roadAdhesion,
     unsigned rearSurfaceGroup,bool frontContact) {
@@ -146,7 +155,7 @@ inline float visualLean(const StorylandVehicleDefinition& definition,
             lean=-input.steeringRadians/(definition.steeringLock*Radians)*.004f*nativeStep;
         lean/=.008f*std::max(nativeStep,.5f);
         const float limit=std::sin(definition.bikeMaximumLeanRadians)*
-            (input.frontTyreBurst?.6f:1.0f);
+            (input.frontTyreBurst?(definition.vcsModelLayout?.6f:.4f):1.0f);
         lean=std::clamp(lean,-limit,limit);
         const float target=std::asin(std::clamp(lean,-1.0f,1.0f))-idleAngle;
         const float retention=std::pow(definition.bikeLeanRetention,nativeStep);

@@ -143,9 +143,17 @@ bool StorylandImgStream::loadNativeEntries(
     // The authoritative DTZ table provides the sector allocations and original
     // names. Preserve that order, but check for an accidentally mismatched IMG.
     size_t known = 0, matched = 0;
+    std::ifstream image(source, std::ios::binary);
+    std::array<uint8_t, 12> header{};
     for (const auto& entry : fileEntries) {
         if (known >= 64) break;
-        const std::string actual = detectExtension(entry.byteOffset);
+        if (!image.is_open() || entry.byteOffset > sourceSize ||
+            header.size() > sourceSize - entry.byteOffset ||
+            entry.byteOffset > uint64_t(std::numeric_limits<std::streamoff>::max())) continue;
+        image.clear();
+        if (!image.seekg(std::streamoff(entry.byteOffset)) ||
+            !image.read(reinterpret_cast<char*>(header.data()), std::streamsize(header.size()))) continue;
+        const std::string actual = extensionForSignature(header.data());
         if (actual.empty()) continue;
         ++known;
         if (actual == entry.extension ||
@@ -249,13 +257,6 @@ bool StorylandImgStream::scanLeedsEntries(std::string& error) {
         " detected files. Select GAME.DTZ for exact names and sizes.";
     error.clear();
     return true;
-}
-
-std::string StorylandImgStream::detectExtension(uint64_t offset) const {
-    std::vector<uint8_t> header;
-    std::string error;
-    if (!readAt(offset, 12, header, error)) return "";
-    return extensionForSignature(header.data());
 }
 
 bool StorylandImgStream::readAt(uint64_t absoluteOffset, size_t length,

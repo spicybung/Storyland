@@ -4,6 +4,7 @@
 // the PS2 COL2 records. Coordinates and surfaces come from the native data.
 #include "src/leeds/leeds_native_world.h"
 #include "src/leeds/leeds_native_layout.h"
+#include "src/re/reVCS/world/WashingtonBeachPark.h"
 #include "src/storyland/storyland_game_files.h"
 #include "src/storyland/storyland_vehicle_route.h"
 #include "src/storyland/storyland_play_test_camera.h"
@@ -70,27 +71,58 @@ bool storylandSetNativeInstanceMatrix(StorylandNativeWorld& world,size_t index,
         (model.minimum.y+model.maximum.y)*.5f,(model.minimum.z+model.maximum.z)*.5f};
     const StorylandNativePoint extent{(model.maximum.x-model.minimum.x)*.5f,
         (model.maximum.y-model.minimum.y)*.5f,(model.maximum.z-model.minimum.z)*.5f};
-    const auto update=[&](const std::array<float,16>& transform,bool add) {
+    struct Coverage {
+        bool large=false;
+        int32_t x0=0,x1=0,y0=0,y1=0;
+    };
+    const auto coverage=[&](const std::array<float,16>& transform) {
+        Coverage cells;
         const float x=transform[0]*center.x+transform[4]*center.y+transform[8]*center.z+transform[12];
         const float y=transform[1]*center.x+transform[5]*center.y+transform[9]*center.z+transform[13];
         const float ex=std::fabs(transform[0])*extent.x+std::fabs(transform[4])*extent.y+std::fabs(transform[8])*extent.z+.15f;
         const float ey=std::fabs(transform[1])*extent.x+std::fabs(transform[5])*extent.y+std::fabs(transform[9])*extent.z+.15f;
+        if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(ex)||!std::isfinite(ey)||
+            ex<0||ey<0||std::fabs(x)+ex>1e8f||std::fabs(y)+ey>1e8f) {
+            cells.large=true;return cells;
+        }
+        cells.x0=int32_t(std::floor((x-ex)/StorylandCollisionCellSize));
+        cells.x1=int32_t(std::floor((x+ex)/StorylandCollisionCellSize));
+        cells.y0=int32_t(std::floor((y-ey)/StorylandCollisionCellSize));
+        cells.y1=int32_t(std::floor((y+ey)/StorylandCollisionCellSize));
+        cells.large=int64_t(cells.x1-cells.x0+1)*int64_t(cells.y1-cells.y0+1)>4096;
+        return cells;
+    };
+    const auto previous=coverage(instance.matrix);
+    const auto next=coverage(matrix);
+    const bool collisionEnabled=world.collisionModelEnabled(model);
+    if(collisionEnabled&&previous.large==next.large&&
+        (previous.large||(previous.x0==next.x0&&previous.x1==next.x1&&
+            previous.y0==next.y0&&previous.y1==next.y1))) {
+        // An unchanged set of cells needs no removal and insertion. Confirm
+        // membership first so a newly enabled model still takes the repair path.
+        const auto containsOnce=[&](const std::vector<uint32_t>& entries) {
+            const auto entry=std::lower_bound(entries.begin(),entries.end(),uint32_t(index));
+            return entry!=entries.end()&&*entry==uint32_t(index)&&
+                (entry+1==entries.end()||entry[1]!=uint32_t(index));
+        };
+        bool present=true;
+        if(previous.large)present=containsOnce(world.collisionLargeInstances);
+        else for(int32_t cellY=previous.y0;present&&cellY<=previous.y1;++cellY)
+            for(int32_t cellX=previous.x0;cellX<=previous.x1;++cellX) {
+                const auto cell=world.collisionCells.find({cellX,cellY});
+                if(cell==world.collisionCells.end()||!containsOnce(cell->second)) {present=false;break;}
+            }
+        if(present) {instance.matrix=matrix;return true;}
+    }
+    const auto update=[&](const Coverage& cells,bool add) {
         const auto change=[&](std::vector<uint32_t>& entries) {
             const auto entry=std::lower_bound(entries.begin(),entries.end(),uint32_t(index));
             if(add) {
                 if(entry==entries.end()||*entry!=uint32_t(index))entries.insert(entry,uint32_t(index));
             } else if(entry!=entries.end()&&*entry==uint32_t(index))entries.erase(entry);
         };
-        if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(ex)||!std::isfinite(ey)||
-            ex<0||ey<0||std::fabs(x)+ex>1e8f||std::fabs(y)+ey>1e8f) {
-            change(world.collisionLargeInstances);return;
-        }
-        const int32_t x0=int32_t(std::floor((x-ex)/StorylandCollisionCellSize));
-        const int32_t x1=int32_t(std::floor((x+ex)/StorylandCollisionCellSize));
-        const int32_t y0=int32_t(std::floor((y-ey)/StorylandCollisionCellSize));
-        const int32_t y1=int32_t(std::floor((y+ey)/StorylandCollisionCellSize));
-        if(int64_t(x1-x0+1)*int64_t(y1-y0+1)>4096) {change(world.collisionLargeInstances);return;}
-        for(int32_t cellY=y0;cellY<=y1;++cellY)for(int32_t cellX=x0;cellX<=x1;++cellX) {
+        if(cells.large) {change(world.collisionLargeInstances);return;}
+        for(int32_t cellY=cells.y0;cellY<=cells.y1;++cellY)for(int32_t cellX=cells.x0;cellX<=cells.x1;++cellX) {
             const auto key=std::make_pair(cellX,cellY);
             if(add)change(world.collisionCells[key]);
             else {
@@ -100,8 +132,8 @@ bool storylandSetNativeInstanceMatrix(StorylandNativeWorld& world,size_t index,
             }
         }
     };
-    update(instance.matrix,false);instance.matrix=matrix;
-    if(world.collisionModelEnabled(model))update(instance.matrix,true);
+    update(previous,false);instance.matrix=matrix;
+    if(collisionEnabled)update(next,true);
     return true;
 }
 
@@ -463,6 +495,43 @@ StorylandNativePoint lanePosition(const StorylandNativePaths& paths,
         centerY+start.y*(1-smooth)+end.y*smooth,
         from.z+(to.z-from.z)*ratio+groundOffset};
 }
+
+bool advanceTrafficJunction(const StorylandNativePaths& paths,
+    StorylandNativeTrafficActor& actor, const StorylandNativeZones* zones,
+    bool avoidLevelTransitions, bool ignoreDisabledRoads) {
+    actor.crossingCommitted=false;
+    actor.previousNode=actor.node;
+    actor.node=actor.nextNode;
+    actor.routeSeed=actor.routeSeed*1664525u+1013904223u+actor.node;
+    actor.distance=0;
+    if(actor.destinationRouteValid&&!actor.destinationRouteFinished) {
+        if(actor.destinationRouteCursor>=actor.destinationRoute.size()||
+            actor.destinationRoute[actor.destinationRouteCursor]!=actor.node) {
+            actor.destinationRouteValid=false;
+            actor.nextNode=actor.node;
+            return false;
+        }
+        ++actor.destinationRouteCursor;
+        if(actor.destinationRouteCursor==actor.destinationRoute.size()) {
+            actor.destinationRouteFinished=true;
+            actor.nextNode=actor.node;
+            return false;
+        }
+        const uint32_t next=actor.destinationRoute[actor.destinationRouteCursor];
+        if(!storylandVehicleRouteEdgeAllowed(paths,actor.node,next,zones,
+            avoidLevelTransitions||actor.avoidLevelTransitions,nullptr,ignoreDisabledRoads)) {
+            actor.destinationRouteValid=false;
+            actor.nextNode=actor.node;
+            return false;
+        }
+        actor.nextNode=next;
+    } else {
+        actor.nextNode=chooseNext(paths,actor.node,actor.previousNode,actor.vehicle,actor.routeSeed,
+            zones,avoidLevelTransitions||actor.avoidLevelTransitions,ignoreDisabledRoads);
+    }
+    if(actor.nextNode==UINT32_MAX)actor.nextNode=actor.node;
+    return actor.nextNode!=actor.node;
+}
 }
 
 bool StorylandNativeZone::contains(const StorylandNativePoint& point) const {
@@ -679,6 +748,11 @@ bool storylandDecodeNativePaths(const std::vector<uint8_t>& data, bool vcs,
     const uint32_t vcsGrid = psp ? 0x28u : 0x670u;
     if (base < 0x20 || !contains(data, base, vcs ? vcsConnections + 8u : 0x30)) return fail("DTZ has no complete native path object.");
     const uint32_t nodes = read32(data, base);
+    // On retail LCS the 100x100 search grid ends where the serialized
+    // CPathNode array begins. PSP omits 0x64C bytes before that grid.
+    constexpr unsigned lcsCells = 10000, lcsCellBytes = 12;
+    const size_t lcsGridStart = size_t(base) +
+        (uint64_t(nodes) == uint64_t(base) + 0x2834u + lcsCells * lcsCellBytes ? 0x2834u : 0x2E80u);
     const uint32_t count = read32(data, base + (vcs ? 0x0C : 0x14));
     const uint32_t cars = read32(data, base + (vcs ? 0x10 : 0x18));
     const uint32_t peds = read32(data, base + (vcs ? 0x14 : 0x1C));
@@ -795,10 +869,10 @@ bool storylandDecodeNativePaths(const std::vector<uint8_t>& data, bool vcs,
                 indices.push_back(node);
             }
         }
-    } else if(contains(data,size_t(base)+0x2E80,10000,12)) {
-        decoded.lcsSearchGrid.resize(10000);
+    } else if(contains(data,lcsGridStart,lcsCells,lcsCellBytes)) {
+        decoded.lcsSearchGrid.resize(lcsCells);
         for(size_t cell=0;cell<decoded.lcsSearchGrid.size();++cell)for(size_t kind=0;kind<2;++kind) {
-            const size_t entry=size_t(base)+0x2E80+cell*12;
+            const size_t entry=lcsGridStart+cell*lcsCellBytes;
             const uint32_t list=read32(data,entry+kind*4);
             const uint16_t length=read16(data,entry+8+kind*2);
             if(length&&(!list||!contains(data,list,length,2)))
@@ -812,9 +886,11 @@ bool storylandDecodeNativePaths(const std::vector<uint8_t>& data, bool vcs,
             }
         }
     }
+    const bool repairedPark = StorylandVcsWashingtonBeachPark::moveWalkingLoopToPedestrians(decoded);
     std::ostringstream status;
-    status << (vcs ? "VCS" : "LCS") << ": " << cars << " vehicle nodes, " << peds
+    status << (vcs ? "VCS" : "LCS") << ": " << decoded.vehicleNodeCount << " vehicle nodes, " << decoded.pedestrianNodeCount
            << " pedestrian nodes, " << connectionCount << " links";
+    if (repairedPark) status << ", Washington Beach park footpath corrected";
     decoded.status = status.str();
     paths = std::move(decoded);
     return true;
@@ -918,19 +994,25 @@ bool storylandDecodeNativeCol2(const std::vector<uint8_t>& data, bool vcs,
 }
 
 void storylandDecodeNativeInstances(const std::vector<uint8_t>& data, bool vcs,
-    std::vector<StorylandNativeCollisionInstance>& instances) {
+    std::vector<StorylandNativeCollisionInstance>& instances,
+    std::vector<StorylandNativeCollisionSector>* collisionSectors) {
     instances.clear();
+    if(collisionSectors)collisionSectors->clear();
     if (!contains(data, 0, 0x40)) return;
     const uint32_t modelCount = read32(data, 0x38);
     const uint32_t sectors=contains(data,0x4C,4)?read32(data,0x4C):0;
-    const bool nativeSectorLists=vcs&&sectors>=0x20&&contains(data,sectors,2500,0x38);
+    const uint32_t cellCount=vcs?2500:10000;
+    const uint32_t listCount=vcs?14:11;
+    const uint32_t sectorStride=listCount*4;
+    const bool nativeSectorLists=sectors>=0x20&&contains(data,sectors,cellCount,sectorStride);
+    std::map<uint32_t,uint32_t> rowToInstance;
     std::map<uint32_t,uint16_t> membership;
     if(nativeSectorLists) {
         // VCS 472698 indexes 50*50 sectors of 0x38 bytes. 1925C8 follows
         // CPtrNode entity/next at +0/+8; lists are separate query categories.
         std::array<std::set<uint32_t>,14> visited;
-        for(uint32_t cell=0;cell<2500;++cell)for(uint32_t list=0;list<14;++list) {
-            uint32_t node=read32(data,size_t(sectors)+cell*0x38+list*4);
+        for(uint32_t cell=0;cell<cellCount;++cell)for(uint32_t list=0;list<listCount;++list) {
+            uint32_t node=read32(data,size_t(sectors)+cell*sectorStride+list*4);
             while(node>=0x20&&contains(data,node,12)&&visited[list].insert(node).second) {
                 membership[read32(data,node)]|=uint16_t(1u<<list);
                 node=read32(data,size_t(node)+8);
@@ -950,9 +1032,28 @@ void storylandDecodeNativeInstances(const std::vector<uint8_t>& data, bool vcs,
             instance.poolHeader=field;
             instance.poolIndex=index;
             instance.originalModelId=instance.modelId;
-            if(nativeSectorLists)instance.nativeSectorLists=membership[uint32_t(row)];
+            if(vcs&&nativeSectorLists)instance.nativeSectorLists=membership[uint32_t(row)];
             if(vcs)instance.nativeUsesCollision=(data[row+0x49]&2)!=0;
             if (instance.modelId >= modelCount) continue;
+            if(vcs&&field==0x2Cu&&contains(data,0x74,4)) {
+                // DTZ dummy placeholders are serialized with collision off;
+                // the game turns authored physical dummies into objects as
+                // they enter the active world. Their dummy-sector membership
+                // is not the object-sector membership used by body queries.
+                const uint32_t modelTable=read32(data,0x3C);
+                const uint32_t objectRows=read32(data,0x74);
+                const size_t modelSlot=size_t(modelTable)+size_t(instance.modelId)*4;
+                if(modelTable&&objectRows&&contains(data,modelSlot,4)) {
+                    const uint32_t info=read32(data,modelSlot);
+                    if(info&&contains(data,size_t(info)+0x1A,2)) {
+                        const int16_t objectIndex=int16_t(read16(data,size_t(info)+0x1A));
+                        if(objectIndex>=0&&contains(data,size_t(objectRows)+size_t(objectIndex)*36,36)) {
+                            instance.nativeUsesCollision=true;
+                            instance.nativeSectorLists=0x3FFF;
+                        }
+                    }
+                }
+            }
             bool valid = true;
             for (size_t column = 0; column < 4; ++column) {
                 for (size_t component = 0; component < 3; ++component) {
@@ -963,9 +1064,123 @@ void storylandDecodeNativeInstances(const std::vector<uint8_t>& data, bool vcs,
             }
             instance.matrix[15] = 1;
             instance.originalMatrix=instance.matrix;
-            if (valid) instances.push_back(instance);
+            if (valid) {
+                rowToInstance.emplace(uint32_t(row),uint32_t(instances.size()));
+                instances.push_back(instance);
+            }
         }
     }
+    if(collisionSectors&&nativeSectorLists) {
+        collisionSectors->resize(cellCount);
+        for(uint32_t cell=0;cell<cellCount;++cell)for(uint32_t list=0;list<listCount;++list) {
+            uint32_t node=read32(data,size_t(sectors)+cell*sectorStride+list*4);
+            std::set<uint32_t> visited;
+            while(node>=0x20&&contains(data,node,12)&&visited.insert(node).second) {
+                const auto found=rowToInstance.find(read32(data,node));
+                if(found!=rowToInstance.end())(*collisionSectors)[cell][list].push_back(found->second);
+                node=read32(data,size_t(node)+8);
+            }
+        }
+    }
+}
+
+std::vector<uint32_t> storylandOrderNativeSectorCandidates(const StorylandNativeWorld& world,
+    float minX,float minY,float maxX,float maxY,const std::vector<uint32_t>& candidates) {
+    const int side=world.paths.vcs?50:100;
+    if(world.nativeCollisionSectors.size()!=size_t(side*side)||candidates.size()<2||
+        !std::isfinite(minX)||!std::isfinite(minY)||!std::isfinite(maxX)||!std::isfinite(maxY))return candidates;
+    const float scale=world.paths.vcs?1.0f/80.0f:1.0f/40.0f;
+    const float offsetX=world.paths.vcs?30.0f:50.0f,offsetY=world.paths.vcs?25.0f:50.0f;
+    const auto cell=[&](float value,float offset) {return int(std::clamp(value*scale+offset,0.0f,float(side-1)));};
+    const int x0=cell(minX,offsetX),x1=cell(maxX,offsetX),y0=cell(minY,offsetY),y1=cell(maxY,offsetY);
+    if(candidates.size()<=32) {
+        std::array<uint32_t,32> values{};
+        std::copy(candidates.begin(),candidates.end(),values.begin());
+        const auto end=values.begin()+candidates.size();
+        if(!std::is_sorted(values.begin(),end))std::sort(values.begin(),end);
+        const auto uniqueEnd=std::unique(values.begin(),end);
+        const size_t count=size_t(uniqueEnd-values.begin());
+        uint32_t pendingBits=count==32?UINT32_MAX:(uint32_t(1)<<count)-1u;
+        uint64_t candidateBits=0;
+        for(auto it=values.begin();it!=uniqueEnd;++it)candidateBits|=uint64_t(1)<<(*it&63u);
+        std::vector<uint32_t> ordered;ordered.reserve(count);
+        const auto findPending=[&](uint32_t index) {
+            const auto found=std::lower_bound(values.begin(),uniqueEnd,index);
+            return found!=uniqueEnd&&*found==index?uint32_t(1)<<uint32_t(found-values.begin()):0u;
+        };
+        for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+            const auto& sector=world.nativeCollisionSectors[size_t(y)*side+x];
+            for(const auto& list:sector)for(uint32_t index:list) {
+                if(index>=world.instances.size()||!(candidateBits&(uint64_t(1)<<(index&63u))))continue;
+                const uint32_t bit=findPending(index);
+                if(!(pendingBits&bit))continue;
+                const auto& instance=world.instances[index];
+                if(instance.matrix!=instance.originalMatrix||instance.modelId!=instance.originalModelId)continue;
+                pendingBits&=~bit;ordered.push_back(index);
+                if(!pendingBits)return ordered;
+            }
+        }
+        for(uint32_t index:candidates) {
+            const uint32_t bit=findPending(index);
+            if(!(pendingBits&bit))continue;
+            pendingBits&=~bit;ordered.push_back(index);
+            if(!pendingBits)break;
+        }
+        return ordered;
+    }
+    struct Candidate {
+        uint32_t index;
+        bool pending=true;
+    };
+    std::vector<Candidate> remaining;
+    remaining.reserve(candidates.size());
+    for(uint32_t index:candidates)remaining.push_back({index});
+    const auto before=[](const Candidate& first,const Candidate& second) {
+        return first.index<second.index;
+    };
+    if(!std::is_sorted(remaining.begin(),remaining.end(),before))
+        std::sort(remaining.begin(),remaining.end(),before);
+    remaining.erase(std::unique(remaining.begin(),remaining.end(),
+        [](const Candidate& first,const Candidate& second) {
+            return first.index==second.index;
+        }),remaining.end());
+    const auto pending=[&](uint32_t index) {
+        const auto found=std::lower_bound(remaining.begin(),remaining.end(),index,
+            [](const Candidate& candidate,uint32_t value) {return candidate.index<value;});
+        return found!=remaining.end()&&found->index==index&&found->pending?found:remaining.end();
+    };
+    // Small broad-phase sets are common for ground and body queries. Most
+    // serialized sector entries cannot be candidates; reject them before the
+    // binary search without changing traversal or tie order.
+    uint64_t candidateBits=0;
+    const bool filterCandidates=remaining.size()<=32;
+    if(filterCandidates)for(const auto& candidate:remaining)
+        candidateBits|=uint64_t(1)<<(candidate.index&63u);
+    std::vector<uint32_t> ordered;ordered.reserve(candidates.size());
+    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+        const auto& sector=world.nativeCollisionSectors[size_t(y)*side+x];
+        for(const auto& list:sector)for(uint32_t index:list) {
+            if(index>=world.instances.size())continue;
+            if(filterCandidates&&!(candidateBits&(uint64_t(1)<<(index&63u))))continue;
+            const auto found=pending(index);
+            if(found==remaining.end())continue;
+            const auto& instance=world.instances[index];
+            if(instance.matrix!=instance.originalMatrix||instance.modelId!=instance.originalModelId)continue;
+            found->pending=false;
+            ordered.push_back(index);
+            if(ordered.size()==remaining.size())return ordered;
+        }
+    }
+    // Keep displaced/script-swapped and uncatalogued collision candidates in
+    // the live broadphase. Serialized static sectors cannot schedule them.
+    for(uint32_t index:candidates) {
+        const auto found=pending(index);
+        if(found==remaining.end())continue;
+        found->pending=false;
+        ordered.push_back(index);
+        if(ordered.size()==remaining.size())break;
+    }
+    return ordered;
 }
 
 std::array<float, 3> storylandCollisionSurfaceColor(uint8_t surface) {
@@ -1136,8 +1351,14 @@ bool storylandNativeTrafficRoutePosition(const StorylandNativePaths& paths,
     const StorylandNativeTrafficActor& actor, StorylandNativePoint& position,
     const StorylandNativeZones* zones, bool avoidLevelTransitions, bool ignoreDisabledRoads) {
     if(actor.node>=paths.nodes.size()||actor.nextNode>=paths.nodes.size()||
-        actor.node==actor.nextNode||!std::isfinite(actor.distance)||!std::isfinite(actor.groundOffset))
+        !std::isfinite(actor.distance)||!std::isfinite(actor.groundOffset))
         return false;
+    if(actor.node==actor.nextNode) {
+        if(actor.previousNode>=paths.nodes.size()||actor.previousNode==actor.node)return false;
+        position=lanePosition(paths,actor.previousNode,actor.node,1.0f,
+            actor.vehicle&&!actor.water?actor.laneOffset:0,actor.groundOffset,UINT32_MAX,actor.lane);
+        return finitePoint(position);
+    }
     const float length=pointDistance(paths.nodes[actor.node].position,paths.nodes[actor.nextNode].position);
     if(!std::isfinite(length)||length<.001f)return false;
     uint32_t following=chooseNext(paths,actor.nextNode,actor.node,actor.vehicle,
@@ -1150,6 +1371,25 @@ bool storylandNativeTrafficRoutePosition(const StorylandNativePaths& paths,
         actor.vehicle&&!actor.water?actor.laneOffset:0,actor.groundOffset,
         actor.previousNode,actor.lane,following);
     return std::isfinite(position.x)&&std::isfinite(position.y)&&std::isfinite(position.z);
+}
+
+void storylandAdvanceNativeTrafficRoute(const StorylandNativePaths& paths,
+    StorylandNativeTrafficActor& actor, float travel, const StorylandNativeZones* zones,
+    bool avoidLevelTransitions, bool fastLane, bool ignoreDisabledRoads) {
+    if(!std::isfinite(travel)||travel<=0||!std::isfinite(actor.distance))return;
+    if(fastLane&&actor.vehicle&&!actor.water)actor.lane=0;
+    for(size_t step=0;step<512&&travel>0;++step) {
+        if(actor.node>=paths.nodes.size()||actor.nextNode>=paths.nodes.size()||
+            actor.node==actor.nextNode)return;
+        const float length=pointDistance(paths.nodes[actor.node].position,paths.nodes[actor.nextNode].position);
+        if(!std::isfinite(length)||length<.001f)return;
+        actor.distance=std::clamp(actor.distance,0.0f,length);
+        const float advance=std::min(travel,length-actor.distance);
+        actor.distance+=advance;
+        travel-=advance;
+        if(actor.distance+.0001f<length)return;
+        if(!advanceTrafficJunction(paths,actor,zones,avoidLevelTransitions,ignoreDisabledRoads))return;
+    }
 }
 
 void storylandAdvanceNativeTraffic(const StorylandNativePaths& paths, StorylandNativeTrafficActor& actor, float seconds,
@@ -1193,40 +1433,7 @@ void storylandAdvanceNativeTraffic(const StorylandNativePaths& paths, StorylandN
         else if(!actor.vehicle) actor.yaw=desiredYaw;
         actor.position=target;
         if (actor.distance + 0.0001f < length) break;
-        actor.crossingCommitted=false;
-        actor.previousNode = actor.node;
-        actor.node = actor.nextNode;
-        actor.routeSeed = actor.routeSeed * 1664525u + 1013904223u + actor.node;
-        if (actor.destinationRouteValid && !actor.destinationRouteFinished) {
-            if (actor.destinationRouteCursor >= actor.destinationRoute.size() ||
-                actor.destinationRoute[actor.destinationRouteCursor] != actor.node) {
-                actor.destinationRouteValid = false;
-                actor.nextNode = actor.node;
-                actor.distance = 0;
-                return;
-            }
-            ++actor.destinationRouteCursor;
-            if (actor.destinationRouteCursor == actor.destinationRoute.size()) {
-                actor.destinationRouteFinished = true;
-                actor.nextNode = actor.node;
-                actor.distance = 0;
-                return;
-            }
-            const uint32_t next = actor.destinationRoute[actor.destinationRouteCursor];
-            if (!storylandVehicleRouteEdgeAllowed(paths,actor.node,next,zones,
-                avoidLevelTransitions||actor.avoidLevelTransitions,nullptr,ignoreDisabledRoads)) {
-                actor.destinationRouteValid = false;
-                actor.nextNode = actor.node;
-                actor.distance = 0;
-                return;
-            }
-            actor.nextNode = next;
-        } else {
-            actor.nextNode = chooseNext(paths, actor.node, actor.previousNode, actor.vehicle, actor.routeSeed,
-                zones,avoidLevelTransitions||actor.avoidLevelTransitions,ignoreDisabledRoads);
-        }
-        actor.distance = 0;
-        if (actor.nextNode == UINT32_MAX) { actor.nextNode = actor.node; return; }
+        if(!advanceTrafficJunction(paths,actor,zones,avoidLevelTransitions,ignoreDisabledRoads))return;
     }
 }
 
@@ -1287,8 +1494,9 @@ std::vector<StorylandEmbeddedCollision> storylandDecodeEmbeddedMdlCollision(cons
     return result;
 }
 
-bool storylandNativeWaterHeight(const StorylandNativeWorld& world,float x,float y,float& height) {
-    if(!std::isfinite(x)||!std::isfinite(y)) return false;
+bool storylandNativeWaterHeightNoWaves(const StorylandNativeWorld& world,float x,float y,float& height) {
+    if(!world.waterEnabled||!std::isfinite(x)||!std::isfinite(y)) return false;
+    if(world.waterGrid.valid)return world.waterGrid.heightAt(x,y,height);
     bool found=false;
     for(const auto& region:world.water) {
         if(x>=region.west&&x<=region.east&&y>=region.south&&y<=region.north) {
@@ -1298,12 +1506,49 @@ bool storylandNativeWaterHeight(const StorylandNativeWorld& world,float x,float 
     }
     return found;
 }
+bool storylandNativeWaterHeight(const StorylandNativeWorld& world,float x,float y,float& height) {
+    if(!world.waterEnabled||!std::isfinite(x)||!std::isfinite(y))return false;
+    if(world.nativePsp&&world.waterGrid.valid&&world.waterGrid.vcs&&
+        !StorylandVcsPspWaterSurface::insideMap(x,y)) {
+        height=6.0f;
+        return true;
+    }
+    if(!storylandNativeWaterHeightNoWaves(world,x,y,height))return false;
+    if(world.nativePsp&&world.waterGrid.vcs)
+        height+=world.pspWaterSurface.displacement(x,y);
+    return true;
+}
+std::array<float,3> storylandNativeWaterNormal(const StorylandNativeWorld& world,float x,float y) {
+    float height=0;
+    if(!world.nativePsp||!world.waterGrid.vcs||!world.pspWaterSurface.active||
+        !std::isfinite(x)||!std::isfinite(y)||!StorylandVcsPspWaterSurface::insideMap(x,y))return {0,0,1};
+    if(!storylandNativeWaterHeightNoWaves(world,x,y,height))return {0,0,1};
+    const auto point=StorylandVcsPspWaterSurface::vertexAt(x,y);
+    return world.pspWaterSurface.normal(point[0],point[1]);
+}
 bool storylandNativeWaterSegment(const StorylandNativeWorld& world,
     const StorylandNativePoint& from,const StorylandNativePoint& to) {
-    if(!finitePoint(from)||!finitePoint(to)) return false;
+    if(!world.waterEnabled||!finitePoint(from)||!finitePoint(to)) return false;
+    float fromZ=from.z,toZ=to.z;
+    if(world.waterGrid.valid) {
+        float firstHeight=0.0f,lastHeight=0.0f;
+        if(!world.waterGrid.heightAt(from.x,from.y,firstHeight)||
+           !world.waterGrid.heightAt(to.x,to.y,lastHeight))return false;
+        if(world.nativePsp&&world.waterGrid.vcs) {
+            float firstSurface=firstHeight,lastSurface=lastHeight;
+            storylandNativeWaterHeight(world,from.x,from.y,firstSurface);
+            storylandNativeWaterHeight(world,to.x,to.y,lastSurface);
+            fromZ-=firstSurface-firstHeight;
+            toZ-=lastSurface-lastHeight;
+        }
+        if(std::fabs(fromZ-firstHeight)>1.5f||std::fabs(toZ-lastHeight)>1.5f)return false;
+        const auto cellX=[&](float x) {return size_t((x-world.waterGrid.originX)/world.waterGrid.CellSize);};
+        const auto cellY=[&](float y) {return size_t((y-world.waterGrid.originY)/world.waterGrid.CellSize);};
+        if(cellX(from.x)==cellX(to.x)&&cellY(from.y)==cellY(to.y))return true;
+    }
     std::vector<std::pair<float,float>> intervals;
     for(const auto& region:world.water) {
-        if(std::fabs(from.z-region.height)>1.5f||std::fabs(to.z-region.height)>1.5f) continue;
+        if(std::fabs(fromZ-region.height)>1.5f||std::fabs(toZ-region.height)>1.5f) continue;
         float low=0,high=1;
         const auto clip=[&](float origin,float direction,float minimum,float maximum) {
             if(std::fabs(direction)<1e-7f) return origin>=minimum&&origin<=maximum;
@@ -1326,6 +1571,7 @@ bool storylandNativeWaterSegment(const StorylandNativeWorld& world,
 }
 void storylandPrepareNativeWater(const std::vector<uint8_t>& data,bool vcs,StorylandNativeWorld& world) {
     world.water.clear();
+    world.waterGrid=StorylandNativeWaterGrid{};
     const auto disableWater=[&]() {
         for(auto& node:world.paths.nodes) if(node.water) node.disabled=true;
     };
@@ -1335,6 +1581,18 @@ void storylandPrepareNativeWater(const std::vector<uint8_t>& data,bool vcs,Story
     if(!block||!contains(data,block,12)) {disableWater();return;}
     const uint32_t count=read32(data,block),levels=read32(data,block+4),rectangles=read32(data,block+8);
     if(count>48||!levels||!rectangles||!contains(data,levels,count,4)||!contains(data,rectangles,count,16)) {disableWater();return;}
+    // CWaterLevel stores the 64x64 coarse map immediately before its
+    // 128x128 fine map (librwgta tools/storiesconv/leedsgta.h). Both LCS and
+    // VCS use the fine map to decide which cells contain water.
+    constexpr size_t fineOffset=12+64*64;
+    if(count&&contains(data,size_t(block)+fineOffset,StorylandNativeWaterGrid::CellCount)) {
+        std::array<float,48> heights{};
+        for(uint32_t index=0;index<count;++index)
+            heights[index]=readFloat(data,size_t(levels)+size_t(index)*4);
+        storylandMakeNativeWaterGrid(data.data()+size_t(block)+fineOffset,
+            heights.data(),count,vcs,world.waterGrid,world.water);
+    }
+    if(!world.waterGrid.valid) {
     for(uint32_t index=0;index<count;++index) {
         const size_t bounds=size_t(rectangles)+size_t(index)*16;
         StorylandNativeWater region;
@@ -1344,6 +1602,7 @@ void storylandPrepareNativeWater(const std::vector<uint8_t>& data,bool vcs,Story
         if(finitePoint({region.west,region.south,region.height})&&
            finitePoint({region.east,region.north,region.height})&&region.west<region.east&&region.south<region.north)
             world.water.push_back(region);
+    }
     }
     if(world.water.empty()) {disableWater();return;}
     for(auto& node:world.paths.nodes) {

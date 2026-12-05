@@ -1,8 +1,8 @@
 {
   "name": "Storyland",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "internal_save_schema_version": 75,
-  "package_revision": "1.3.6-clean-full-source",
+  "package_revision": "1.3.7-routines-tyres-particles-road-physics",
   "archive_root": "Storyland",
   "source_layout": {
     "shared": "src",
@@ -15,5 +15,5 @@
     "Linux",
     "Android"
   ],
-  "note": "Full application source, game runtimes, build inputs and media assets. Optional vendor test suites, example programs, generated release-proof inventories and build-wide hash stamps are omitted."
+  "note": "Storyland source, shared game runtimes, build inputs and media assets."
 }

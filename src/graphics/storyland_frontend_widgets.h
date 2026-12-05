@@ -5,6 +5,56 @@
 #include <cstring>
 #include <string>
 
+inline const char* storylandRetailFrontendFont(const StorylandRetailHudAssets* assets,
+        const char* native = "gametext") {
+    if(assets&&assets->pcMode&&assets->sprites.count(std::string("pc:lcs:")+native))return native;
+    const char* original = std::strcmp(native,"fancytext")==0 ? "retail:fancytext" :
+        std::strcmp(native,"bigtext")==0 ? "retail:bigtext" :
+        std::strcmp(native,"pagertext")==0 ? "retail:pagertext" : "retail:gametext";
+    if(assets&&assets->fonts.count(original)&&assets->sprites.count(original))return original;
+    if(assets&&assets->fonts.count(native)&&assets->sprites.count(native)) {
+        const auto replacement=assets->sprites.find(std::string("pc:")+native);
+        if(!assets->pcMode||replacement==assets->sprites.end()||
+            assets->sprites.at(native)!=replacement->second)return native;
+    }
+    return original;
+}
+
+inline const char* storylandRetailFrontendBackground(const StorylandRetailHudAssets* assets) {
+    if(!assets)return nullptr;
+    for(const auto* name:{"retail:frontend_background","frontend_background"}) {
+        const auto found=assets->sprites.find(name);
+        if(found!=assets->sprites.end()&&found->second&&found->second->width&&found->second->height)
+            return name;
+    }
+    return nullptr;
+}
+
+inline bool storylandDrawLcsPspLegalCard(ImDrawList* draw,const StorylandRetailHudAssets* hud,
+        const std::filesystem::path& card,ImVec2 first,ImVec2 last) {
+    if(card.empty())return false;
+    auto name=card.stem().u8string();
+    std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+    const auto texture=storylandRetailSpriteTexture(hud,"splash:"+name);
+    if(!texture)return false;
+    const float scale=std::min((last.x-first.x)/480.0f,(last.y-first.y)/272.0f);
+    if(scale<=0)return false;
+    const ImVec2 a((first.x+last.x-480*scale)*.5f,(first.y+last.y-272*scale)*.5f);
+    draw->AddImage(texture,a,ImVec2(a.x+480*scale,a.y+272*scale));
+    return true;
+}
+
+inline bool storylandDrawRetailFrontendBackground(ImDrawList* draw,
+        const StorylandRetailHudAssets* assets,ImVec2 first,ImVec2 last,
+        ImU32 tint=IM_COL32_WHITE) {
+    const char* name=storylandRetailFrontendBackground(assets);
+    if(!draw||!name||last.x<=first.x||last.y<=first.y)return false;
+    const auto texture=storylandRetailSpriteTexture(assets,name);
+    if(!texture)return false;
+    draw->AddImage(texture,first,last,ImVec2(0,0),ImVec2(1,1),tint);
+    return true;
+}
+
 inline const char* storylandFrontendFont(const StorylandRetailHudAssets* assets, const char* native = "gametext") {
     const char* frontend = std::strcmp(native,"fancytext")==0 ? "frontend:fancytext" :
         std::strcmp(native,"bigtext")==0 ? "frontend:bigtext" :

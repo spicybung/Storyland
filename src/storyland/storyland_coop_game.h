@@ -1,6 +1,9 @@
 #pragma once
 #include "src/storyland/storyland_time.h"
+#include "src/storyland/storyland_blood_effects.h"
 #include "src/storyland/storyland_coop_sync.h"
+#include "src/storyland/storyland_coop_mission_identity.h"
+#include "src/storyland/storyland_coop_empire.h"
 #include "src/storyland/storyland_mission_program.h"
 #include "src/storyland/storyland_multiplayer.h"
 #include "src/storyland/storyland_coop_vehicles.h"
@@ -19,6 +22,22 @@ public:
         runtime.coopConnected = true;
         runtime.coopPlayerIndex = network.isHost() ? 0 : 1;
         runtime.coopFriendlyFire = network.friendlyFire();
+        sync.modelToWire=[this](int32_t model,int32_t& wire,uint32_t& type) {
+            if(network.encodeModel(model,wire,type))return true;
+            incompatibleModel=true;return false;
+        };
+        sync.modelFromWire=[this](int32_t wire,uint32_t type,int32_t& model) {
+            if(network.decodeModel(wire,type,model))return true;
+            incompatibleModel=true;return false;
+        };
+        sync.animationToWire=[this](int32_t group,int32_t animation,int32_t& wireGroup,int32_t& wireAnimation) {
+            if(network.encodeAnimation(group,animation,wireGroup,wireAnimation))return true;
+            incompatibleAnimation=true;return false;
+        };
+        sync.animationFromWire=[this](int32_t group,int32_t animation,int32_t& localGroup,int32_t& localAnimation) {
+            if(network.decodeAnimation(group,animation,localGroup,localAnimation))return true;
+            incompatibleAnimation=true;return false;
+        };
         wasDead = runtime.health <= 0 || runtime.busted;
         runtime.coopHitPlayer = [this](const StorylandCoopPlayerHit& hit) {
             if (!network.friendlyFire()) return;
@@ -47,19 +66,22 @@ public:
             lastPlayerShot=hit.shot; lastPlayerAttack=hit.attackTime;
             storylandRequestWeaponHitSpeech(runtime,-1,runtime.playerPosition,hit.weapon);
             if (runtime.inflictDamage(weapon->damage, uint8_t(hit.kind), hit.weapon, true,
-                hit.hitPiece, hit.hitDirection, true)) {
+                hit.hitPiece, hit.hitDirection, true, &hit.origin)) {
                 world().playerLastWeaponDamage=hit.weapon;
                 world().playerDamageSource={StorylandMissionEnvironment::DamageSourceKind::Character,-2};
             }
             return true;
         };
         sync.onParticles = [this](float sampledAt,const std::vector<StorylandRuntimeParticle>& particles) {
+            if (!storylandCoopPlayerInArea(network.connected(),network.remote.area,world().area)) return;
             const float age=std::max(0.0f,network.remote.elapsed+float(std::clamp(clock-remoteSampleTime,0.0,1.0))-sampledAt);
             for(auto p:particles) {
                 if(runtime.particles.size()>=2048)break;
                 if(p.remaining<=age)continue;
                 p.remaining-=age;
                 storylandAdvanceNativeParticlePresentation(p,age);
+                storylandAdvanceParticleTexture(p,age);
+                storylandUpdateBloodPool(p,age);
                 if(p.remaining<=0)continue;
                 p.position.x+=p.velocity.x*age; p.position.y+=p.velocity.y*age; p.position.z+=p.velocity.z*age;
                 runtime.particles.push_back(p);
@@ -86,14 +108,28 @@ public:
         };
         lastResult = world().missionResult.sequence;
         runtime.coopGuest = world().coopGuest = !network.isHost();
+        sync.mapMissionIdentity=[this](int32_t& index,const std::string& identity,uint64_t fingerprint) {
+            if(index<0)return true;
+            if(!missionScript) {incompatibleMission=true;return false;}
+            // A matching mission name does not prove that the two scripts use
+            // equivalent instructions, handles or global variables.  Free roam
+            // can use translated model identities; mission execution requires
+            // matching script bytes and native command behavior.
+            if(!storylandCoopMissionExecutionCompatible(missionFingerprint,fingerprint)) {
+                incompatibleMission=true;return false;
+            }
+            const int32_t mapped=storylandCoopMapMission(*missionScript,missionFingerprint,index,identity,fingerprint);
+            if(mapped<0) {incompatibleMission=true;return false;}
+            index=mapped;return true;
+        };
         sync.onMissionBegin = [this](int32_t index, bool restarted) {
             resetActorBindings(); requestedCutsceneSkip.clear();
             appliedResultEpoch = reportedResultEpoch = 0; stoppedByResult = false;
             if (restarted) {
                 if (!restartMission || !restartMission(index))
-                    status = "The host restarted the mission, but the local restart could not be queued.";
+                    status = "The host restarted the mission, but your game could not restart it.";
             } else if (index >= 0 && index < 0x40000000 && !program.startCoopMission(index, vm))
-                status = "The host's mission could not be started in the local script program.";
+                status = "Your game could not start the host's mission. Check that both players have the same mission files.";
             lastResult = world().missionResult.sequence;
         };
         sync.onMissionResult = [this](uint64_t epoch, int32_t, StorylandCoopSync::Phase phase,
@@ -116,7 +152,7 @@ public:
             auto timed = request;
             timed.attackTime = runtime.elapsed;
             if (timed.playerAttack && !sync.requestHit(timed.handle, timed))
-                status = "Co-op hit could not be sent: actor is not ready or the send queue is full.";
+                status = "Could not send this hit to the other player yet.";
             return true;
         };
         if (network.isHost()) {
@@ -135,12 +171,13 @@ public:
             runtime.coopChooseTarget = [this](const StorylandNativePoint& position, bool police) {
                 return sync.npcTarget(position, police);
             };
-            runtime.coopDamageRemote = [this](float amount, int32_t weapon, uint8_t kind, int32_t attacker) {
-                if (!sync.damageRemotePlayer(amount, weapon, kind, attacker)) status = "Co-op damage send queue is full.";
+            runtime.coopDamageRemote = [this](float amount, int32_t weapon, uint8_t kind, int32_t attacker, uint8_t piece) {
+                if (!sync.damageRemotePlayer(amount, weapon, kind, attacker, piece)) status = "Could not send this damage to the other player yet.";
             };
         }
     }
     ~StorylandCoopGame() {
+        empireReinforcements.clear(world(),[this](int32_t handle){if(actorRemoved)actorRemoved(handle);});
         runtime.coopHitPlayer = {}; runtime.coopRemoteLife = 0;
         runtime.coopConnected = false; runtime.coopRemoteVehicle = -1; runtime.coopPlayerIndex = 0;
         runtime.coopVehicleEntryAllowed = {}; runtime.coopPreferredVehicleSeat = {}; runtime.coopDisplaceDriver = {};
@@ -154,6 +191,10 @@ public:
     StorylandCoopGame(const StorylandCoopGame&) = delete;
     StorylandCoopGame& operator=(const StorylandCoopGame&) = delete;
     std::string status;
+    void setMissionScript(const StorylandScmFile& script) {
+        missionScript=&script;
+        missionFingerprint=storylandCoopMissionExecutionFingerprint(script,vm.vcs,vm.vcsOpcodePlatform);
+    }
     std::function<void(int32_t)> actorRemoved;
     std::function<void(int32_t, float, float)> actorMovement;
     StorylandCoopSync::Validator validateHit;
@@ -165,6 +206,7 @@ public:
     std::function<bool(int32_t)> restartMission;
 
     void restartWorld() {
+        empireReinforcements.clear(world(),[this](int32_t handle){if(actorRemoved)actorRemoved(handle);});
         restartRequested = network.isHost(); cursor = 0; nextPublish = 0;
         requestedCutsceneSkip.clear(); lastPlayerAttack = -1; lastPlayerShot = 0;
         lastExplosionShot = 0;
@@ -204,7 +246,11 @@ public:
         const bool dead=runtime.health<=0 || runtime.busted;
         if(wasDead && !dead) { if(++runtime.coopLife==0)++runtime.coopLife; }
         wasDead=dead;
-        if(remoteLife!=network.remote.life) {remoteLife=network.remote.life;lastPlayerAttack=-1;lastPlayerShot=lastExplosionShot=0;}
+        const bool observedRemoteLife = remoteLife != 0;
+        if(remoteLife!=network.remote.life) {
+            remoteLife=network.remote.life;lastPlayerAttack=-1;lastPlayerShot=lastExplosionShot=0;
+            remoteSeveranceObserved=false;
+        }
         if(lastRemoteSequence!=network.remoteSequence()) {
             remoteSampleTime=now;lastRemoteSequence=network.remoteSequence();
             if(remoteShotKnown && network.remote.shotSerial!=remoteShot && network.remote.health>0) {
@@ -218,19 +264,49 @@ public:
             }
             remoteShot=network.remote.shotSerial;remoteShotKnown=true;
         }
+        if (runtime.coopRemoteLife != network.remote.life) runtime.remoteDismemberment = {};
+        if (network.remote.health > 0 && runtime.remoteDismemberment.removedMask) runtime.remoteDismemberment = {};
+        else if (runtime.remoteDismemberment.removedMask != network.remote.dismemberedParts) {
+            const uint8_t added = uint8_t(network.remote.dismemberedParts & ~runtime.remoteDismemberment.removedMask);
+            StorylandDismemberment::record(runtime.remoteDismemberment, added, runtime.elapsed,
+                {network.remote.x, network.remote.y, network.remote.z}, nullptr);
+            runtime.remoteDismemberment.removedMask = network.remote.dismemberedParts;
+        }
+        if (network.remote.health > 0) remoteSeveranceObserved = false;
+        else if (network.remote.dismemberedParts && !remoteSeveranceObserved) {
+            remoteSeveranceObserved = true;
+            if (observedRemoteLife && runtime.extendedAndSaFeatures && network.remote.visible() &&
+                storylandCoopPlayerInArea(network.connected(),network.remote.area,world().area))
+                storylandQueueDismembermentScream(runtime,-2,
+                    {network.remote.x,network.remote.y,network.remote.z},-1,remoteSpeechIdentity);
+        }
         runtime.coopRemoteLife=network.remote.life;
         setPlayer(network.isHost() ? 0 : 1, local);
         setPlayer(network.isHost() ? 1 : 0, network.remote);
         runtime.coopRemotePosition = {network.remote.x, network.remote.y, network.remote.z};
         runtime.coopRemoteTorso = playerTorso(network.remote);
         runtime.coopRemoteHeading = network.remote.heading;
-        runtime.coopRemoteAlive = network.connected() && network.remote.health > 0 &&
+        runtime.coopRemoteAlive = storylandCoopPlayerInArea(network.connected(),network.remote.area,world().area) && network.remote.health > 0 &&
             !network.remote.dead() && !network.remote.busted() && network.remote.visible();
+        empireReinforcements.update(world(),vm.vcs,network.isHost(),network.connected(),{local.x,local.y,local.z},
+            [this](const StorylandNativePoint& position) {
+                return collisionWorld&&storylandNativeBodyClear(*collisionWorld,position,storylandNativeCharacterBody());
+            },[this](int32_t handle){if(actorRemoved)actorRemoved(handle);});
         if (restartRequested) return;
         if (network.isHost()) sync.observeCutscene(world().cutscene.name, world().cutscene.playing,
             world().cutscene.startRequest);
         const auto result = sync.pump(network, validateHit);
-        if (result.rejected) status = "Co-op ignored an invalid or outdated gameplay message.";
+        if(incompatibleMission||incompatibleModel||incompatibleAnimation) {
+            network.disconnect();
+            status=incompatibleModel?
+                "Co-op stopped because a character, vehicle, or object could not be matched between the two games.":
+                incompatibleAnimation?"Co-op stopped because a character movement could not be matched between the two games.":
+                "Co-op stopped because the game version or mission files do not match.";
+            network.status=status;
+            return;
+        }
+        if (result.rejected) status = "A co-op update was skipped because it arrived too late or could not be used.";
+        processSupportVehicles();
         if (!requestedCutsceneSkip.empty()) {
             if (!world().cutscene.playing || requestedCutsceneSkip != world().cutscene.name ||
                 sync.requestCutsceneSkip(requestedCutsceneSkip)) requestedCutsceneSkip.clear();
@@ -241,7 +317,7 @@ public:
                 explicit SkipGuard(bool& flag) : flag(flag) { flag = true; }
                 ~SkipGuard() { flag = false; }
             } guard(applyingSkip);
-            if (!skipCutscene()) status = "The synchronized cutscene skip could not be applied.";
+            if (!skipCutscene()) status = "Your game could not skip the cutscene with the other player.";
         }
         applyActors();
         if (approvedJack && pendingJackSlot >= 0 && vehicleActors && runtime.occupiedVehicle < 0 &&
@@ -271,13 +347,15 @@ public:
             bool epochReady = true;
             if (restartRequested || !sync.missionId() || sync.missionIndex() != activeMission) {
                 if (sync.beginMission(activeMission, activeMission < 0 ?
-                    StorylandCoopSync::Phase::FreeRoam : StorylandCoopSync::Phase::Running, restartRequested)) {
+                    StorylandCoopSync::Phase::FreeRoam : StorylandCoopSync::Phase::Running, restartRequested,
+                    missionScript?storylandCoopUniqueMissionIdentity(*missionScript,activeMission):std::string{},missionFingerprint)) {
                     cursor = 0; nextPublish = 0; lastResult = world().missionResult.sequence; stoppedByResult = false;
                     restartRequested = false;
                 } else epochReady = false;
             }
             if (epochReady) sync.observeCutscene(world().cutscene.name, world().cutscene.playing,
                 world().cutscene.startRequest);
+            if(epochReady)processSupportVehicles();
             if (epochReady && now >= nextPublish && network.pendingGameMessages() < 16 && sync.pending() < 8) {
                 nextPublish = now + 0.1;
                 std::vector<int32_t> removed;
@@ -310,22 +388,37 @@ public:
             nextParticles=now+.05;
             std::vector<StorylandRuntimeParticle> batch;
             std::vector<size_t> selected;
-            const bool canSend=network.pendingGameMessages()<8 && sync.pending()<8;
+            size_t selectedThisTick=0;
+            bool canSend=network.pendingGameMessages()<8 && sync.pending()<8;
+            const auto flushBatch=[&]() {
+                if(batch.empty())return;
+                if(sync.publishParticles(runtime.elapsed,batch)) {
+                    for(size_t index:selected)runtime.particles[index].coopSent=true;
+                } else canSend=false;
+                batch.clear();selected.clear();
+                if(sync.pending()>=8)canSend=false;
+            };
             for(bool important:{true,false})for(size_t index=0;index<runtime.particles.size();++index) {
                 auto& p=runtime.particles[index];
                 if(p.coopSent||urgentParticle(p)!=important)continue;
-                if(p.remaining<=0 || p.lifetime>60 || p.size<=0 ||
-                    std::hypot(p.position.x-localPlayer.x,p.position.y-localPlayer.y,p.position.z-localPlayer.z)>80) {
+                // Invalid particles cannot block a whole batch.
+                if(!StorylandCoopSync::particleReplicable(p)) {p.coopSent=true;continue;}
+                const bool screen=StorylandCoopSync::screenParticle(p);
+                if(screen && !StorylandCoopSync::usableViewport(runtime.coopViewportWidth,runtime.coopViewportHeight)) {
                     p.coopSent=true;continue;
                 }
-                if(!canSend || batch.size()==8) {
+                if(p.remaining<=0 || p.lifetime>60 || p.size<=0 ||
+                    (!screen && std::hypot(p.position.x-localPlayer.x,p.position.y-localPlayer.y,p.position.z-localPlayer.z)>80)) {
+                    p.coopSent=true;continue;
+                }
+                if(!canSend || selectedThisTick>=8) {
                     if(!important)p.coopSent=true;
                     continue;
                 }
-                batch.push_back(p);selected.push_back(index);
+                batch.push_back(p);selected.push_back(index);++selectedThisTick;
+                if(batch.size()==StorylandCoopSync::MaximumParticlesPerPacket)flushBatch();
             }
-            if(!batch.empty() && sync.publishParticles(runtime.elapsed,batch))
-                for(size_t index:selected)runtime.particles[index].coopSent=true;
+            flushBatch();
         }
         if (restartRequested) sync.flush([&](const auto& bytes){return network.sendGameMessage(bytes);});
         else sync.pump(network, validateHit);
@@ -333,6 +426,12 @@ public:
 
     const StorylandCoopSync& state() const { return sync; }
 private:
+    StorylandCoopEmpireReinforcements empireReinforcements;
+    const StorylandScmFile* missionScript=nullptr;
+    uint64_t missionFingerprint=0;
+    bool incompatibleMission=false;
+    bool incompatibleAnimation=false;
+    bool incompatibleModel=false;
     bool receiveExplosion(const StorylandCoopPlayerHit& hit) {
         StorylandExplosionProfile profile;
         if (hit.targetLife != runtime.coopLife || runtime.health <= 0 || runtime.busted ||
@@ -383,6 +482,17 @@ private:
     bool receiveVehicleEvent(const StorylandCoopSync::VehicleEvent& event) {
         using Action = StorylandCoopSync::VehicleEvent::Action;
         if (!vehicleActors) return false;
+        if(event.action==Action::SpawnSupport) {
+            if(network.isHost()||sync.missionPhase()!=StorylandCoopSync::Phase::Running||
+                event.life!=network.remote.life||(event.identity&0xc0000000u)!=0xc0000000u)return false;
+            if(supportEpoch!=sync.missionId()) {
+                supportEpoch=sync.missionId();supportSources.clear();pendingSupport.clear();
+            }
+            if(supportVehicles.count(event.identity)||pendingSupport.count(event.identity))return true;
+            if(pendingSupport.size()>=16)return false;
+            pendingSupport.emplace(event.identity,event);
+            return true;
+        }
         if (event.action == Action::Grant || event.action == Action::Reject) {
             if (event.identity != pendingJack || event.life != pendingJackLife ||
                 event.model != pendingJackModel || event.life != runtime.coopLife || clock > jackDeadline) return false;
@@ -492,6 +602,106 @@ private:
             pendingJack = approvedJack = 0; pendingJackSlot = -1;
         }
     }
+
+    bool spawnSupportVehicle(const StorylandCoopSync::VehicleEvent& event) {
+        if(!vehicleActors||vehicleActors->size()>=runtime.vehicles.size())return false;
+        if(storylandCoopVehicleSlot(runtime,*vehicleActors,event.identity,event.model)>=0)return true;
+        StorylandNetworkPlayer remote;
+        remote.vehicleIdentity=event.identity;remote.vehicleModel=event.model;
+        remote.area=world().area;remote.carX=event.position.x;remote.carY=event.position.y;
+        remote.carZ=event.position.z;remote.carHeading=event.heading;
+        const auto definition=std::find_if(runtime.modelDefinitions.begin(),runtime.modelDefinitions.end(),
+            [&](const auto& item){return int32_t(item.modelId)==event.model;});
+        if(definition!=runtime.modelDefinitions.end()&&definition->domain==StorylandVehicleDomain::Water)
+            remote.carFlags|=1;
+        const int32_t slot=storylandBindCoopVehicle(runtime,*vehicleActors,remote,ensureVehicleModel);
+        if(slot<0)return false;
+        auto& vehicle=runtime.vehicles[size_t(slot)];
+        (*vehicleActors)[size_t(slot)].water=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Water;
+        vehicle.garageOwner=1;vehicle.coopControlled=false;vehicle.hasDriver=false;
+        vehicle.parked=true;vehicle.aiActive=false;vehicle.missionDriver=false;
+        supportVehicles[event.identity]=sync.missionId();
+        return true;
+    }
+
+    void processSupportVehicles() {
+        using Action=StorylandCoopSync::VehicleEvent::Action;
+        if(!vehicleActors)return;
+        const uint64_t epoch=sync.missionId();
+        const bool active=epoch&&sync.missionPhase()==StorylandCoopSync::Phase::Running;
+        if(supportEpoch!=epoch||!active) {
+            supportEpoch=epoch;supportSources.clear();pendingSupport.clear();
+        }
+        for(auto it=supportVehicles.begin();it!=supportVehicles.end();) {
+            if(active&&it->second==epoch){++it;continue;}
+            const uint32_t identity=it->first;
+            const bool remoteUsing=network.remote.seated()&&network.remote.vehicleIdentity==identity;
+            bool inUse=remoteUsing;
+            for(size_t slot=0;slot<vehicleActors->size()&&slot<runtime.vehicles.size();++slot) {
+                auto& vehicle=runtime.vehicles[slot];
+                if(vehicle.coopIdentity!=identity)continue;
+                inUse|=int(slot)==runtime.occupiedVehicle||int(slot)==runtime.transitionVehicle;
+                if(!inUse) {vehicle.visible=false;vehicle.collisionEnabled=false;vehicle.health=0;vehicle.coopIdentity=0;}
+                break;
+            }
+            if(inUse)++it;else it=supportVehicles.erase(it);
+        }
+        if(!active)return;
+        for(auto it=pendingSupport.begin();it!=pendingSupport.end();) {
+            if(spawnSupportVehicle(it->second))it=pendingSupport.erase(it);else ++it;
+        }
+        if(!network.isHost()||!network.connected()||!runtime.coopRemoteAlive||!collisionWorld)return;
+        for(const auto& entry:world().missionVehicles) {
+            const int32_t handle=entry.first;const auto& scripted=entry.second;
+            const int32_t slot=scripted.spawnedSlot;
+            if(handle<0||scripted.deleted||!scripted.alive||slot<0||
+                size_t(slot)>=vehicleActors->size()||size_t(slot)>=runtime.vehicles.size())continue;
+            const auto& vehicle=runtime.vehicles[size_t(slot)];
+            const auto& actor=(*vehicleActors)[size_t(slot)];
+            if(vehicle.scriptHandle!=handle||(!vehicle.nativeDefinition.twoWheels()&&
+                !vehicle.nativeDefinition.vcsJetSki()))continue;
+            auto found=supportSources.find(handle);
+            if(found==supportSources.end()) {
+                // Capture the authored spawn while the host has not yet taken it.
+                if(runtime.occupiedVehicle==slot||runtime.transitionVehicle==slot)continue;
+                found=supportSources.emplace(handle,SupportSource{actor.position,actor.yaw,
+                    int32_t(vehicle.nativeDefinition.modelId),false}).first;
+            }
+            auto& source=found->second;
+            if(source.sent||source.model!=int32_t(vehicle.nativeDefinition.modelId)||
+                runtime.occupiedVehicle!=slot||runtime.playerVehicleSeat>=0)continue;
+            const float safeRadius=std::max(4.0f,vehicle.halfLength*2.0f+1.0f);
+            if(std::hypot(actor.position.x-source.position.x,actor.position.y-source.position.y,
+                actor.position.z-source.position.z)<safeRadius)continue;
+            if(std::hypot(network.remote.x-source.position.x,network.remote.y-source.position.y,
+                network.remote.z-source.position.z)<std::max(1.0f,vehicle.halfWidth+.5f))continue;
+            bool clear=true;
+            for(size_t other=0;other<vehicleActors->size()&&other<runtime.vehicles.size();++other) {
+                if(int32_t(other)==slot||!runtime.vehicles[other].collisionEnabled||!runtime.vehicles[other].visible)continue;
+                const auto& position=(*vehicleActors)[other].position;
+                if(std::hypot(position.x-source.position.x,position.y-source.position.y,position.z-source.position.z)<
+                    vehicle.halfLength+runtime.vehicles[other].halfLength+1.0f) {clear=false;break;}
+            }
+            StorylandNativeBody body;
+            body.halfLength=std::max(.2f,vehicle.halfLength);body.halfWidth=std::max(.2f,vehicle.halfWidth);
+            body.lower=-.1f;body.height=std::max(.5f,vehicle.bodyHeight);body.yaw=source.heading;body.character=true;
+            if(!clear||!storylandNativeBodyClear(*collisionWorld,source.position,body))continue;
+            if(++nextSupportIdentity>=0x40000000u)nextSupportIdentity=1;
+            StorylandCoopSync::VehicleEvent event;
+            event.action=Action::SpawnSupport;event.identity=0xc0000000u|nextSupportIdentity;
+            event.life=runtime.coopLife;event.model=source.model;event.position=source.position;
+            event.heading=source.heading;
+            if(!spawnSupportVehicle(event))continue;
+            if(!sync.vehicleEvent(event)) {
+                const int32_t created=storylandCoopVehicleSlot(runtime,*vehicleActors,event.identity,event.model);
+                if(created>=0&&size_t(created)+1==vehicleActors->size()) {
+                    vehicleActors->pop_back();runtime.vehicles[size_t(created)]={};
+                }
+                supportVehicles.erase(event.identity);continue;
+            }
+            source.sent=true;
+        }
+    }
     void publishGarages() {
         if (!vehicleActors || !sync.missionId()) return;
         for (size_t slot = 0; slot < runtime.vehicles.size() && slot < vehicleActors->size(); ++slot) {
@@ -528,7 +738,8 @@ private:
     StorylandMissionEnvironment& world() { return environment; }
     void setPlayer(unsigned index, const StorylandNetworkPlayer& source) {
         StorylandCoopAuthority::Player player;
-        player.connected = network.connected(); player.alive = source.health > 0 && !source.dead();
+        player.connected = storylandCoopPlayerInArea(network.connected(),source.area,world().area);
+        player.alive = source.health > 0 && !source.dead();
         player.arrested = source.busted(); player.policeIgnore = source.policeIgnore(); player.wanted = source.wanted;
         player.position = {source.x, source.y, source.z}; sync.setPlayer(index, player);
     }
@@ -561,6 +772,7 @@ private:
             const auto local = world().missionCharacters.find(entry.first);
             const bool changedModel = local != world().missionCharacters.end() &&
                 local->second.model != state.identity.model;
+            if (newActor || changedModel) binding.severanceObserved = false;
             if (changedModel) {
                 storylandDeleteMissionCharacter(world(), entry.first); runtime.missionCombat.erase(entry.first);
                 if (actorRemoved) actorRemoved(entry.first);
@@ -577,6 +789,24 @@ private:
             character.heading += std::remainder(state.heading-character.heading,360.0f)*weight; character.health = state.health; character.armour = state.armour;
             character.alive = state.alive; character.visible = state.visible;
             character.deathRecorded = state.deathRecorded;
+            character.dismemberedParts = state.health <= 0 ? state.dismemberedParts : 0;
+            auto& severance = runtime.missionCombat[entry.first].dismemberment;
+            if (state.health > 0 && severance.removedMask) severance = {};
+            else {
+                const uint8_t added = uint8_t(character.dismemberedParts & ~severance.removedMask);
+                StorylandDismemberment::record(severance, added, runtime.elapsed,
+                    {character.x, character.y, character.z}, nullptr);
+                severance.removedMask = character.dismemberedParts;
+                severance.modelId = character.model;
+            }
+            if (state.health > 0) binding.severanceObserved = false;
+            else if (character.dismemberedParts && !binding.severanceObserved) {
+                binding.severanceObserved = true;
+                if (!newActor && !changedModel && runtime.extendedAndSaFeatures &&
+                    character.visible && network.remote.area == world().area)
+                    storylandQueueDismembermentScream(runtime,int(runtime.pedestrians.size())+entry.first,
+                        {character.x,character.y,character.z},state.lastWeaponDamage);
+            }
             character.animationGroup = state.animationGroup; character.animationId = state.animation;
             character.animationLoop = state.animationLoop;
             const uint32_t presentationElapsed = uint32_t(std::clamp(clock-binding.receivedAt,0.0,0.15)*1000.0);
@@ -630,13 +860,20 @@ private:
         }
     }
     StorylandNetworkPlayer localPlayer;
+    struct SupportSource { StorylandNativePoint position;float heading=0;int32_t model=-1;bool sent=false; };
+    std::map<int32_t,SupportSource> supportSources;
+    std::map<uint32_t,uint64_t> supportVehicles;
+    std::map<uint32_t,StorylandCoopSync::VehicleEvent> pendingSupport;
+    uint64_t supportEpoch=0;
+    uint32_t nextSupportIdentity=0;
     uint32_t nextVehicleIdentity = 0;
     uint32_t pendingJack = 0, approvedJack = 0, pendingJackLife = 0;
     int32_t pendingJackSlot = -1, pendingJackModel = -1;
     uint32_t grantedJack = 0, grantedJackLife = 0, takingVehicle = 0;
     double jackDeadline = 0, grantedDeadline = 0;
     std::map<uint32_t,int32_t> sentGarages;
-    bool wasDead=false,remoteShotKnown=false;
+    bool wasDead=false,remoteShotKnown=false,remoteSeveranceObserved=false;
+    uint64_t remoteSpeechIdentity=storylandNewCharacterSpeechIdentity();
     uint32_t lastPlayerShot=0,lastExplosionShot=0,remoteShot=0,remoteLife=0,lastRemoteSequence=0;
     float lastPlayerAttack=-1;
     double nextParticles=0,remoteSampleTime=0;
@@ -646,7 +883,12 @@ private:
     StorylandMultiplayer& network;
     StorylandMissionEnvironment& environment;
     StorylandCoopSync sync;
-    struct Binding { uint64_t generation = 0; uint32_t sampledAt = 0, shotSerial = 0; double receivedAt = 0; };
+    struct Binding {
+        uint64_t generation = 0;
+        uint32_t sampledAt = 0, shotSerial = 0;
+        double receivedAt = 0;
+        bool severanceObserved = false;
+    };
     std::map<int32_t, Binding> bindings;
     uint64_t lastResult = 0, appliedResultEpoch = 0, reportedResultEpoch = 0;
     int32_t cursor = 0;

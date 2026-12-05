@@ -15,6 +15,7 @@ constexpr float EdgeHorizontal = -0.40f;
 constexpr float StandHorizontal = 0.15f;
 constexpr float StandVertical = 1.0f;
 constexpr float MinimumStretchGrab = 1.40f;
+constexpr float MinimumLedgeRelief = 0.65f;
 
 void changeAction(StorylandExtendedMovement& state, StorylandExtendedAction action) {
     state.action = action;
@@ -81,6 +82,26 @@ bool sideLipPresent(const StorylandNativeWorld& world,const StorylandNativePoint
     const auto outside=ledgeOffset(ledge,heading,-.18f,-.04f);
     const auto inside=ledgeOffset(ledge,heading,.18f,-.04f);
     return storylandTraceNativeSegment(world,outside,inside)<.99f;
+}
+
+bool climbableFace(const StorylandNativeWorld& world, const StorylandNativePoint& ledge,
+    float heading) {
+    // Measure the exposed riser at the contact, independent of the jumping
+    // player's feet or the height gained walking up a sloping approach.
+    const float walkableNormalZ = world.paths.vcs ? .50f : .70710678f;
+    const auto approachTop = ledgeOffset(ledge,heading,-.18f,.04f);
+    const auto approachBottom = ledgeOffset(ledge,heading,-.18f,-MinimumLedgeRelief);
+    StorylandNativePoint normal{};
+    uint8_t surface = 0;
+    if (storylandTraceNativeGround(world,approachTop,approachBottom,surface,&normal) < 1 &&
+        std::fabs(normal.z) >= walkableNormalZ) return false;
+    for (float depth : {.04f, MinimumLedgeRelief}) {
+        const auto outside = ledgeOffset(ledge,heading,-.18f,-depth);
+        const auto inside = ledgeOffset(ledge,heading,.18f,-depth);
+        const float hit = storylandTraceNativeGround(world,outside,inside,surface,&normal);
+        if (hit <= 0 || hit >= .99f || std::fabs(normal.z) >= walkableNormalZ) return false;
+    }
+    return true;
 }
 
 StorylandNativeBody climbBody(float heading) {
@@ -176,7 +197,7 @@ bool storylandTryStartClimb(StorylandExtendedMovement& state, const StorylandNat
     if(!wallFound)return false;
 
     constexpr float maximumRise=3.30f;
-    const float minimumRise=airborne?.08f:.32f;
+    const float minimumRise=airborne?.08f:MinimumLedgeRelief;
     // Use the first clear height above the contacted wall. A single ray from
     // maximum reach sees the top of an awning instead of the usable lip below.
     for(float probeHeight=minimumRise+.16f;probeHeight<=maximumRise+.20f;probeHeight+=.16f) {
@@ -197,6 +218,7 @@ bool storylandTryStartClimb(StorylandExtendedMovement& state, const StorylandNat
             if(rise<minimumRise || rise>maximumRise)continue;
             const StorylandNativePoint ledge{position.x+forwardX*wallDistance,
                 position.y+forwardY*wallDistance,ledgeZ};
+            if (!climbableFace(world,ledge,headingDegrees)) continue;
             const auto edge=ledgeOffset(ledge,headingDegrees,EdgeHorizontal,
                 std::max(position.z,ledgeZ-PedOriginAboveFeet)-ledgeZ);
             // Start the jump-and-grab as soon as the hanging feet clear the
@@ -268,7 +290,7 @@ bool storylandTryStartClimb(StorylandExtendedMovement& state, const StorylandNat
         if(rise<minimumRise || rise>maximumRise)continue;
         const StorylandNativePoint ledge{position.x+forwardX*wallDistance,
             position.y+forwardY*wallDistance,position.z+rise};
-        if(!sideLipPresent(world,ledge,headingDegrees))continue;
+        if(!climbableFace(world,ledge,headingDegrees))continue;
         const auto landingProbe=ledgeOffset(ledge,headingDegrees,1.15f,0);
         StorylandNativePoint landing{};
         if(!supportAt(world,landingProbe,.08f,rise+1.0f,landing) ||

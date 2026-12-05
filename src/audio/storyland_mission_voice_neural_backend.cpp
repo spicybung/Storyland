@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <thread>
@@ -136,14 +137,17 @@ struct Settings {
     std::filesystem::path interpreter;
     std::filesystem::path worker;
     std::filesystem::path configuration;
+    std::filesystem::path catalogue;
     std::filesystem::file_time_type workerModified{};
     std::filesystem::file_time_type configurationModified{};
+    std::filesystem::file_time_type catalogueModified{};
     std::chrono::seconds timeout{900};
 
     bool sameFiles(const Settings& other) const {
         return interpreter == other.interpreter && worker == other.worker &&
-               configuration == other.configuration && workerModified == other.workerModified &&
-               configurationModified == other.configurationModified;
+               configuration == other.configuration && catalogue == other.catalogue &&
+               workerModified == other.workerModified && configurationModified == other.configurationModified &&
+               catalogueModified == other.catalogueModified;
     }
 };
 
@@ -152,17 +156,11 @@ bool settings(Settings& result, std::string& error) {
     result.worker = environmentPath("STORYLAND_VOICE_WORKER");
     if (result.worker.empty()) result.worker = directory / "storyland_neural_voice_worker.py";
     result.worker = absolutePath(result.worker);
-    if (!isFile(result.worker)) {
-        error = "The Chatterbox voice worker is missing. Set STORYLAND_VOICE_WORKER or install speech/neural beside Storyland.";
-        return false;
-    }
     result.configuration = environmentPath("STORYLAND_VOICE_CONFIG");
     if (result.configuration.empty()) result.configuration = directory / "voice_config.json";
     result.configuration = absolutePath(result.configuration);
-    if (!isFile(result.configuration)) {
-        error = "The Chatterbox voice configuration is missing. Set STORYLAND_VOICE_CONFIG to the model and character reference configuration.";
-        return false;
-    }
+    const auto stagedCatalogue = directory / "vcs_approved_voice_lines.json";
+    if (isFile(stagedCatalogue)) result.catalogue = absolutePath(stagedCatalogue);
     auto interpreter = environmentPath("STORYLAND_VOICE_PYTHON");
     if (interpreter.empty()) {
 #if defined(_WIN32)
@@ -192,20 +190,35 @@ bool settings(Settings& result, std::string& error) {
 #endif
     }
     result.interpreter = findInterpreter(interpreter);
+    if (!isFile(result.worker)) {
+        error = "The Chatterbox voice program is missing. Open Chatterbox setup to install the voice files.";
+        return false;
+    }
+    if (!isFile(result.configuration)) {
+        error = "Chatterbox has not been configured. Open Chatterbox setup, then check the setup again.";
+        return false;
+    }
     if (result.interpreter.empty()) {
-        error = "The neural voice Python interpreter is unavailable. Set STORYLAND_VOICE_PYTHON to the configured Python executable.";
+        error = "Python could not be started for voice generation. Set STORYLAND_VOICE_PYTHON to the Python program used for voices.";
         return false;
     }
     std::error_code filesystemError;
     result.workerModified = std::filesystem::last_write_time(result.worker, filesystemError);
     if (filesystemError) {
-        error = "The neural voice worker could not be inspected.";
+        error = "The voice program could not be checked.";
         return false;
     }
     result.configurationModified = std::filesystem::last_write_time(result.configuration, filesystemError);
     if (filesystemError) {
-        error = "The neural voice configuration could not be inspected.";
+        error = "The voice settings file could not be checked.";
         return false;
+    }
+    if (!result.catalogue.empty()) {
+        result.catalogueModified = std::filesystem::last_write_time(result.catalogue, filesystemError);
+        if (filesystemError) {
+            error = "The voice dialogue file could not be checked.";
+            return false;
+        }
     }
     const std::string timeout = environmentPath("STORYLAND_VOICE_TIMEOUT_SECONDS").u8string();
     if (!timeout.empty()) {
@@ -221,6 +234,165 @@ bool settings(Settings& result, std::string& error) {
             error = "STORYLAND_VOICE_TIMEOUT_SECONDS must be an integer from 15 to 3600.";
             return false;
         }
+    }
+    return true;
+}
+
+bool readConfiguration(const std::filesystem::path& path, Json& configuration, std::string& error) {
+    std::error_code fileError;
+    const auto bytes = std::filesystem::file_size(path, fileError);
+    if (fileError || bytes == 0 || bytes > 1024 * 1024) {
+        error = "The Chatterbox settings file is missing, empty or too large.";
+        return false;
+    }
+    std::ifstream input(path, std::ios::binary);
+    configuration = Json::parse(input, nullptr, false);
+    if (!configuration.is_object() || configuration.value("format", std::string{}) != "storyland_neural_voice_config" ||
+        !configuration.contains("format_version") || configuration["format_version"] != 1 ||
+        !configuration.contains("profiles") || !configuration["profiles"].is_object()) {
+        error = "The Chatterbox settings file is invalid. Run Chatterbox setup to repair it.";
+        return false;
+    }
+    return true;
+}
+
+std::filesystem::path referencePath(const Json& configuration, const std::filesystem::path& configPath,
+                                    std::string_view profileId, std::string_view language, std::string& error) {
+    if (profileId.empty()) return {};
+    const std::string profileKey(profileId);
+    const auto& profiles = configuration["profiles"];
+    if (!profiles.contains(profileKey) || !profiles[profileKey].is_object()) {
+        error = "No reference recording is configured for this character.";
+        return {};
+    }
+    const auto& profile = profiles[profileKey];
+    const Json* reference = nullptr;
+    if (!language.empty() && profile.contains("reference_audio_by_language")) {
+        const auto& byLanguage = profile["reference_audio_by_language"];
+        if (!byLanguage.is_object()) {
+            error = "The language-specific reference settings are invalid.";
+            return {};
+        }
+        const std::string languageKey(language);
+        if (byLanguage.contains(languageKey)) reference = &byLanguage[languageKey];
+    }
+    if (reference == nullptr && profile.contains("reference_audio")) reference = &profile["reference_audio"];
+    if (reference == nullptr || !reference->is_string() || reference->get_ref<const std::string&>().empty() ||
+        reference->get_ref<const std::string&>().find('\0') != std::string::npos) {
+        error = "Choose a reference recording for this character and language.";
+        return {};
+    }
+    auto path = std::filesystem::u8path(reference->get<std::string>());
+    if (path.is_relative()) path = configPath.parent_path() / path;
+    path = absolutePath(path);
+    if (!isFile(path)) error = "The reference recording could not be found: " + path.u8string();
+    return path;
+}
+
+bool validateReferenceWave(const std::filesystem::path& path, std::string& error) {
+    std::error_code fileError;
+    const auto size = std::filesystem::file_size(path, fileError);
+    if (fileError || !isFile(path) || size < 44 || size > 6 * 1024 * 1024) {
+        error = "Choose a WAV reference recording no larger than 6 MiB.";
+        return false;
+    }
+    std::string extension = path.extension().u8string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char value) {
+        return value >= 'A' && value <= 'Z' ? char(value + ('a' - 'A')) : char(value);
+    });
+    if (extension != ".wav") {
+        error = "The reference recording must be a WAV file.";
+        return false;
+    }
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    std::ifstream input(path, std::ios::binary);
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        error = "The complete reference recording could not be read.";
+        return false;
+    }
+    const auto word = [&](std::size_t offset) {
+        return std::uint16_t(bytes[offset]) | (std::uint16_t(bytes[offset + 1]) << 8);
+    };
+    const auto integer = [&](std::size_t offset) {
+        return std::uint32_t(bytes[offset]) | (std::uint32_t(bytes[offset + 1]) << 8) |
+            (std::uint32_t(bytes[offset + 2]) << 16) | (std::uint32_t(bytes[offset + 3]) << 24);
+    };
+    if (std::memcmp(bytes.data(), "RIFF", 4) != 0 || std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
+        error = "The selected file is not a WAV recording.";
+        return false;
+    }
+    const std::uint64_t end = std::uint64_t(integer(4)) + 8;
+    if (end > bytes.size() || end < 12) {
+        error = "The WAV reference recording is incomplete.";
+        return false;
+    }
+    std::uint32_t rate = 0;
+    bool formatFound = false;
+    for (std::uint64_t offset = 12; offset + 8 <= end;) {
+        const auto chunk = static_cast<std::size_t>(offset);
+        const std::uint64_t count = integer(chunk + 4);
+        const std::uint64_t data = offset + 8;
+        if (count > end - data) {
+            error = "The WAV reference recording is incomplete.";
+            return false;
+        }
+        if (std::memcmp(bytes.data() + chunk, "fmt ", 4) == 0) {
+            if (count < 16 || word(chunk + 8) != 1 || word(chunk + 10) != 1 || word(chunk + 22) != 16) {
+                error = "The reference must be an uncompressed mono WAV recording with 16-bit samples.";
+                return false;
+            }
+            rate = integer(chunk + 12);
+            if (rate < 8000 || rate > 96000 || word(chunk + 20) != 2 || integer(chunk + 16) != rate * 2) {
+                error = "The reference recording must use a sample rate from 8 to 96 kHz.";
+                return false;
+            }
+            formatFound = true;
+        } else if (std::memcmp(bytes.data() + chunk, "data", 4) == 0) {
+            if (!formatFound || count % 2 != 0 || count / 2 < rate || count / 2 > std::uint64_t(rate) * 30) {
+                error = "The reference recording must contain 1 to 30 seconds of mono audio.";
+                return false;
+            }
+            const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(data);
+            if (std::none_of(begin, begin + static_cast<std::ptrdiff_t>(count), [](unsigned char value) { return value != 0; })) {
+                error = "The reference recording contains only silence.";
+                return false;
+            }
+            return true;
+        }
+        offset = data + count + (count & 1u);
+    }
+    error = "The WAV reference recording has no playable audio.";
+    return false;
+}
+
+bool saveConfiguration(const std::filesystem::path& path, const Json& configuration, std::string& error) {
+    static std::atomic<std::uint64_t> serial{0};
+    const std::string serialized = configuration.dump(2) + '\n';
+    auto temporary = path;
+    temporary += ".tmp-" + std::to_string(Clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        error = "The Chatterbox settings folder cannot be written.";
+        return false;
+    }
+    output << serialized;
+    output.close();
+    bool replaced = false;
+    if (output) {
+#if defined(_WIN32)
+        replaced = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+#else
+        std::error_code replaceError;
+        std::filesystem::rename(temporary, path, replaceError);
+        replaced = !replaceError;
+#endif
+    }
+    if (!replaced) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        error = "The Chatterbox settings could not be saved. The previous settings are unchanged.";
+        return false;
     }
     return true;
 }
@@ -317,28 +489,70 @@ public:
 
     bool generate(const StorylandPreparedMissionVoice& prepared, StorylandMissionVoicePcm& pcm,
                   std::string& error, const std::atomic_bool* cancellation) {
-        const auto generation = shutdownGeneration.load(std::memory_order_acquire);
         std::unique_lock<std::timed_mutex> lock(mutex, std::defer_lock);
-        for (;;) {
-            if (cancelled(cancellation, shutdownRequested) ||
-                generation != shutdownGeneration.load(std::memory_order_acquire)) {
-                error = "Neural voice synthesis was cancelled.";
-                return false;
-            }
-            if (lock.try_lock_for(std::chrono::milliseconds(20))) break;
-        }
-        if (generation != shutdownGeneration.load(std::memory_order_acquire)) {
-            error = "Neural voice synthesis was cancelled.";
-            return false;
-        }
+        if (!acquireRequest(lock, cancellation, error)) return false;
         try {
             return generateLocked(prepared, pcm, error, cancellation);
         } catch (const std::exception& exception) {
-            error = "Neural voice transport failed: " + std::string(exception.what());
+            error = "Communication with the voice generator failed: " + std::string(exception.what());
             stop();
             return false;
         } catch (...) {
-            error = "Neural voice transport failed unexpectedly.";
+            error = "Communication with the voice generator stopped unexpectedly.";
+            stop();
+            return false;
+        }
+    }
+
+    bool verify(std::string_view profileId, std::string_view language, std::string& message,
+                std::string& error, const std::atomic_bool* cancellation) {
+        std::unique_lock<std::timed_mutex> lock(mutex, std::defer_lock);
+        if (!acquireRequest(lock, cancellation, error)) return false;
+        try {
+            Json request{{"operation", "verify"}};
+            if (!profileId.empty()) request["profile_id"] = profileId;
+            if (!language.empty()) request["language"] = language;
+            Json response;
+            Clock::time_point deadline;
+            if (!beginCommand(std::move(request), response, deadline, error, cancellation)) return false;
+            if (response["status"] != "available" || !response.contains("pcm_bytes") ||
+                !response["pcm_bytes"].is_number_unsigned() || response["pcm_bytes"].get<std::uint64_t>() != 0 ||
+                !response.contains("device") || !response["device"].is_string() ||
+                !response.contains("backend_version") || !response["backend_version"].is_string() ||
+                !response.contains("sample_rate") || !response["sample_rate"].is_number_unsigned() ||
+                !response.contains("languages") || !response["languages"].is_array() ||
+                !response.contains("profiles") || !response["profiles"].is_array()) {
+                error = "The voice generator did not confirm that Chatterbox loaded correctly.";
+                return transportFailure(error);
+            }
+            const auto rate = response["sample_rate"].get<std::uint64_t>();
+            const auto device = response["device"].get<std::string>();
+            const auto version = response["backend_version"].get<std::string>();
+            const auto supports = [&](const char* field, std::string_view value) {
+                return std::any_of(response[field].begin(), response[field].end(), [&](const Json& item) {
+                    return item.is_string() && item.get_ref<const std::string&>() == value;
+                });
+            };
+            if (rate < 8000 || rate > 48000 || device.empty() || device.size() > 128 || version.empty() ||
+                version.size() > 512 || !supports("languages", "en") || !supports("languages", "ru") ||
+                (!profileId.empty() && !supports("profiles", profileId))) {
+                error = "Chatterbox did not confirm the requested voice or English and Russian support.";
+                return transportFailure(error);
+            }
+            message = "Chatterbox loaded successfully on " + device + ".";
+            if (!profileId.empty()) {
+                const auto* profile = storylandFindMissionVoiceProfile(profileId);
+                message += " Reference checked for " + std::string(profile ? profile->displayName : profileId);
+                if (!language.empty()) message += language == "ru" ? " (Russian)." : " (English).";
+                else message += '.';
+            }
+            return true;
+        } catch (const std::exception& exception) {
+            error = "The Chatterbox setup check failed: " + std::string(exception.what());
+            stop();
+            return false;
+        } catch (...) {
+            error = "The Chatterbox setup check stopped unexpectedly.";
             stop();
             return false;
         }
@@ -361,6 +575,25 @@ private:
     int output = -1;
     int diagnostic = -1;
 #endif
+
+    bool acquireRequest(std::unique_lock<std::timed_mutex>& lock,
+                        const std::atomic_bool* cancellation, std::string& error) {
+        const auto generation = shutdownGeneration.load(std::memory_order_acquire);
+        for (;;) {
+            if (cancelled(cancellation, shutdownRequested) ||
+                generation != shutdownGeneration.load(std::memory_order_acquire)) {
+                error = "Voice generation was cancelled.";
+                return false;
+            }
+            if (lock.try_lock_for(std::chrono::milliseconds(20))) break;
+        }
+        if (cancelled(cancellation, shutdownRequested) ||
+            generation != shutdownGeneration.load(std::memory_order_acquire)) {
+            error = "Voice generation was cancelled.";
+            return false;
+        }
+        return true;
+    }
 
     bool running() const {
 #if defined(_WIN32)
@@ -453,7 +686,7 @@ private:
             !SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(diagnostic, HANDLE_FLAG_INHERIT, 0)) {
-            error = "Could not create the neural voice worker pipes (Windows error " + std::to_string(GetLastError()) + ").";
+            error = "Could not connect to the voice generator (Windows error " + std::to_string(GetLastError()) + ").";
             closeHandle(childInput);
             closeHandle(childOutput);
             closeHandle(childDiagnostic);
@@ -464,7 +697,7 @@ private:
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (job == nullptr || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-            error = "Could not create the neural voice worker job.";
+            error = "Could not prepare the voice generator.";
             closeHandle(childInput);
             closeHandle(childOutput);
             closeHandle(childDiagnostic);
@@ -487,8 +720,9 @@ private:
         const bool assigned = initialized && UpdateProcThreadAttribute(
             startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             const_cast<HANDLE*>(inherited.data()), sizeof(inherited), nullptr, nullptr) != FALSE;
-        std::wstring command = quoteArgument(requested.interpreter.wstring()) + L" -u -B " +
+        std::wstring command = quoteArgument(requested.interpreter.wstring()) + L" -I -u -B " +
             quoteArgument(requested.worker.wstring()) + L" --config " + quoteArgument(requested.configuration.wstring());
+        if (!requested.catalogue.empty()) command += L" --catalogue " + quoteArgument(requested.catalogue.wstring());
         PROCESS_INFORMATION information{};
         const auto directory = requested.worker.parent_path();
         const bool created = assigned && CreateProcessW(
@@ -501,7 +735,7 @@ private:
         closeHandle(childOutput);
         closeHandle(childDiagnostic);
         if (!created) {
-            error = "Could not start neural voice Python (Windows error " + std::to_string(creationError) + ").";
+            error = "Could not start Python for voice generation (Windows error " + std::to_string(creationError) + ").";
             stop();
             return false;
         }
@@ -509,7 +743,7 @@ private:
         if (!AssignProcessToJobObject(job, process) || ResumeThread(information.hThread) == static_cast<DWORD>(-1)) {
             TerminateProcess(process, 1);
             CloseHandle(information.hThread);
-            error = "Could not activate the neural voice worker.";
+            error = "Could not start the voice generator.";
             stop();
             return false;
         }
@@ -523,14 +757,20 @@ private:
                 closeDescriptor((*pair)[0]);
                 closeDescriptor((*pair)[1]);
             }
-            error = "Could not create the neural voice worker pipes.";
+            error = "Could not connect to the voice generator.";
             return false;
         }
         const std::string python = requested.interpreter.string();
         const std::string script = requested.worker.string();
         const std::string configuration = requested.configuration.string();
+        const std::string catalogue = requested.catalogue.string();
         const std::string directory = requested.worker.parent_path().string();
-        const std::array<const char*, 7> arguments{{python.c_str(), "-u", "-B", script.c_str(), "--config", configuration.c_str(), nullptr}};
+        std::vector<const char*> arguments{python.c_str(), "-I", "-u", "-B", script.c_str(), "--config", configuration.c_str()};
+        if (!catalogue.empty()) {
+            arguments.push_back("--catalogue");
+            arguments.push_back(catalogue.c_str());
+        }
+        arguments.push_back(nullptr);
         const long descriptorLimit = std::max<long>(256, sysconf(_SC_OPEN_MAX));
         process = fork();
         if (process == 0) {
@@ -559,7 +799,7 @@ private:
             closeDescriptor(incoming[1]);
             closeDescriptor(outgoing[0]);
             closeDescriptor(errors[0]);
-            error = "Could not start the neural voice worker process.";
+            error = "Could not start the voice generator.";
             return false;
         }
         setpgid(process, process);
@@ -569,7 +809,7 @@ private:
         for (int descriptor : {input, output, diagnostic}) {
             const int flags = fcntl(descriptor, F_GETFL, 0);
             if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != 0) {
-                error = "Could not configure neural voice worker pipes.";
+                error = "Could not prepare communication with the voice generator.";
                 stop();
                 return false;
             }
@@ -581,11 +821,11 @@ private:
 
     bool checkWait(const std::atomic_bool* cancellation, Clock::time_point deadline, std::string& error) {
         if (cancelled(cancellation, shutdownRequested)) {
-            error = "Neural voice synthesis was cancelled.";
+            error = "Voice generation was cancelled.";
             return false;
         }
         if (Clock::now() >= deadline) {
-            error = "Neural voice synthesis exceeded its worker timeout.";
+            error = "The voice generator took too long to respond.";
             return false;
         }
         return true;
@@ -597,7 +837,7 @@ private:
 #if !defined(_WIN32)
         PipeSignalBlock signalBlock;
         if (!signalBlock.valid()) {
-            error = "Could not protect the neural voice pipe from SIGPIPE.";
+            error = "Could not prepare communication with the voice generator.";
             return false;
         }
 #endif
@@ -607,7 +847,7 @@ private:
 #if defined(_WIN32)
             DWORD written = 0;
             if (!WriteFile(input, request.data() + offset, static_cast<DWORD>(request.size() - offset), &written, nullptr) || written == 0) {
-                error = "The neural voice worker closed its request pipe.";
+                error = "The voice generator stopped accepting requests.";
                 return false;
             }
             offset += written;
@@ -624,7 +864,7 @@ private:
                 continue;
             }
             signalBlock.brokenPipe = written < 0 && errno == EPIPE;
-            error = "The neural voice worker closed its request pipe.";
+            error = "The voice generator stopped accepting requests.";
             return false;
 #endif
         }
@@ -638,21 +878,21 @@ private:
 #if defined(_WIN32)
             DWORD available = 0;
             if (!PeekNamedPipe(output, nullptr, 0, nullptr, &available, nullptr)) {
-                error = "The neural voice worker closed its response pipe.";
+                error = "The voice generator stopped sending audio.";
                 return false;
             }
             if (available > 0) {
                 DWORD received = 0;
                 const DWORD amount = std::min<DWORD>(available, static_cast<DWORD>(buffer.size()));
                 if (!ReadFile(output, buffer.data(), amount, &received, nullptr) || received == 0) {
-                    error = "The neural voice worker response ended unexpectedly.";
+                    error = "The voice generator sent an incomplete response.";
                     return false;
                 }
                 outputBuffer.append(buffer.data(), received);
                 return true;
             }
             if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) {
-                error = "The neural voice worker exited before returning its response.";
+                error = "The voice generator closed before returning audio.";
                 return false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -663,17 +903,17 @@ private:
                 return true;
             }
             if (received == 0) {
-                error = "The neural voice worker response ended unexpectedly.";
+                error = "The voice generator sent an incomplete response.";
                 return false;
             }
             if (errno == EINTR) continue;
             if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                error = "The neural voice worker response could not be read.";
+                error = "The voice generator's response could not be read.";
                 return false;
             }
             std::array<pollfd, 2> descriptors{{{output, POLLIN, 0}, {diagnostic, POLLIN, 0}}};
             if (poll(descriptors.data(), descriptors.size(), 20) < 0 && errno != EINTR) {
-                error = "Could not wait for neural voice output.";
+                error = "Could not receive audio from the voice generator.";
                 return false;
             }
 #endif
@@ -694,7 +934,7 @@ private:
             if (outputBuffer.size() > maximumHeaderBytes) break;
             if (!readMore(cancellation, deadline, error)) return false;
         }
-        error = "The neural voice worker response header exceeds its size limit.";
+        error = "The voice generator's response is too large.";
         return false;
     }
 
@@ -716,16 +956,16 @@ private:
         drainDiagnostics();
         if (!diagnostics.empty()) {
             const auto begin = diagnostics.size() > 4096 ? diagnostics.size() - 4096 : 0;
-            error += " Worker diagnostic: " + diagnostics.substr(begin);
+            error += " Details from the voice generator: " + diagnostics.substr(begin);
         }
         stop();
         return false;
     }
 
-    bool generateLocked(const StorylandPreparedMissionVoice& prepared, StorylandMissionVoicePcm& pcm,
-                        std::string& error, const std::atomic_bool* cancellation) {
+    bool beginCommand(Json request, Json& response, Clock::time_point& deadline,
+                      std::string& error, const std::atomic_bool* cancellation) {
         if (cancelled(cancellation, shutdownRequested)) {
-            error = "Neural voice synthesis was cancelled.";
+            error = "Voice generation was cancelled.";
             stop();
             return false;
         }
@@ -734,44 +974,51 @@ private:
         if (!running() || !requested.sameFiles(current)) {
             if (!start(requested, error)) return false;
         }
-        const auto deadline = Clock::now() + requested.timeout;
+        deadline = Clock::now() + requested.timeout;
         const std::uint64_t identifier = ++nextRequestId;
-        const Json request{
-            {"request_id", identifier}, {"profile_id", prepared.profile->id},
-            {"line_id", prepared.line->id}, {"language", prepared.line->language},
-            {"text", prepared.text}, {"emotion", prepared.emotion->id},
-            {"controls", {{"rate_multiplier", prepared.speakingRateMultiplier},
-                           {"pitch_offset_semitones", prepared.pitchOffsetSemitones},
-                           {"energy", prepared.energy}, {"roughness", prepared.roughness}}}
-        };
+        request["request_id"] = identifier;
         const std::string serialized = request.dump() + '\n';
         if (serialized.size() > maximumRequestBytes) {
-            error = "The neural voice request exceeds its transport limit.";
+            error = "This dialogue request is too large to send to the voice generator.";
             return false;
         }
         if (!send(serialized, cancellation, deadline, error)) return transportFailure(error);
         std::string header;
         if (!readHeader(header, cancellation, deadline, error)) return transportFailure(error);
-        const Json response = Json::parse(header, nullptr, false);
+        response = Json::parse(header, nullptr, false);
         if (!response.is_object() || !response.contains("request_id") ||
             !response["request_id"].is_number_unsigned() || response["request_id"].get<std::uint64_t>() != identifier ||
             !response.contains("status") || !response["status"].is_string()) {
-            error = "The neural voice worker returned an invalid response or request identifier.";
+            error = "The voice generator returned an invalid response or answered the wrong request.";
             return transportFailure(error);
         }
-        const std::string status = response["status"].get<std::string>();
-        if (status == "error") {
+        if (response["status"] == "error") {
             error = response.contains("message") && response["message"].is_string()
-                ? response["message"].get<std::string>() : "The neural voice worker rejected the request.";
-            if (error.empty()) error = "The neural voice worker rejected the request.";
+                ? response["message"].get<std::string>() : "The voice generator could not use this dialogue line.";
+            if (error.empty()) error = "The voice generator could not use this dialogue line.";
             return false;
         }
-        if (status != "ready" || !response.contains("sample_rate") || !response["sample_rate"].is_number_unsigned() ||
+        return true;
+    }
+
+    bool generateLocked(const StorylandPreparedMissionVoice& prepared, StorylandMissionVoicePcm& pcm,
+                        std::string& error, const std::atomic_bool* cancellation) {
+        Json request{
+            {"profile_id", prepared.profile->id}, {"line_id", prepared.line->id},
+            {"language", prepared.line->language}, {"text", prepared.text}, {"emotion", prepared.emotion->id},
+            {"controls", {{"rate_multiplier", prepared.speakingRateMultiplier},
+                           {"pitch_offset_semitones", prepared.pitchOffsetSemitones},
+                           {"energy", prepared.energy}, {"roughness", prepared.roughness}}}
+        };
+        Json response;
+        Clock::time_point deadline;
+        if (!beginCommand(std::move(request), response, deadline, error, cancellation)) return false;
+        if (response["status"] != "ready" || !response.contains("sample_rate") || !response["sample_rate"].is_number_unsigned() ||
             !response.contains("sample_count") || !response["sample_count"].is_number_unsigned() ||
             !response.contains("pcm_bytes") || !response["pcm_bytes"].is_number_unsigned() ||
             !response.contains("voice_id") || !response["voice_id"].is_string() ||
             !response.contains("backend_version") || !response["backend_version"].is_string()) {
-            error = "The neural voice worker returned incomplete PCM metadata.";
+            error = "The voice generator did not provide complete audio information.";
             return transportFailure(error);
         }
         const auto rate = response["sample_rate"].get<std::uint64_t>();
@@ -782,13 +1029,13 @@ private:
         if (rate < 8000 || rate > 48000 || count == 0 || count > rate * maximumAudioSeconds ||
             byteCount != count * 2 || voice != "chatterbox:" + std::string(prepared.profile->id) ||
             version.empty() || version.size() > 512) {
-            error = "The neural voice worker returned invalid audio bounds or a different character voice.";
+            error = "The voice generator returned unusable audio or the wrong character voice.";
             return transportFailure(error);
         }
         std::vector<unsigned char> bytes(static_cast<std::size_t>(byteCount));
         if (!readPcm(bytes, cancellation, deadline, error)) return transportFailure(error);
         if (cancelled(cancellation, shutdownRequested)) {
-            error = "Neural voice synthesis was cancelled.";
+            error = "Voice generation was cancelled.";
             return transportFailure(error);
         }
         StorylandMissionVoicePcm result;
@@ -799,13 +1046,16 @@ private:
             result.samples[index] = static_cast<std::int16_t>(value);
         }
         if (std::none_of(result.samples.begin(), result.samples.end(), [](std::int16_t value) { return value != 0; })) {
-            error = "The neural voice worker produced silent PCM.";
+            error = "The voice generator returned silent audio.";
             return false;
         }
         result.sampleRate = static_cast<std::uint32_t>(rate);
         result.voiceId = voice;
         result.backendVersion = version;
-        result.roughnessApplied = false;
+        result.pitchShiftApplied = response.value("pitch_shift_applied", false);
+        result.rateShiftApplied = response.value("rate_shift_applied", false);
+        result.energyApplied = response.value("energy_applied", false);
+        result.roughnessApplied = response.value("roughness_applied", false);
         pcm = std::move(result);
         drainDiagnostics();
         return true;
@@ -820,11 +1070,11 @@ std::shared_ptr<Worker> sharedWorker() {
 bool validate(const StorylandPreparedMissionVoice& prepared,
               StorylandPreparedMissionVoice& checked, std::string& error) {
     if (prepared.profile == nullptr || prepared.line == nullptr || prepared.emotion == nullptr) {
-        error = "Neural synthesis requires a prepared approved dialogue line.";
+        error = "Choose a supported dialogue line before generating speech.";
         return false;
     }
     if (prepared.line->language != "en" && prepared.line->language != "ru") {
-        error = "Unsupported mission voice language: " + std::string(prepared.line->language) + ".";
+        error = "This voice does not support the language: " + std::string(prepared.line->language) + ".";
         return false;
     }
     const auto policy = storylandPrepareMissionVoice(
@@ -834,7 +1084,7 @@ bool validate(const StorylandPreparedMissionVoice& prepared,
         return false;
     }
     if (checked.line->language != prepared.line->language) {
-        error = "Runtime language cannot replace the approved dialogue language.";
+        error = "Use the language assigned to this dialogue line.";
         return false;
     }
     return true;
@@ -842,13 +1092,106 @@ bool validate(const StorylandPreparedMissionVoice& prepared,
 
 }
 
+StorylandMissionVoiceSetupInfo storylandMissionVoiceSetupInfo(std::string_view profileId, std::string_view language) {
+    using namespace storylandNeuralVoiceDetail;
+    StorylandMissionVoiceSetupInfo result;
+    try {
+        Settings configured;
+        result.filesPresent = settings(configured, result.message);
+        result.pythonPath = configured.interpreter;
+        result.workerPath = configured.worker;
+        result.configurationPath = configured.configuration;
+        result.cataloguePath = configured.catalogue;
+        result.runtimeDirectory = configured.configuration.parent_path();
+        result.setupScriptPath = executableDirectory() / "speech" / "neural" / "setup_neural_voice.py";
+        if (!isFile(result.setupScriptPath)) result.setupScriptPath = result.workerPath.parent_path() / "setup_neural_voice.py";
+        if (isFile(result.configurationPath)) {
+            Json configuration;
+            std::string details;
+            if (!readConfiguration(result.configurationPath, configuration, details)) {
+                result.filesPresent = false;
+                result.message = details;
+                return result;
+            }
+            if (result.cataloguePath.empty() && configuration.contains("catalogue") && configuration["catalogue"].is_string()) {
+                result.cataloguePath = std::filesystem::u8path(configuration["catalogue"].get<std::string>());
+                if (result.cataloguePath.is_relative()) result.cataloguePath = result.runtimeDirectory / result.cataloguePath;
+            }
+            result.referencePath = referencePath(configuration, result.configurationPath, profileId, language, details);
+            if (!details.empty()) {
+                result.filesPresent = false;
+                result.message = details;
+            }
+        }
+        if (result.filesPresent) result.message = "Voice files found. Choose Check setup to load and verify Chatterbox.";
+    } catch (const std::exception& exception) {
+        result.filesPresent = false;
+        result.message = "The voice setup could not be read: " + std::string(exception.what());
+    }
+    return result;
+}
+
+bool storylandBindMissionVoiceReference(std::string_view profileId, std::string_view language,
+                                       const std::filesystem::path& wavePath, std::string& error) {
+    using namespace storylandNeuralVoiceDetail;
+    error.clear();
+    if (storylandFindMissionVoiceProfile(profileId) == nullptr || (language != "en" && language != "ru")) {
+        error = "Choose a character and English or Russian before selecting a reference recording.";
+        return false;
+    }
+    try {
+        std::error_code fileError;
+        const auto resolved = std::filesystem::canonical(wavePath, fileError);
+        if (fileError || !validateReferenceWave(resolved, error)) {
+            if (error.empty()) error = "The selected reference recording could not be opened.";
+            return false;
+        }
+        static std::mutex configurationMutex;
+        std::lock_guard<std::mutex> lock(configurationMutex);
+        const auto setup = storylandMissionVoiceSetupInfo();
+        Json configuration;
+        if (!readConfiguration(setup.configurationPath, configuration, error)) return false;
+        auto& profile = configuration["profiles"][std::string(profileId)];
+        if (profile.is_null()) profile = Json::object();
+        if (!profile.is_object()) {
+            error = "The character's Chatterbox settings are invalid.";
+            return false;
+        }
+        auto& references = profile["reference_audio_by_language"];
+        if (references.is_null()) references = Json::object();
+        if (!references.is_object()) {
+            error = "The language-specific reference settings are invalid.";
+            return false;
+        }
+        references[std::string(language)] = resolved.u8string();
+        if (!saveConfiguration(setup.configurationPath, configuration, error)) return false;
+        sharedWorker()->shutdown();
+        return true;
+    } catch (const std::exception& exception) {
+        error = "The reference recording could not be saved: " + std::string(exception.what());
+        return false;
+    }
+}
+
 StorylandNeuralMissionVoiceBackend::StorylandNeuralMissionVoiceBackend()
     : runtime(storylandNeuralVoiceDetail::sharedWorker()) {}
 
 bool StorylandNeuralMissionVoiceBackend::available(std::string& error) {
-    storylandNeuralVoiceDetail::Settings configuration;
+    std::string message;
+    return verify({}, {}, message, error);
+}
+
+bool StorylandNeuralMissionVoiceBackend::verify(std::string_view profileId, std::string_view language,
+                                               std::string& message, std::string& error,
+                                               const std::atomic_bool* cancellation) {
     error.clear();
-    return storylandNeuralVoiceDetail::settings(configuration, error);
+    message.clear();
+    if ((!profileId.empty() && storylandFindMissionVoiceProfile(profileId) == nullptr) ||
+        (!language.empty() && language != "en" && language != "ru")) {
+        error = "Choose a supported character and English or Russian before checking voice setup.";
+        return false;
+    }
+    return runtime->verify(profileId, language, message, error, cancellation);
 }
 
 bool StorylandNeuralMissionVoiceBackend::synthesize(
@@ -868,8 +1211,8 @@ void StorylandNeuralMissionVoiceBackend::shutdown() {
 std::string StorylandMissionVoiceSynthesisBackend::name() const {
     const auto selected = storylandNeuralVoiceDetail::selectedEngine();
     if (selected == "chatterbox") return "Chatterbox neural character voice";
-    if (selected == "espeak") return "eSpeak NG formant fallback";
-    return "Unknown voice backend: " + selected;
+    if (selected == "espeak") return "eSpeak NG (explicitly selected)";
+    return "Unknown voice generator: " + selected;
 }
 
 bool StorylandMissionVoiceSynthesisBackend::available(std::string& error) {
@@ -877,6 +1220,18 @@ bool StorylandMissionVoiceSynthesisBackend::available(std::string& error) {
     if (selected == "chatterbox") return neural.available(error);
     if (selected == "espeak") return formant.available(error);
     error = "Unknown STORYLAND_VOICE_BACKEND value: " + selected + ". Use chatterbox or explicit espeak.";
+    return false;
+}
+
+bool StorylandMissionVoiceSynthesisBackend::verify(std::string_view profileId, std::string_view language,
+                                                  std::string& message, std::string& error,
+                                                  const std::atomic_bool* cancellation) {
+    const auto selected = storylandNeuralVoiceDetail::selectedEngine();
+    if (selected == "chatterbox") return neural.verify(profileId, language, message, error, cancellation);
+    message.clear();
+    error = selected == "espeak" ?
+        "eSpeak NG is explicitly selected. Select Chatterbox before checking neural voice setup." :
+        "Unknown STORYLAND_VOICE_BACKEND value: " + selected + ". Use chatterbox or explicit espeak.";
     return false;
 }
 

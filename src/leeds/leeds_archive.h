@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <cstdint>
 #include <initializer_list>
 #include <map>
@@ -8,10 +9,13 @@
 #include "src/leeds/leeds_texture.h"
 #include "src/storyland/storyland_visibility.h"
 #include "src/leeds/leeds_native_world.h"
+#include "src/leeds/leeds_native_time_model.h"
 #include "src/storyland/storyland_shared_buffer.h"
 
 class StorylandDtzArchive;
 class StorylandVcsModloader;
+class StorylandModelFile;
+struct StorylandHalloweenPumpkin;
 
 struct StorylandNativeSceneryReport {
     size_t modelCount = 0;
@@ -65,6 +69,7 @@ struct StorylandWorldPlacement {
     std::string passName;
     bool compiledSectorVisibility = false;
     bool nativeSectorSelection = false;
+    uint8_t nativePumpkinPalette = 0;
     std::vector<uint32_t> visibilitySectors;
     std::vector<StorylandWorldConditionalMembership> conditionalVisibilitySectors;
     uint32_t nativeInstanceIndex = UINT32_MAX;
@@ -78,6 +83,7 @@ struct StorylandWorldPlacement {
     uint8_t nativeAtomicIndex = 0;
     bool nativeVisible = true;
     bool nativeAreaRestricted = true;
+    StorylandNativeModelTime nativeModelTime;
     float nativeMinDrawDistance = 0;
     float nativeDrawDistance = 0;
 
@@ -172,10 +178,12 @@ struct StorylandDirectTextureResource {
     uint32_t storageBytes = 0;
     bool legacyRaw4bpp = false;
     bool pspRaster = false;
+    bool pspClampU = false;
+    bool pspClampV = false;
     std::string source;
     std::string name;
     StorylandSharedBuffer<uint8_t> rgba;
-    std::vector<RgbaMipLevel> mipLevels;
+    StorylandSharedBuffer<RgbaMipLevel> mipLevels;
     StorylandSharedBuffer<uint8_t> ps2Alpha;
     bool ps2FiveBitColor = false;
 };
@@ -185,6 +193,21 @@ inline size_t storylandDirectTextureDecodedBytes(const StorylandDirectTextureRes
     for (const auto& level : texture.mipLevels)
         bytes = rgbaDecodedByteTotal(bytes, rgbaMipLevelDecodedBytes(level));
     return bytes;
+}
+
+inline bool storylandSameDirectTextureImage(
+    const StorylandDirectTextureResource& first, const StorylandDirectTextureResource& second) {
+    if (first.width != second.width || first.height != second.height || first.rgba != second.rgba ||
+        first.ps2Alpha != second.ps2Alpha || first.ps2FiveBitColor != second.ps2FiveBitColor ||
+        first.pspRaster != second.pspRaster || first.pspClampU != second.pspClampU ||
+        first.pspClampV != second.pspClampV || first.mipLevels.size() != second.mipLevels.size()) return false;
+    for (size_t level = 0; level < first.mipLevels.size(); ++level) {
+        const auto& a = first.mipLevels[level];
+        const auto& b = second.mipLevels[level];
+        if (a.width != b.width || a.height != b.height || a.rgba != b.rgba ||
+            a.ps2Alpha != b.ps2Alpha || a.ps2FiveBitColor != b.ps2FiveBitColor) return false;
+    }
+    return true;
 }
 
 inline bool leedsBuildNativePs2Rgba(const StorylandDirectTextureResource& texture,
@@ -243,6 +266,7 @@ enum class StorylandImgKind {
     LvzPair,
     ClassicDir,
     Ps2StoriesRaw,
+    PspStoriesRaw,
     MobileLcsRaw,
     MobileLcsDir
 };
@@ -250,12 +274,18 @@ enum class StorylandImgKind {
 class StorylandArchiveBrowser {
 public:
     bool loadNativeScenery(const StorylandDtzArchive& dtz, StorylandNativeSceneryReport& report, std::string& errorMessage);
+    size_t applyVerifiedVcsWorldNames(const StorylandDtzArchive& dtz);
     bool hasNativeScenery() const { return nativeScenery; }
+    bool setHalloweenHydrants(const StorylandHalloweenPumpkin* pumpkin);
+    const StorylandDirectTextureResource* halloweenHydrantTexture(size_t image) const;
+    const StorylandWorldMesh& originalSceneryMesh(size_t resource) const;
     void synchronizeNativeSceneryTransforms(const StorylandNativeWorld& world);
     static bool nativePlacementVisible(const StorylandWorldPlacement& placement, float distance, uint8_t area, float lodMultiplier = 1.0f);
     bool loadImgFromFile(const std::wstring& imgPath, std::string& errorMessage);
     bool loadDirWithCompanionImg(const std::wstring& dirPath, std::string& errorMessage);
     bool loadZmgFromFile(const std::wstring& zmgPath, std::string& errorMessage);
+    static std::filesystem::path resolveLvzCompanionImg(const std::filesystem::path& lvzPath,
+        const StorylandVcsModloader* mods = nullptr, std::filesystem::path* effectiveLvz = nullptr);
     bool loadLvzWithCompanionImg(const std::wstring& lvzPath, std::string& errorMessage,
         const StorylandVcsModloader* mods = nullptr);
 
@@ -276,6 +306,7 @@ public:
     void setBuildingSwapGroup(uint32_t group,uint32_t state);
     std::vector<bool> visibleSectors(bool scripted=true) const;
     bool hasAuthoredSectorLod() const {return compiledSectorLod;}
+    bool usesLcsPspWorldLayout() const {return lcsPspWorldLayout;}
     bool hasNativeLcsSectorSelection() const {return lcsNativeSectorSelection;}
     std::vector<bool> visibleSectorsAt(float x,float y,bool scripted=true,int radius=0) const;
     uint32_t authoredSectorLevel() const;
@@ -302,6 +333,8 @@ public:
     std::string levelSummary() const;
     StorylandImgKind imgKind() const;
     bool isPs2StoriesRawImg() const;
+    bool isPspStoriesRawImg() const;
+    bool isStoriesRawImg() const { return isPs2StoriesRawImg() || isPspStoriesRawImg(); }
     bool isMobileLcsRawImg() const;
     bool hasClassicDirContext() const;
 
@@ -309,7 +342,11 @@ public:
     bool replaceEntryBytes(size_t index, const std::vector<uint8_t>& replacementBytes, std::string& report, std::string& errorMessage);
     bool addResourceBytes(const std::string& resourceName, const std::vector<uint8_t>& resourceBytes, std::string& report, std::string& errorMessage, uint32_t* addedResourceId = nullptr, const std::string& preferredTextureName = std::string());
     bool extractWorldMeshResourceBytes(uint32_t resourceId, std::vector<uint8_t>& outBytes, std::string& errorMessage) const;
+    bool canReplaceWorldMeshResource(std::string& errorMessage) const;
+    bool isPspCompiledWorldArchive() const;
+    bool hasPspWorldMeshPreview() const { return pspWorldMeshPreview; }
     bool replaceWorldMeshResourceBytes(uint32_t resourceId, const std::vector<uint8_t>& replacementBytes, std::string& report, std::string& errorMessage);
+    bool previewPspWorldMeshResource(uint32_t resourceId, const StorylandModelFile& model, std::string& errorMessage);
     bool addWorldPlacement(uint32_t resourceId, float x, float y, float z, std::string& report, std::string& errorMessage);
     bool duplicateWorldPlacement(size_t placementIndex, float x, float y, float z, std::string& report, std::string& errorMessage);
     bool moveWorldPlacement(size_t placementIndex, float x, float y, float z, std::string& report, std::string& errorMessage);
@@ -326,6 +363,9 @@ public:
 
 private:
     bool nativeScenery = false;
+    std::map<size_t, StorylandWorldMesh> originalHydrantMeshes;
+    size_t pumpkinTextureIndex = SIZE_MAX;
+    uint64_t pumpkinSourceRevision = 0;
     std::wstring currentImgPath;
     std::wstring currentLvzPath;
     uint64_t currentImgSize = 0;
@@ -342,6 +382,7 @@ private:
     bool lcsNativeSectorSelection=false;
     std::vector<StorylandBuildingSwap> worldBuildingSwaps;
     bool lcsWorldLayout=false;
+    bool lcsPspWorldLayout=false;
     struct WorldSwapCondition {uint8_t selector=0,state=0;};
     std::map<uint32_t,WorldSwapCondition> lcsPlacementConditions;
     std::map<uint32_t,WorldSwapCondition> lcsSectorConditions;
@@ -349,6 +390,7 @@ private:
     std::array<uint32_t,256> worldSwapGroups{};
     int32_t activeSwapSector=-1;
     std::vector<StorylandWorldMesh> worldMeshCache;
+    bool pspWorldMeshPreview = false;
     std::map<size_t,size_t> placementModelSwaps;
     std::set<size_t> hiddenScriptPlacements;
     std::map<size_t,StorylandWorldPlacement> originalScriptPlacements;
@@ -359,19 +401,21 @@ private:
     std::vector<StorylandResourceResolution> resourceResolutionCache;
     std::map<uint64_t, std::string> archiveNameOverrides;
     std::map<uint32_t, std::string> masterResourceNameOverrides;
+    std::map<uint32_t, std::string> verifiedWorldResourceNames;
     bool lcsSwapConditionEnabled(const WorldSwapCondition& condition,float hour) const;
 
-    bool autoFindCompanionImgForLvz(const std::wstring& lvzPath, std::wstring& outImgPath) const;
+    static bool autoFindCompanionImgForLvz(const std::wstring& lvzPath, std::wstring& outImgPath);
     bool autoFindCompanionLvzForImg(const std::wstring& imgPath, std::wstring& outLvzPath) const;
     bool readWholeFile(const std::wstring& path, std::vector<uint8_t>& outBytes, std::string& errorMessage) const;
     bool inflateLvzBytes(const std::vector<uint8_t>& packed, std::vector<uint8_t>& unpacked, std::string& errorMessage) const;
     bool deflateLvzBytes(const std::vector<uint8_t>& unpacked, std::vector<uint8_t>& packed, std::string& errorMessage) const;
     bool writeWholeFile(const std::wstring& path, const std::vector<uint8_t>& bytes, std::string& errorMessage) const;
+    bool canEditWorldRecords(std::string& error) const;
     bool rebuildParsedCaches(std::string& errorMessage);
     bool buildEntriesFromLvzAndImg(std::string& errorMessage);
     bool buildEntriesFromClassicDir(const std::vector<uint8_t>& dirBytes, std::string& errorMessage);
     bool buildEntriesFromMobileLcsImg(std::string& errorMessage);
-    bool buildEntriesFromRawPs2StoriesImg(std::string& errorMessage);
+    bool buildEntriesFromRawStoriesImg(std::string& errorMessage);
     void buildWorldSectorsAndPlacements();
     void buildWorldMeshes();
     void buildDirectTexturesFromLvz();

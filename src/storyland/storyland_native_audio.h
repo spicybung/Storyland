@@ -3,6 +3,10 @@
 #include "src/storyland/storyland_sdt.h"
 #include "src/storyland/storyland_vag_bank.h"
 #include "src/storyland/storyland_vehicle_audio.h"
+#include "src/storyland/storyland_vcs_psp_audio.h"
+#include "src/storyland/storyland_vcs_ps2_weapon_audio.h"
+#include "src/storyland/storyland_lcs_ps2_weapon_audio.h"
+#include "src/storyland/storyland_weapon_loop_audio.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -113,6 +117,52 @@ inline std::string storylandWeaponSoundFamily(const std::string& name) {
     return key;
 }
 
+inline StorylandVcsPspWeaponSound storylandVcsPspWeaponEvent(StorylandPlayTestSound type,
+    int nativeWeapon) {
+    if (type == StorylandPlayTestSound::WeaponShot) return storylandVcsPspWeaponShot(nativeWeapon);
+    if (type == StorylandPlayTestSound::WeaponReload) return storylandVcsPspWeaponReload(nativeWeapon);
+    return {};
+}
+
+inline StorylandVcsWeaponSound storylandVcsWeaponEvent(StorylandPlayTestSound type,
+    int nativeWeapon, bool psp) {
+    if (psp) return storylandVcsPspWeaponEvent(type, nativeWeapon);
+    if (type == StorylandPlayTestSound::WeaponShot) return storylandVcsPs2WeaponShot(nativeWeapon);
+    if (type == StorylandPlayTestSound::WeaponReload) return storylandVcsPs2WeaponReload(nativeWeapon);
+    return {};
+}
+
+inline float storylandVcsWeaponPitch(StorylandPlayTestSound type, int nativeWeapon, bool psp,
+    const StorylandNativeSoundSample& sample) {
+    const auto native = storylandVcsWeaponEvent(type, nativeWeapon, psp);
+    if (sample.psp != psp || sample.nativeVcsBank != 0 || sample.slot != native.sample ||
+        !native.frequency || !sample.frequency) return 1.0f;
+    return float(native.frequency) / float(sample.frequency);
+}
+
+inline float storylandVcsPspWeaponPitch(StorylandPlayTestSound type, int nativeWeapon,
+    const StorylandNativeSoundSample& sample) {
+    const auto native = storylandVcsPspWeaponEvent(type, nativeWeapon);
+    if (!sample.psp || sample.nativeVcsBank != 0 || sample.slot != native.sample ||
+        !native.frequency || !sample.frequency) return 1.0f;
+    return float(native.frequency) / float(sample.frequency);
+}
+
+inline StorylandLcsPs2WeaponSound storylandLcsPs2WeaponEvent(StorylandPlayTestSound type,
+    int nativeWeapon) {
+    if (type == StorylandPlayTestSound::WeaponShot) return storylandLcsPs2WeaponShot(nativeWeapon);
+    if (type == StorylandPlayTestSound::WeaponReload) return storylandLcsPs2WeaponReload(nativeWeapon);
+    return {};
+}
+
+inline float storylandLcsPs2WeaponPitch(StorylandPlayTestSound type, int nativeWeapon,
+    const StorylandNativeSoundSample& sample) {
+    const auto native = storylandLcsPs2WeaponEvent(type, nativeWeapon);
+    if (sample.psp || sample.nativeLcsBank != 0 || sample.slot != native.sample ||
+        !native.frequency || !sample.frequency) return 1.0f;
+    return float(native.frequency) / float(sample.frequency);
+}
+
 class StorylandNativeAudioCatalog {
 public:
     std::vector<StorylandNativeSoundSample> samples;
@@ -184,8 +234,7 @@ public:
         std::vector<uint32_t> missionHashes;
         if (bank == 67 && !storylandReadMissionAudioLookup(std::filesystem::path(path),
             decoded.size(), missionHashes, error)) return 0;
-        const int nativeBank = bank == 0 && decoded.size() == 349 ? 0 :
-            bank > 0 && bank < 40 && decoded.size() == storylandVcsBankSampleCount(unsigned(bank)) ? bank : -1;
+        const int nativeBank = decoded.size() == storylandVcsPspBankSampleCount(unsigned(bank)) ? bank : -1;
         const size_t before = samples.size();
         for (size_t slot = 0; slot < decoded.size(); ++slot) {
             const auto& sample = decoded[slot];
@@ -200,35 +249,33 @@ public:
         return samples.size() - before;
     }
 
-    const StorylandNativeSoundSample* missionSample(const std::string& name) const {
+    const StorylandNativeSoundSample* missionSample(const std::string& name, bool psp = false) const {
         const auto key = storylandSoundKey(name);
         if (key.empty() || name.find_first_of("/\\:") != std::string::npos) return nullptr;
         const uint32_t hash = storylandMissionAudioNameHash(name);
         const uint32_t fallbackHash = storylandMissionAudioNameHash("RENC1AA");
         const StorylandNativeSoundSample* fallback = nullptr;
-        bool ps2MissionLookup = false;
+        bool nativeMissionLookup = false;
         for (const auto& sample : samples) {
-            if (!sample.hasMissionNameHash) continue;
+            if (!sample.hasMissionNameHash || sample.psp != psp) continue;
+            nativeMissionLookup = true;
             if (sample.missionNameHash == hash) return &sample;
-            if (!sample.psp) {
-                ps2MissionLookup = true;
-                if (sample.missionNameHash == fallbackHash) fallback = &sample;
-            }
+            if (!fallback && sample.missionNameHash == fallbackHash) fallback = &sample;
         }
-        // Original VCS PS2 resolver 0x1C65F0 retries RENC1AA after a missing lookup hash.
-        if (ps2MissionLookup) return fallback;
-        const StorylandNativeSoundSample* result = nullptr;
+        // VCS PSP 0xC1B6C and PS2 0x1C65F0 retry RENC1AA in their own lookup.
+        if (nativeMissionLookup) return fallback;
         for (const auto& sample : samples) {
-            if (sample.hasMissionNameHash || sample.key != key) continue;
+            if (sample.hasMissionNameHash || sample.psp != psp || sample.key != key) continue;
             if (sample.label.find_first_of("/\\:") != std::string::npos) return nullptr;
-            if (!result) result = &sample;
+            return &sample;
         }
-        return result;
+        return nullptr;
     }
 
-    std::vector<const StorylandNativeSoundSample*> matching(const std::vector<std::string>& prefixes) const {
+    std::vector<const StorylandNativeSoundSample*> matching(const std::vector<std::string>& prefixes,int platform=-1) const {
         std::vector<const StorylandNativeSoundSample*> result;
         for (const auto& sample : samples) {
+            if(platform>=0&&sample.psp!=bool(platform))continue;
             for (const auto& prefix : prefixes) {
                 if (sample.key.compare(0, prefix.size(), prefix) == 0) {
                     result.push_back(&sample);
@@ -260,43 +307,81 @@ public:
             {"sfxairbrakes","sfxairbrakes"}
         };
         if(type>=4)return nullptr;
-        const auto* sample=namedVehicleSample(names[type][opening?0:1]);
+        const auto* sample=namedVehicleSample(names[type][opening?0:1],psp);
         return sample&&sample->psp==psp?sample:nullptr;
     }
 
-    const StorylandNativeSoundSample* vehicleStartSound(const StorylandVehicleDefinition& vehicle) const {
+    const StorylandNativeSoundSample* vehicleStartSound(const StorylandVehicleDefinition& vehicle,int platform=-1) const {
+        if (vehicle.vcsModelLayout && platform == 1) {
+            // PSP 0xCCCBC accepts native automobile appearance1 only.
+            if (vehicle.appearanceClass() != 1 || vehicle.modelId == uint32_t(-1000)) return nullptr;
+            return vcsSample(0, 106, true);
+        }
         if (vehicle.bicycle()) return nullptr;
         if (vehicle.motorcycle()) {
             for (const char* name : {"sfxbikestarter", "sfxmotorcyclestart", "sfxmopedstarter"}) {
-                if (const auto* sample = namedVehicleSample(name)) return sample;
+                if (const auto* sample = namedVehicleSample(name,platform)) return sample;
             }
             return nullptr;
         }
-        return namedVehicleSample("sfxcarstarter");
+        return namedVehicleSample("sfxcarstarter",platform);
     }
 
     std::vector<const StorylandNativeSoundSample*> event(StorylandPlayTestSound type,
-        const std::string& weapon = {}, const std::string& material = {}) const {
+        const std::string& weapon = {}, const std::string& material = {},int platform=-1,
+        int nativeWeaponId=-1, bool lcsPs2Weapon=false) const {
+        if (lcsPs2Weapon && nativeWeaponId >= 16 && nativeWeaponId < 36 &&
+            (type == StorylandPlayTestSound::WeaponShot || type == StorylandPlayTestSound::WeaponReload)) {
+            const auto native = storylandLcsPs2WeaponEvent(type, nativeWeaponId);
+            if (native.sample != UINT32_MAX)
+                if (const auto* sample = lcsSample(native.sample)) return {sample};
+            return {};
+        }
+        if (nativeWeaponId >= 0 && (platform == 1 ||
+            (platform == 0 && nativeWeaponId >= 18 && nativeWeaponId < 38 && vcsSample(0, 1, false))) &&
+            (type == StorylandPlayTestSound::WeaponShot || type == StorylandPlayTestSound::WeaponReload)) {
+            const bool psp = platform == 1;
+            const auto native = storylandVcsWeaponEvent(type, nativeWeaponId, psp);
+            if (native.sample != UINT32_MAX)
+                if (const auto* sample = vcsSample(0, native.sample, psp)) return {sample};
+            return {};
+        }
         const auto family = storylandWeaponSoundFamily(weapon);
         const auto nativeWeapon=storylandSoundKey(weapon);
         if(!nativeWeapon.empty()&&type==StorylandPlayTestSound::WeaponShot) {
-            auto exact=matching({"sfx"+nativeWeapon+"left","sfx"+nativeWeapon+"right","sfx"+nativeWeapon+"fire"});
+            auto exact=matching({"sfx"+nativeWeapon+"left","sfx"+nativeWeapon+"right","sfx"+nativeWeapon+"fire"},platform);
             if(!exact.empty())return exact;
         }
         if(!nativeWeapon.empty()&&type==StorylandPlayTestSound::WeaponReload) {
-            auto exact=matching({"sfx"+nativeWeapon+"reload"});
+            auto exact=matching({"sfx"+nativeWeapon+"reload"},platform);
             if(!exact.empty())return exact;
         }
         switch (type) {
         case StorylandPlayTestSound::Footstep:
-            if (material == "water") return matching({"sfxfootstepwat", "footstepwat"});
-            if (material == "wood") return matching({"sfxfootstepwoo", "footstepwoo"});
-            if (material == "metal") return matching({"sfxfootstepmet", "footstepmet"});
-            if (material == "sand") return matching({"sfxfootstepsan", "footstepsan"});
-            if (material == "granular") return matching({"sfxfootstepgra", "footstepgra"});
-            return matching({"sfxfootstepcon", "footstepcon"});
+            if (material == "water") return matching({"sfxfootstepwat", "footstepwat"},platform);
+            if (material == "wood") return matching({"sfxfootstepwoo", "footstepwoo"},platform);
+            if (material == "metal") return matching({"sfxfootstepmet", "footstepmet"},platform);
+            if (material == "sand") return matching({"sfxfootstepsan", "footstepsan"},platform);
+            if (material == "grass" || material == "gravel") {
+                // Retail LCS truncates both names to SFX_FOOTSTEP_GRA in the
+                // VAG header; the bank number is the distinguishing identity.
+                const std::string bank = material == "grass" ? "sfx61ps" : "sfx62ps";
+                std::vector<const StorylandNativeSoundSample*> result;
+                for (const auto& sample : samples) {
+                    if(platform>=0&&sample.psp!=bool(platform))continue;
+                    const auto stem=storylandSoundKey(std::filesystem::path(sample.bankPath).stem().string());
+                    if ((stem==bank||stem==bank+"p") &&
+                        sample.key.compare(0, 14, "sfxfootstepgra") == 0)
+                        result.push_back(&sample);
+                }
+                if (!result.empty()) return result;
+                return matching({material == "grass" ? "sfxfootstepgrass" : "sfxfootstepgravel"},platform);
+            }
+            if (material == "hedge") return matching({"sfxcolveg"},platform);
+            if (material == "granular") return matching({"sfxfootstepgra", "footstepgra"},platform);
+            return matching({"sfxfootstepcon", "footstepcon"},platform);
         case StorylandPlayTestSound::Land:
-            if(const auto* sample=namedVehicleSample("sfxbodyland"))return {sample};
+            if(const auto* sample=namedVehicleSample("sfxbodyland",platform))return {sample};
             return {};
         case StorylandPlayTestSound::VehicleEnter:
         case StorylandPlayTestSound::VehicleExit:
@@ -304,61 +389,61 @@ public:
         case StorylandPlayTestSound::VehicleDoorClose:
             // The caller must supply the actual vehicle's door sound type.
             return {};
-        case StorylandPlayTestSound::Damage: return matching({"malepain"});
-        case StorylandPlayTestSound::WaterSplash: return matching({"sfxsplash", "sfxboatsplash"});
+        case StorylandPlayTestSound::Damage: return matching({"malepain"},platform);
+        case StorylandPlayTestSound::WaterSplash: return matching({"sfxsplash", "sfxboatsplash"},platform);
         case StorylandPlayTestSound::Melee:
             if(nativeWeapon.find("knife")!=std::string::npos || nativeWeapon.find("blade")!=std::string::npos ||
                 nativeWeapon.find("katana")!=std::string::npos) {
-                auto blade=matching({"sfxknifeslash", "sfxknifestab"});
+                auto blade=matching({"sfxknifeslash", "sfxknifestab"},platform);
                 if(!blade.empty())return blade;
             }
             if(nativeWeapon.find("bat")!=std::string::npos || nativeWeapon.find("golf")!=std::string::npos) {
-                auto blunt=matching({"sfxbathit", "bathit"});
+                auto blunt=matching({"sfxbathit", "bathit"},platform);
                 if(!blunt.empty())return blunt;
             }
-            return matching({"punch13", "punch14", "kickbody", "dynhitsbody"});
+            return matching({"punch13", "punch14", "kickbody", "dynhitsbody"},platform);
         case StorylandPlayTestSound::MeleeSwing:
             // Exact original VCS SFX0 bank labels verified against retail
             // SFX0_PSP.RAW, not guesses about generic sound filenames.
             if(nativeWeapon.find("knife")!=std::string::npos || nativeWeapon.find("blade")!=std::string::npos ||
                 nativeWeapon.find("katana")!=std::string::npos) {
-                auto blade=matching({"sfxknifeswing"});
+                auto blade=matching({"sfxknifeswing"},platform);
                 if(!blade.empty())return blade;
             }
             if(nativeWeapon.find("golf")!=std::string::npos) {
-                auto golf=matching({"sfxgolfclubsw"});
+                auto golf=matching({"sfxgolfclubsw"},platform);
                 if(!golf.empty())return golf;
             }
             // The four retail FIGHT samples are the common unarmed/club
             // swing family; PUNCH13/PUNCH14 are strictly contact impacts.
-            return matching({"sfxfight1", "sfxfight2", "sfxfight4", "sfxfight5"});
-        case StorylandPlayTestSound::WeaponPickup: return matching({"sfxweaponleft", "sfxweaponcentr", "sfxweaponright"});
-        case StorylandPlayTestSound::Explosion: return matching({"sfxexplosion"});
-        case StorylandPlayTestSound::VehicleImpact: return matching({"sfxcolcar"});
+            return matching({"sfxfight1", "sfxfight2", "sfxfight4", "sfxfight5"},platform);
+        case StorylandPlayTestSound::WeaponPickup: return matching({"sfxweaponleft", "sfxweaponcentr", "sfxweaponright"},platform);
+        case StorylandPlayTestSound::Explosion: return matching({"sfxexplosion"},platform);
+        case StorylandPlayTestSound::VehicleImpact: return matching({"sfxcolcar"},platform);
         case StorylandPlayTestSound::VehicleStarter: return {};
         case StorylandPlayTestSound::RadioSwitch: {
             // The dial samples contain the brief tuning noise; the click on its
             // own is too short to represent changing stations.
-            auto dial = matching({"sfxradiodial"});
-            return dial.empty() ? matching({"sfxradioclick"}) : dial;
+            auto dial = matching({"sfxradiodial"},platform);
+            return dial.empty() ? matching({"sfxradioclick"},platform) : dial;
         }
         case StorylandPlayTestSound::WeaponShot:
             if (family.empty()) return {};
-            return matching({"sfx" + family + "left", "sfx" + family + "right", "sfx" + family + "fire"});
+            return matching({"sfx" + family + "left", "sfx" + family + "right", "sfx" + family + "fire"},platform);
         case StorylandPlayTestSound::WeaponReload:
-            if (family == "ak47") return matching({"sfxak47reload"});
-            if (family == "rocket") return matching({"sfxrocketreloa"});
-            if (family == "ruger" || family == "sniper" || family == "m60") return matching({"sfxriflereload"});
+            if (family == "ak47") return matching({"sfxak47reload"},platform);
+            if (family == "rocket") return matching({"sfxrocketreloa"},platform);
+            if (family == "ruger" || family == "sniper" || family == "m60") return matching({"sfxriflereload"},platform);
             if (family == "colt45" || family == "python" || family == "mp5" || family == "tec" || family == "uzi")
-                return matching({"sfxpistolreloa"});
+                return matching({"sfxpistolreloa"},platform);
             return {};
         default: return {};
         }
     }
 
-    std::vector<const StorylandNativeSoundSample*> characterReaction(bool female,bool fatal) const {
+    std::vector<const StorylandNativeSoundSample*> characterReaction(bool female,bool fatal,int platform=-1) const {
         const std::string prefix=std::string(female?"female":"male")+(fatal?"death":"pain");
-        return matching({prefix});
+        return matching({prefix},platform);
     }
 
     bool verifiesVcsSpeechBank(const std::wstring& path) const {
@@ -377,51 +462,14 @@ public:
         return nullptr;
     }
 
-    const StorylandNativeSoundSample* vcsSample(unsigned bank,size_t slot) const {
-        for(const auto& sample:samples)
-            if(sample.nativeVcsBank==int(bank)&&(!sample.psp||bank!=0)&&sample.slot==slot)return &sample;
-        if (bank != 0) return nullptr;
-        // Shared mission/vehicle tables use PS2 IDs. Resolve their named PSP
-        // equivalents, never interpret a PS2 index as a slot in the larger bank.
-        struct Alias { size_t ps2Slot; const char* prefix; };
-        static constexpr Alias aliases[] = {
-            {4, "shopbell"}, {6, "sfxarmbomb"}, {12, "beep"},
-            {20, "sfxboatwaterl"}, {23, "sfxbombbeep"},
-            {31, "sfxbulletshell"}, {33, "sfxbulletwall"},
-            {37, "sfxcardboardbo"},
-            {43, "sfxcarhorn56c"}, {44, "sfxcarhornbmw"},
-            {47, "sfxcarhornjee"}, {48, "sfxcarhornpic"},
-            {49, "sfxcarhornpor"}, {50, "sfxcarhorntru"},
-            {51, "sfxcaridlecad"}, {52, "sfxcaridlecob"},
-            {53, "golfcartidle"}, {54, "sfxcaridlehon"},
-            {55, "sfxcaridlehot"}, {56, "sfxcaridlemer"},
-            {57, "sfxcaridlepac"}, {58, "sfxcaridlepat"},
-            {60, "sfxcaridlepor"}, {61, "sfxcaridlespi"},
-            {62, "sfxcaridlespo"}, {64, "sfxcaridletru"},
-            {66, "sfxcaridlevtw"}, {68, "sfxcaronfire"},
-            {73, "sfxcarrevcadi"}, {74, "sfxcarrevcobr"},
-            {75, "sfxcarrevgolf"}, {76, "sfxcarrevhond"},
-            {77, "hovcrzferfrom"}, {78, "sfxcarrevhotr"},
-            {79, "sfxcarrevmerc"}, {80, "sfxcarrevpaca"},
-            {81, "sfxcarrevpath"}, {83, "sfxcarrevpors"},
-            {84, "sfxcarrevspid"}, {85, "sfxcarrevspor"},
-            {87, "sfxcarrevtruc"}, {89, "sfxcarrevvtwi"},
-            {90, "sfxcarstarter"}, {132, "cuttingrigging"},
-            {162, "sfxgaragedoor"}, {211, "sfxmopedidle"},
-            {212, "sfxmopedrev"}, {260, "sfxskid"},
-            {272, "sfxtankturret"}, {291, "sfxwoodenboxs"}
-        };
-        const auto alias = std::find_if(std::begin(aliases), std::end(aliases),
-            [&](const Alias& value) { return value.ps2Slot == slot; });
-        if (alias == std::end(aliases)) return nullptr;
-        const StorylandNativeSoundSample* found = nullptr;
-        const size_t length = std::char_traits<char>::length(alias->prefix);
-        for (const auto& sample : samples) {
-            if (!sample.psp || sample.nativeVcsBank != 0 || sample.key.compare(0, length, alias->prefix) != 0) continue;
-            if (found) return nullptr;
-            found = &sample;
-        }
-        return found;
+    const StorylandNativeSoundSample* vcsSharedSample(unsigned bank, size_t ps2Slot, bool psp) const {
+        const size_t slot = psp && bank == 0 ? storylandVcsPspSharedBankZeroSlot(ps2Slot) : ps2Slot;
+        return slot == UINT32_MAX ? nullptr : vcsSample(bank, slot, psp);
+    }
+
+    const StorylandNativeSoundSample* vcsSample(unsigned bank, size_t ps2Slot) const {
+        if (const auto* sample = vcsSharedSample(bank, ps2Slot, false)) return sample;
+        return vcsSharedSample(bank, ps2Slot, true);
     }
 
     const StorylandNativeSoundSample* vcsVehicleSample(size_t slot) const {
@@ -437,29 +485,11 @@ public:
     }
 
     std::array<const StorylandNativeSoundSample*,2> pspVehicleEnginePair(
-        const StorylandVehicleDefinition& vehicle) const {
-        const auto* rev = vcsVehicleSample(vehicle.accelerationSample);
-        if (!rev || !rev->psp) return {nullptr, nullptr};
-        struct Pair { const char* rev; const char* idle; };
-        static constexpr Pair pairs[] = {
-            {"sfxcarrevcadi", "sfxcaridlecad"}, {"sfxcarrevcobr", "sfxcaridlecob"},
-            {"sfxcarrevgolf", "golfcartidle"}, {"sfxcarrevhond", "sfxcaridlehon"},
-            {"sfxcarrevhotr", "sfxcaridlehot"}, {"sfxcarrevmerc", "sfxcaridlemer"},
-            {"sfxcarrevpaca", "sfxcaridlepac"}, {"sfxcarrevpath", "sfxcaridlepat"},
-            {"sfxcarrevpont", "sfxcaridlepon"}, {"sfxcarrevpors", "sfxcaridlepor"},
-            {"sfxcarrevspid", "sfxcaridlespi"}, {"sfxcarrevspor", "sfxcaridlespo"},
-            {"sfxcarrevtruc", "sfxcaridletru"}, {"sfxcarrevvtwi", "sfxcaridlevtw"},
-            {"sfxmopedrev", "sfxmopedidle"}
-        };
-        for (const auto& pair : pairs) {
-            if (rev->key.compare(0, std::char_traits<char>::length(pair.rev), pair.rev) != 0) continue;
-            for (const auto& sample : samples) {
-                if (sample.bankPath == rev->bankPath &&
-                    sample.key.compare(0, std::char_traits<char>::length(pair.idle), pair.idle) == 0)
-                    return {&sample, rev};
-            }
-        }
-        return {nullptr, rev};
+        const StorylandVehicleDefinition& vehicle, bool playerVehicle = true) const {
+        uint32_t idle = 0, rev = 0;
+        if (!storylandVcsPspEngineSamples(vehicle.audioBank, idle, rev)) return {nullptr, nullptr};
+        return {vcsSample(0, idle, true),
+            vcsSample(0, playerVehicle ? rev : vehicle.accelerationSample, true)};
     }
 
     const StorylandNativeSoundSample* lcsSample(uint32_t sampleId) const {
@@ -477,24 +507,25 @@ public:
 
 
     std::array<const StorylandNativeSoundSample*,2> enginePair(
-        const StorylandVehicleDefinition& vehicle,bool water,bool playerVehicle=true) const {
-        if(water)return enginePair(true,false);
+        const StorylandVehicleDefinition& vehicle,bool water,bool playerVehicle=true,bool psp=false) const {
+        const int platform=vehicle.vcsModelLayout?int(psp):-1;
+        if(water)return enginePair(true,false,platform);
         if(vehicle.vcsModelLayout&&vehicle.hasNativeAudio) {
-            const auto* nativeRev = vcsVehicleSample(vehicle.accelerationSample);
-            if (nativeRev && nativeRev->psp) return pspVehicleEnginePair(vehicle);
+            if (psp) return pspVehicleEnginePair(vehicle,playerVehicle);
             uint32_t idle=0,rev=0;
             if(storylandVcsEngineSamples(vehicle.audioBank,idle,rev))
-                return {vcsSample(0,idle),vcsSample(0,playerVehicle?rev:vehicle.accelerationSample)};
+                return {vcsSample(0,idle,false),vcsSample(0,playerVehicle?rev:vehicle.accelerationSample,false)};
             // Special vehicle engines use separate processing, never a random car bank.
             return {nullptr,nullptr};
         }
-        return enginePair(water,vehicle.motorcycle(),vehicle.vcsModelLayout,vehicle.modelId);
+        return enginePair(water,vehicle.motorcycle(),vehicle.vcsModelLayout,vehicle.modelId,platform);
     }
 
-    const StorylandNativeSoundSample* namedVehicleSample(const std::string& key) const {
+    const StorylandNativeSoundSample* namedVehicleSample(const std::string& key,int platform=-1) const {
         const StorylandNativeSoundSample* truncated = nullptr;
         bool ambiguous = false;
         for (const auto& sample : samples) {
+            if(platform>=0&&sample.psp!=bool(platform))continue;
             if (sample.key == key) return &sample;
             if ((sample.label.size() == 16 || (sample.psp && sample.label.size() >= 12)) &&
                 sample.key.size() >= 10 && sample.key.size() < key.size() &&
@@ -517,15 +548,15 @@ public:
     }
 
     std::array<const StorylandNativeSoundSample*,2> enginePair(bool water,bool motorcycle,
-        bool vcs,uint32_t modelId) const {
+        bool vcs,uint32_t modelId,int platform=-1) const {
         if (!vcs && !water) if (const auto* profile = storylandLcsVehicleAudio(modelId))
             return {namedVehicleSample(profile->idle), namedVehicleSample(profile->rev)};
-        return enginePair(water,motorcycle);
+        return enginePair(water,motorcycle,platform);
     }
 
-    std::array<const StorylandNativeSoundSample*,2> enginePair(bool water,bool motorcycle) const {
-        std::array<const StorylandNativeSoundSample*,2> result{engine(water,motorcycle,false),nullptr};
-        if(!result[0]) {result[1]=engine(water,motorcycle,true);return result;}
+    std::array<const StorylandNativeSoundSample*,2> enginePair(bool water,bool motorcycle,int platform=-1) const {
+        std::array<const StorylandNativeSoundSample*,2> result{engine(water,motorcycle,false,platform),nullptr};
+        if(!result[0]) {result[1]=engine(water,motorcycle,true,platform);return result;}
         const std::string& idle=result[0]->key;
         const size_t marker=idle.find("idle");
         if(marker!=std::string::npos) {
@@ -539,24 +570,24 @@ public:
                 }
             }
         }
-        if(!result[1])result[1]=engine(water,motorcycle,true);
+        if(!result[1])result[1]=engine(water,motorcycle,true,platform);
         return result;
     }
 
-    const StorylandNativeSoundSample* vehicleNoise(bool horn) const {
-        const auto found=horn?matching({"sfxcarhorn","sfxhorn","carhorn"}):
-            matching({"sfxskid","sfxcarskid","sfxroadski","tyreskid","tireskid"});
+    const StorylandNativeSoundSample* vehicleNoise(bool horn,int platform=-1) const {
+        const auto found=horn?matching({"sfxcarhorn","sfxhorn","carhorn"},platform):
+            matching({"sfxskid","sfxcarskid","sfxroadski","tyreskid","tireskid"},platform);
         return found.empty()?nullptr:found.front();
     }
 
-    const StorylandNativeSoundSample* engine(bool water, bool motorcycle, bool revving) const {
+    const StorylandNativeSoundSample* engine(bool water, bool motorcycle, bool revving,int platform=-1) const {
         std::vector<std::string> prefixes;
         if (water) prefixes = revving ? std::vector<std::string>{"sfxboatv12loo"} :
             std::vector<std::string>{"sfxboatcruiser", "sfxfishingboat"};
         else if (motorcycle) prefixes = revving ? std::vector<std::string>{"sfxmopedrev", "sfxcarrevvtwi"} :
             std::vector<std::string>{"sfxmopedidle", "sfxcaridlevtw"};
         else prefixes = revving ? std::vector<std::string>{"sfxcarrev"} : std::vector<std::string>{"sfxcaridle"};
-        const auto found = matching(prefixes);
+        const auto found = matching(prefixes,platform);
         return found.empty() ? nullptr : found.front();
     }
 };

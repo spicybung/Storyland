@@ -97,6 +97,7 @@ public:
   double startSeconds() const { return firstTimestamp; }
   uint32_t rate() const { return sampleRate; }
   uint16_t channelCount() const { return uint16_t(channels); }
+  uint32_t interleaveBytes() const { return interleave; }
   double duration() const {
     return sampleRate && channels ?
         double(dataBytes) / (double(sampleRate) * channels * 2) : 0;

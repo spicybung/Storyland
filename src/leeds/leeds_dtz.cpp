@@ -1,5 +1,9 @@
+#include "src/leeds/leeds_dtz_artwork.h"
 #include "src/leeds/leeds_dtz.h"
+#include "src/leeds/leeds_dtz_name_match.h"
 #include "src/leeds/leeds_native_layout.h"
+#include "src/leeds/storyland_vcs_verified_model_names.h"
+#include "src/leeds/storyland_vcs_psp_shifted_model_names.h"
 #include "src/leeds/leeds_model.h"
 #include "src/leeds/leeds_anim.h"
 #include "src/leeds/leeds_vehicle.h"
@@ -15,6 +19,7 @@
 #include <cstddef>
 #include <cwctype>
 #include <cwchar>
+#include <deque>
 #include <fstream>
 #include <filesystem>
 #include <iomanip>
@@ -417,6 +422,9 @@ bool StorylandDtzArchive::loadFromFile(const std::wstring& filePath, std::string
     mountedMods.reset();
     nativeWorldData = {};
     originalUnbackedRanges.clear();
+    companionImageMismatch = false;
+    companionDirStale = false;
+    companionImageStatus.clear();
     path = filePath;
     dirPath.clear();
     imgPath.clear();
@@ -786,6 +794,40 @@ void StorylandDtzArchive::tryAutoLoadCompanionImg() {
     // If the DTZ contained no recoverable sector records, retaining deterministic filename
     // fallback is still more useful than refusing to pair the files. Otherwise require the
     // winning IMG to back at least one real DTZ allocation.
+    if (nativePsp && detectedGameVariant == StorylandDtzGameVariant::Vcs) {
+        std::vector<std::filesystem::path> matching;
+        for (const auto& candidate : scored) {
+            std::string ignored;
+            std::ifstream image(candidate.path, std::ios::binary);
+            if (image && storylandValidateVcsPspStreamPairReader(unpackedData, candidate.byteSize,
+                [&](uint64_t offset, uint8_t* destination, size_t length) {
+                    image.clear();
+                    image.seekg(std::streamoff(offset));
+                    if (!image) return false;
+                    image.read(reinterpret_cast<char*>(destination), std::streamsize(length));
+                    return image.gcount() == std::streamsize(length);
+                }, ignored))
+                matching.push_back(candidate.path);
+        }
+        if (matching.size() == 1u) {
+            std::string ignored;
+            if (readWholeFile(matching.front().wstring(), imgRawData, ignored)) imgPath = matching.front().wstring();
+        } else if (matching.size() > 1u) {
+            // An edited IMG and a backup can have identical sector maps. Only a unique
+            // canonical sibling may be selected automatically. Otherwise open IMG explicitly.
+            std::vector<std::filesystem::path> siblings;
+            for (const auto& candidate : matching) {
+                if (candidate.parent_path().lexically_normal() == folder.lexically_normal() &&
+                    storylandNativePathLower(candidate.filename().string()) == "gta3psp.img")
+                    siblings.push_back(candidate);
+            }
+            if (siblings.size() == 1u) {
+                std::string ignored;
+                if (readWholeFile(siblings.front().wstring(), imgRawData, ignored)) imgPath = siblings.front().wstring();
+            }
+        }
+        return;
+    }
     const ScoredImg& best = scored.front();
     if (!records.empty() && (best.backedRanges == 0u || best.recognizablePayloads == 0u)) return;
 
@@ -797,6 +839,7 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
     dirMap.clear();
     companionImageStatus.clear();
     companionImageMismatch = false;
+    companionDirStale = false;
 
     auto lowerAscii = [](std::string text) -> std::string {
         std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -898,19 +941,47 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
 
     struct InternalNameTable { size_t offset = 0u; std::vector<std::string> names; };
     InternalNameTable nameTable;
-    for (size_t offset = 0; offset + 28u * 8u <= unpackedData.size(); offset += 4u) {
-        std::vector<std::string> candidate;
-        std::set<std::string> uniqueNames;
-        for (size_t row = 0; row < 4096u && offset + row * 28u + 28u <= unpackedData.size(); ++row) {
+    size_t nameTableLength = 0;
+    // Seven stride sequences cover every four-byte-aligned candidate. Keep
+    // each unique run once instead of reparsing all of its suffixes.
+    for (size_t alignment = 0; alignment < 28u; alignment += 4u) {
+        std::deque<std::pair<std::string, size_t>> candidate;
+        std::map<std::string, size_t> uniqueNames;
+        for (size_t offset = alignment; offset <= unpackedData.size() &&
+            28u <= unpackedData.size() - offset; offset += 28u) {
             std::string name;
-            if (!parseTwentyEightByteNameRow(offset + row * 28u, name)) break;
-            if (!uniqueNames.insert(lowerAscii(name)).second) break;
-            candidate.push_back(name);
+            if (!parseTwentyEightByteNameRow(offset, name)) {
+                candidate.clear();
+                uniqueNames.clear();
+                continue;
+            }
+            name = lowerAscii(std::move(name));
+            const auto duplicate = uniqueNames.find(name);
+            if (duplicate != uniqueNames.end()) {
+                const size_t previousOffset = duplicate->second;
+                while (!candidate.empty() && candidate.front().second <= previousOffset) {
+                    uniqueNames.erase(candidate.front().first);
+                    candidate.pop_front();
+                }
+            }
+            if (candidate.size() == 4096u) {
+                uniqueNames.erase(candidate.front().first);
+                candidate.pop_front();
+            }
+            uniqueNames.emplace(name, offset);
+            candidate.emplace_back(std::move(name), offset);
+            if (candidate.size() >= 8u && (candidate.size() > nameTableLength ||
+                (candidate.size() == nameTableLength && candidate.front().second < nameTable.offset))) {
+                nameTable.offset = candidate.front().second;
+                nameTableLength = candidate.size();
+            }
         }
-        if (candidate.size() >= 8u && candidate.size() > nameTable.names.size()) {
-            nameTable.offset = offset;
-            nameTable.names = std::move(candidate);
-        }
+    }
+    nameTable.names.reserve(nameTableLength);
+    for (size_t row = 0; row < nameTableLength; ++row) {
+        std::string name;
+        parseTwentyEightByteNameRow(nameTable.offset + row * 28u, name);
+        nameTable.names.push_back(std::move(name));
     }
 
     auto nameHash = [](const std::string& name) -> uint32_t {
@@ -921,7 +992,16 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
         return uint32_t(crc) ^ 0xFFFFFFFFu;
     };
     std::map<uint32_t, std::string> nameByHash;
-    for (const std::string& name : nameTable.names) nameByHash.emplace(nameHash(name), name);
+    std::set<uint32_t> ambiguousNameHashes;
+    for (const std::string& name : nameTable.names) {
+        const uint32_t hash = nameHash(name);
+        if (ambiguousNameHashes.count(hash)) continue;
+        const auto inserted = nameByHash.emplace(hash, name);
+        if (!inserted.second && lowerAscii(inserted.first->second) != lowerAscii(name)) {
+            nameByHash.erase(inserted.first);
+            ambiguousNameHashes.insert(hash);
+        }
+    }
 
     auto sentinelPrefix = [&](size_t offset) -> bool {
         return offset <= unpackedData.size() && unpackedData.size() - offset >= 24u &&
@@ -973,6 +1053,82 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
         anmOffset = pspLayout.animations;
         numStreamInfos = pspLayout.count;
         semanticStreaming = true;
+    }
+
+    // Some VCS PS2 DIR files retain M16's old five-sector allocation after
+    // the matching DTZ/IMG have reduced it to three sectors. Verify every
+    // directory record against its corrected physical wrapper before using
+    // any adjusted range. The original DIR remains untouched.
+    std::map<std::pair<uint32_t,uint32_t>,std::string> correctedDirNames;
+    std::set<std::pair<uint32_t,uint32_t>> ambiguousDirRanges;
+    if (detectedGameVariant == StorylandDtzGameVariant::Vcs && !nativePsp && !imgRawData.empty()) {
+        if (!dirRawData.empty() && dirRawData.size() != externalDirMap.size() * 32u)
+            companionDirStale = true;
+        std::vector<std::pair<uint64_t,uint64_t>> ranges;
+        for (const auto& external : externalDirMap) {
+            const std::string extension = knownNameExtension(external.name);
+            if (!nativeImageMagic(extension)) continue;
+            const uint64_t start = uint64_t(external.startSector) * 2048u;
+            const uint64_t end = start + uint64_t(external.sectorCount) * 2048u;
+            ranges.emplace_back(start, end);
+            if (!nativeImageRangeValid(imgRawData, start, end - start, extension)) {
+                companionDirStale = true;
+            }
+        }
+        std::sort(ranges.begin(), ranges.end());
+        for (size_t i = 1; i < ranges.size(); ++i)
+            if (ranges[i].first < ranges[i-1].second) companionDirStale = true;
+    }
+    bool companionDirCorrectionVerified = false;
+    if (detectedGameVariant == StorylandDtzGameVariant::Vcs && !nativePsp &&
+        semanticStreaming && streamRun && !imgRawData.empty() && externalDirMap.size() >= 64 &&
+        dirRawData.size() == externalDirMap.size() * 32u && ideCount > 352 && texOffset > 352 &&
+        uint64_t(modelInfoTable) + 353ull * 4 <= unpackedData.size()) {
+        const uint32_t info = readU32(unpackedData, size_t(modelInfoTable) + 352u * 4u);
+        const size_t row = streamRun->base + 352u * 24u;
+        const uint32_t nativeStart = readU32(unpackedData, row + 16u);
+        const uint32_t nativeCount = readU32(unpackedData, row + 20u);
+        size_t anchor = SIZE_MAX;
+        bool valid = info >= 32u && uint64_t(info) + 12 <= unpackedData.size() &&
+            readU32(unpackedData, size_t(info) + 8u) == nameHash("M16") && nativeCount > 0;
+        for (size_t i = 0; valid && i < externalDirMap.size(); ++i) {
+            if (lowerAscii(externalDirMap[i].name) != "m16.mdl") continue;
+            if (anchor != SIZE_MAX) { valid = false; break; }
+            anchor = i;
+        }
+        valid = valid && anchor != SIZE_MAX && externalDirMap[anchor].startSector == nativeStart &&
+            externalDirMap[anchor].sectorCount == nativeCount + 2u;
+        std::map<std::pair<uint32_t,uint32_t>,std::string> candidateNames;
+        std::set<std::pair<uint32_t,uint32_t>> conflicts;
+        uint64_t previousEnd = 0;
+        for (size_t i = 0; valid && i < externalDirMap.size(); ++i) {
+            const auto& external = externalDirMap[i];
+            if (external.dirIndex != i) { valid = false; break; }
+            uint32_t start = external.startSector;
+            uint32_t count = external.sectorCount;
+            if (i == anchor) count = nativeCount;
+            else if (i > anchor) {
+                if (start < 2u) { valid = false; break; }
+                start -= 2u;
+            }
+            const std::string extension = knownNameExtension(external.name);
+            if (uint64_t(start) != previousEnd || !nativeImageRangeValid(imgRawData,
+                uint64_t(start) * 2048u, uint64_t(count) * 2048u, extension, true)) {
+                valid = false;
+                break;
+            }
+            previousEnd = uint64_t(start) + count;
+            const auto key = std::make_pair(start, count);
+            const auto added = candidateNames.emplace(key, external.name);
+            if (!added.second && lowerAscii(added.first->second) != lowerAscii(external.name))
+                conflicts.insert(key);
+        }
+        if (valid && previousEnd * 2048u == imgRawData.size()) {
+            companionDirStale = true;
+            companionDirCorrectionVerified = true;
+            correctedDirNames = std::move(candidateNames);
+            ambiguousDirRanges = std::move(conflicts);
+        }
     }
 
     auto readCcPaddedAnimName = [&](size_t offset, size_t length, std::string& nameOut) -> bool {
@@ -1059,28 +1215,6 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
     };
 
     if (lcsStreaming) {
-        uint32_t firstTextureIndex = 0xFFFFFFFFu;
-        uint32_t firstCollisionIndex = 0xFFFFFFFFu;
-        uint32_t firstAnimIndex = 0xFFFFFFFFu;
-
-        // Once the IMG is loaded, payload signatures give reliable category
-        // boundaries without borrowing VCS-specific tex/col/anim offsets.
-        if (!imgRawData.empty()) {
-            for (size_t streamIndex = 0u; streamIndex < lcsStreamRowCount; ++streamIndex) {
-                const size_t rowOffset = lcsStreamBase + streamIndex * 0x14u;
-                const uint32_t start = readU32(unpackedData, rowOffset + 0x04u);
-                const uint32_t count = readU32(unpackedData, rowOffset + 0x08u);
-                if (!validStreamingPair(start, count)) continue;
-                const std::string extension = classifySliceExtension(start, count);
-                if ((extension == ".xtx" || extension == ".chk" || extension == ".tex" || extension == ".txd") && firstTextureIndex == 0xFFFFFFFFu)
-                    firstTextureIndex = uint32_t(streamIndex);
-                else if ((extension == ".col" || extension == ".col2") && firstCollisionIndex == 0xFFFFFFFFu)
-                    firstCollisionIndex = uint32_t(streamIndex);
-                else if (extension == ".anim" && firstAnimIndex == 0xFFFFFFFFu)
-                    firstAnimIndex = uint32_t(streamIndex);
-            }
-        }
-
         // LCS TexList is a table of 28-byte records: 8 bytes of metadata,
         // followed by a 20-byte, NUL-terminated archive name.
         // Entries 53, 54 and 55 (hud/generic/particle) reside in GAME.DTZ.
@@ -1118,6 +1252,9 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
         // Use stream ID minus the native 4900 model slots. Unallocated and
         // duplicate sectors still occupy IDs; counting CHKs shifts later names.
         constexpr uint32_t lcsTextureStreamBase = 4900u;
+        constexpr uint32_t lcsAnimationStreamBase = lcsTextureStreamBase + 1200u + 15u;
+        StorylandNativeAnimationLayout lcsAnimations;
+        const bool hasAnimationDirectory = storylandNativeAnimationLayout(unpackedData, false, lcsAnimations);
         std::map<std::pair<uint32_t, uint32_t>, std::string> verifiedNames;
         for (const StorylandDtzDirEntry& named : externalDirMap) {
             if (named.name.empty()) continue;
@@ -1152,6 +1289,14 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
             } else if (entry.detectedExtension == ".chk") {
                 if (streamIndex >= lcsTextureStreamBase)
                     baseName = lcsTextureName(uint32_t(streamIndex) - lcsTextureStreamBase);
+            } else if (hasAnimationDirectory && streamIndex >= lcsAnimationStreamBase &&
+                       streamIndex - lcsAnimationStreamBase < lcsAnimations.blockCount &&
+                       (entry.detectedExtension == ".anim" || entry.detectedExtension.empty())) {
+                const size_t bank = streamIndex - lcsAnimationStreamBase;
+                const size_t row = size_t(lcsAnimations.blocks) + bank * lcsAnimations.blockStride;
+                if (readCcPaddedAnimName(row, 20u, baseName)) {
+                    entry.expectedExtension = ".anim";
+                }
             } else if (entry.detectedExtension == ".mdl") {
                 // The 0x0C prefix keeps stream IDs aligned with ModelInfo.
                 // Models are listed before texture rows, so a single-pass
@@ -1184,7 +1329,8 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
                     baseName = authoritative->second;
             }
             if (baseName.empty()) entry.name = makeRecoveredName(dirMap.size(), start, count, entry.detectedExtension);
-            else entry.name = forceNameExtension(baseName, entry.detectedExtension);
+            else entry.name = forceNameExtension(baseName, entry.detectedExtension.empty() ?
+                entry.expectedExtension : entry.detectedExtension);
             entryIndexByPair[key] = dirMap.size();
             dirMap.push_back(std::move(entry));
         }
@@ -1223,9 +1369,35 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
                     const uint32_t modelInfo = readU32(unpackedData, modelInfoTable + streamIndex * 4u);
                     if (modelInfo != 0u && uint64_t(modelInfo) + 12ull <= unpackedData.size()) {
                         const uint32_t hash = readU32(unpackedData, modelInfo + 8u);
-                        auto known = nameByHash.find(hash);
-                        if (known != nameByHash.end()) baseName = known->second;
-                        else {
+                        const char* verified = detectedGameVariant == StorylandDtzGameVariant::Vcs ?
+                            storylandVcsVerifiedModelName(streamIndex, hash, nativePsp) : nullptr;
+                        if (verified) baseName = verified;
+                        if (baseName.empty() && nativePsp && detectedGameVariant == StorylandDtzGameVariant::Vcs) {
+                            const char* shiftedName = storylandVcsPspShiftedModelName(streamIndex, hash);
+                            if (shiftedName) baseName = shiftedName;
+                        }
+                        if (baseName.empty() && detectedGameVariant == StorylandDtzGameVariant::Vcs &&
+                            !nativePsp && entry.fullyBackedByImg && entry.detectedExtension == ".mdl" &&
+                            nativeImageRangeValid(imgRawData, entry.byteOffset, entry.byteLength, ".mdl")) {
+                            std::string candidate;
+                            bool ambiguous = false;
+                            for (const auto& external : externalDirMap) {
+                                if (external.startSector != start || external.sectorCount != count ||
+                                    knownNameExtension(external.name) != ".mdl") continue;
+                                const std::string stem = std::filesystem::path(external.name).stem().string();
+                                if (stem.empty() || nameHash(stem) != hash) continue;
+                                if (!candidate.empty() && lowerAscii(candidate) != lowerAscii(stem)) {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                candidate = stem;
+                            }
+                            if (!ambiguous) baseName = candidate;
+                        }
+                        const auto known = nameByHash.find(hash);
+                        if (baseName.empty() && detectedGameVariant != StorylandDtzGameVariant::Vcs &&
+                            known != nameByHash.end()) baseName = known->second;
+                        if (baseName.empty()) {
                             std::ostringstream unknown; unknown << "hash_" << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << hash;
                             baseName = unknown.str();
                         }
@@ -1251,6 +1423,23 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
                     entry.nameStorageOffset = animNames[slot].offset;
                     entry.nameStorageLength = 24u;
                 }
+            }
+
+            const auto corrected = correctedDirNames.find(key);
+            const bool unresolved = baseName.empty() || baseName.rfind("hash_", 0) == 0 ||
+                baseName.rfind("model_", 0) == 0 || baseName.rfind("texture_", 0) == 0;
+            if (unresolved && corrected != correctedDirNames.end() && !ambiguousDirRanges.count(key) &&
+                knownNameExtension(corrected->second) == entry.expectedExtension) {
+                const std::string stem = std::filesystem::path(corrected->second).stem().string();
+                bool validName = !stem.empty();
+                if (streamIndex < texOffset) {
+                    const uint32_t info = streamIndex < ideCount &&
+                        uint64_t(modelInfoTable) + uint64_t(streamIndex + 1u) * 4ull <= unpackedData.size() ?
+                        readU32(unpackedData, size_t(modelInfoTable) + size_t(streamIndex) * 4u) : 0;
+                    validName = validName && info >= 32u && uint64_t(info) + 12 <= unpackedData.size() &&
+                        nameHash(stem) == readU32(unpackedData, size_t(info) + 8u);
+                }
+                if (validName) baseName = stem;
             }
 
             // When the real CStreaming table is present, its indices and GAME.DTZ name tables
@@ -1504,6 +1693,13 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
         return left.name < right.name;
     });
     validateCompanionImageRanges();
+    if (companionDirStale && companionImageStatus.empty() && companionDirCorrectionVerified)
+        companionImageStatus = "Companion DIR uses an older M16 allocation: later entries are two sectors ahead. "
+            "All adjusted directory ranges were verified for viewing only; the original files are unchanged. "
+            "Repair or replace the DIR before rebuilding.";
+    else if (companionDirStale && companionImageStatus.empty())
+        companionImageStatus = "Companion DIR allocations do not match the loaded IMG. "
+            "No complete directory correction was verified. Repair or replace the DIR before rebuilding.";
     for (size_t index = 0; index < dirMap.size(); ++index) {
         dirMap[index].dirIndex = static_cast<uint32_t>(index);
         for (size_t recordIndex : dirMap[index].matchingRecordIndices) if (recordIndex < records.size()) records[recordIndex].resourceName = dirMap[index].name;
@@ -1513,6 +1709,19 @@ void StorylandDtzArchive::rebuildDirMatches(bool initialLoad) {
 
 void StorylandDtzArchive::validateCompanionImageRanges() {
     if (imgRawData.empty()) return;
+    if (nativePsp && detectedGameVariant == StorylandDtzGameVariant::Vcs) {
+        std::string error;
+        if (!storylandValidateVcsPspStreamPair(unpackedData, imgRawData, error)) {
+            companionImageMismatch = true;
+            companionImageStatus = error + " Open the matching IMG and DTZ before replacing, rebuilding or playing.";
+            for (auto& entry : dirMap) {
+                // A mismatched map cannot prove resource identity even if a coincidental
+                // signature matches. Do not allow preview recovery to bless this pair.
+                entry.imageRangeMismatch = true;
+            }
+        }
+        return;
+    }
     size_t firstMismatch = dirMap.size();
     for (size_t index = 0; index < dirMap.size(); ++index) {
         const auto& entry = dirMap[index];
@@ -1600,6 +1809,10 @@ void StorylandDtzArchive::validateCompanionImageRanges() {
 }
 
 bool StorylandDtzArchive::writePatchedCompanionDir(const std::wstring& savedDtzPath, std::string& errorMessage) const {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (externalDirMap.empty() || dirRawData.empty()) return true;
 
     std::vector<uint8_t> patchedDir = dirRawData;
@@ -1627,6 +1840,10 @@ bool StorylandDtzArchive::writePatchedCompanionDir(const std::wstring& savedDtzP
 }
 
 bool StorylandDtzArchive::saveCompanionImgToFile(const std::wstring& filePath, std::string& errorMessage) const {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (imgRawData.empty()) {
         errorMessage = "No companion IMG is loaded.";
         return false;
@@ -1635,6 +1852,10 @@ bool StorylandDtzArchive::saveCompanionImgToFile(const std::wstring& filePath, s
 }
 
 bool StorylandDtzArchive::writePatchedCompanionImg(const std::wstring& savedDtzPath, std::string& errorMessage) const {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (imgRawData.empty() || imgPath.empty()) return true;
     if (savedDtzPath.empty()) return true;
 
@@ -1759,7 +1980,12 @@ bool StorylandDtzArchive::resizeCompanionImgForSectorPatch(
     return true;
 }
 
-bool StorylandDtzArchive::saveToFile(const std::wstring& filePath, bool compressOutput, std::string& errorMessage) const {
+bool StorylandDtzArchive::saveToFile(const std::wstring& filePath, bool compressOutput, std::string& errorMessage,
+    const std::wstring& companionOutputPath) const {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (companionImageMismatch) {
         errorMessage = "Not saving a mismatched GAME.DTZ/IMG pair. " + companionImageStatus;
         return false;
@@ -1814,6 +2040,13 @@ bool StorylandDtzArchive::saveToFile(const std::wstring& filePath, bool compress
         }
     }
 
+    if (nativePsp && detectedGameVariant == StorylandDtzGameVariant::Vcs &&
+        !storylandValidateVcsPspStreamPair(unpackedData, imgRawData, errorMessage)) return false;
+    if (!companionOutputPath.empty() && (imgRawData.empty() || imgPath.empty())) {
+        errorMessage = "Cannot rebuild the requested IMG: no companion IMG is loaded.";
+        return false;
+    }
+
     std::vector<uint8_t> outputBytes;
     if (!compressOutput) {
         outputBytes = unpackedData;
@@ -1843,7 +2076,14 @@ bool StorylandDtzArchive::saveToFile(const std::wstring& filePath, bool compress
                 }
             }
         }
-        std::filesystem::path imgOutput = outputDirectory / std::filesystem::path(imgPath).filename();
+        // Overwrite must update the actual loaded IMG, even when the retail files
+        // live in different directories. Save As explicitly names the second output.
+        std::error_code equivalentError;
+        const bool overwritingSource = savedDtz.lexically_normal() == std::filesystem::path(path).lexically_normal() ||
+            std::filesystem::equivalent(savedDtz, std::filesystem::path(path), equivalentError);
+        const std::filesystem::path imgOutput = !companionOutputPath.empty() ?
+            std::filesystem::path(companionOutputPath) : overwritingSource ? std::filesystem::path(imgPath) :
+            outputDirectory / std::filesystem::path(imgPath).filename();
         outputs.push_back({imgOutput, &imgRawData});
     }
 
@@ -1868,6 +2108,8 @@ bool StorylandDtzArchive::parse(std::string& errorMessage, bool rebuildDirectory
         return false;
     }
 
+    rebuildSectorRecords();
+    const auto artwork = storylandDtzArtworkHeaders(*this);
     addHeaderField(headers, "FourCC", 0x00, unpackedData, "GTAG/GATG raw DTZ signature after zlib inflate.");
     addHeaderField(headers, "VersionOrUnknown", 0x04, unpackedData, "Usually 1 for LCS/VCS DTZ.");
     addHeaderField(headers, "UnpackedDtzSize", 0x08, unpackedData, "Full raw DTZ size.");
@@ -1921,9 +2163,9 @@ bool StorylandDtzArchive::parse(std::string& errorMessage, bool rebuildDirectory
     addHeaderField(headers, "ferry.dat", 0xC8, unpackedData, "ferry.dat analogue.");
     addHeaderField(headers, "tracks.dat/tracks2.dat", 0xCC, unpackedData, "tracks.dat and tracks2.dat analogue.");
     addHeaderField(headers, "flight.dat", 0xD0, unpackedData, "flight.dat analogue.");
-    addHeaderField(headers, "menu.chk", 0xD4, unpackedData, "menu.chk compressed offset on documented LCS/VCS builds; zero is valid in variants that omit this resource.");
-    addHeaderField(headers, "fonts.chk real size", 0xD8, unpackedData, "fonts.chk real/unpacked size or variant field.");
-    addHeaderField(headers, "fonts.chk", 0xDC, unpackedData, "fonts.chk compressed offset on documented LCS/VCS builds; zero is valid in variants that omit this resource.");
+    addHeaderField(headers, "menu.chk", artwork.menu, unpackedData, "Offset of the compressed menu texture dictionary.");
+    addHeaderField(headers, "fonts.chk real size", artwork.fontSize, unpackedData, "Uncompressed font dictionary size in bytes.");
+    addHeaderField(headers, "fonts.chk", artwork.fonts, unpackedData, "Offset of the compressed font texture dictionary.");
 
     addHint(hints, unpackedData, "TexList / CHK loader block", 0x60, "DTZ header field 0x60");
     addHint(hints, unpackedData, "COL2 loader block", 0x68, "DTZ header field 0x68");
@@ -1931,11 +2173,9 @@ bool StorylandDtzArchive::parse(std::string& errorMessage, bool rebuildDirectory
     addHint(hints, unpackedData, "ANIM loader block", 0x80, "DTZ header field 0x80");
     addHint(hints, unpackedData, "Embedded MDL clump pointer table", 0xC0, "DTZ-embedded MDL table");
     addHint(hints, unpackedData, "CUTS.DIR analogue", 0xC4, "DTZ header field 0xC4");
-    addHint(hints, unpackedData, "menu.chk compressed", 0xD4, "Compressed CHK texture archive where present");
-    addHint(hints, unpackedData, "fonts.chk compressed/size field", 0xD8, "Font CHK info field on documented builds");
-    addHint(hints, unpackedData, "fonts.chk compressed", 0xDC, "Compressed CHK texture archive where present");
+    addHint(hints, unpackedData, "menu.chk compressed", artwork.menu, "Compressed CHK texture archive where present");
+    addHint(hints, unpackedData, "fonts.chk compressed", artwork.fonts, "Compressed CHK texture archive where present");
 
-    rebuildSectorRecords();
     if(detectedGameVariant==StorylandDtzGameVariant::Vcs) {
         const std::map<uint32_t,std::string> names={{0x78,"VCS reserved"},{0x88,"ped.dat"},{0x8C,"pedstats.dat"},
             {0x90,"pedcols.dat + carcols.dat RGB palette"},{0x94,"VCS reserved"},{0x98,"CullIplCount"},{0x9C,"CullIpl"},
@@ -1971,6 +2211,7 @@ static const char* dtzLeeds2dfxEffectTypeName(uint8_t effectType) {
 }
 
 void StorylandDtzArchive::rebuildLeeds2dfxEffects() {
+    if (preserveNativeWorldDuringModelEdit) return;
     leeds2dfxEffectsCache.clear();
     leeds2dfxWorldInstancesCache.clear();
     if (unpackedData.size() < 0x5Cu) return;
@@ -2334,6 +2575,7 @@ void StorylandDtzArchive::rebuildSectorRecords() {
         if (structurallyValidRows >= 256u && usefulRows >= 32u) {
             foundLcsStreamingTable = true;
             detectedGameVariant = StorylandDtzGameVariant::Lcs;
+            nativePsp = storylandLcsPspArtworkRelocations(unpackedData);
             for (size_t row = 0u; row < rowCount; ++row) {
                 const size_t rowOffset = tableBase + row * 0x14u;
                 const uint32_t start = readU32(unpackedData, rowOffset + 0x04u);
@@ -2775,7 +3017,7 @@ static void appendParticlePreviewFields(
 }
 
 static void appendNativeTimecycleFields(const std::vector<uint8_t>& data,
-    std::vector<StorylandDtzDataField>& fields,size_t blockIndex,const StorylandDtzDataBlock& block) {
+    std::vector<StorylandDtzDataField>& fields,size_t blockIndex,const StorylandDtzDataBlock& block,bool psp) {
     const char* channels[]={"ambient.r","ambient.g","ambient.b","object_ambient.r","object_ambient.g","object_ambient.b",
         "ambient_bl.r","ambient_bl.g","ambient_bl.b","object_ambient_bl.r","object_ambient_bl.g","object_ambient_bl.b",
         "directional.r","directional.g","directional.b","sky_top.r","sky_top.g","sky_top.b","sky_bottom.r","sky_bottom.g","sky_bottom.b",
@@ -2796,13 +3038,23 @@ static void appendNativeTimecycleFields(const std::vector<uint8_t>& data,
             addDtzDataField(fields,blockIndex,block,weather*24+hour,offset,relative,2,label,channel==0?"far_clip":"fog_start","i16",
                 i16ValueText(readI16(data,offset)),true,"Native signed distance.");
         }
-        const uint32_t cloudStart = 0x280 + (block.headerOffset == 0xB4 ? 40u : 38u) * 192u;
+        const bool vcs=block.headerOffset==0xB4;
+        const uint32_t cloudStart=0x280+(vcs&&!psp?40u:38u)*192u;
         const char* cloudNames[] = {"low_cloud.r", "low_cloud.g", "low_cloud.b", "cloud_top.r", "cloud_top.g", "cloud_top.b", "cloud_bottom.r", "cloud_bottom.g", "cloud_bottom.b"};
         for (uint32_t channel = 0; channel < 9; ++channel) {
             const uint32_t relative = cloudStart + channel * 192 + sample;
             const uint32_t offset = block.offset + relative;
             if (offset < data.size()) addDtzDataField(fields, blockIndex, block, weather * 24 + hour,
                 offset, relative, 1, label, cloudNames[channel], "u8", std::to_string(data[offset]), true, "");
+        }
+        if(vcs) {
+            const char* waterNames[]={"water.r","water.g","water.b","water.a"};
+            for(uint32_t channel=0;channel<4;++channel) {
+                const uint32_t relative=cloudStart+(12+channel)*192+sample;
+                const uint32_t offset=block.offset+relative;
+                if(offset<data.size())addDtzDataField(fields,blockIndex,block,weather*24+hour,
+                    offset,relative,1,label,waterNames[channel],"u8",std::to_string(data[offset]),true,"");
+            }
         }
     }
 }
@@ -3138,15 +3390,13 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
     uint32_t objectOffset = readU32(unpackedData, 0x74);
     if (dtzValidOffset(unpackedData, objectOffset)) {
         uint32_t count = clampRecordCountBySize(objectOffset, 32, 117, limit);
-        size_t blockIndex = appendDtzDataBlock(dataBlocksCache, "object.dat records", "object.dat-32-byte-records", 0x74, objectOffset, std::min<uint32_t>(limit, objectOffset + count * 32), 32, count, true, "object.dat analogue parsed from real header pointer 0x74; documented 32-byte rows, 117 rows on known builds");
-        appendGenericPreviewFields(unpackedData, dataFieldsCache, blockIndex, dataBlocksCache[blockIndex], count);
+        appendDtzDataBlock(dataBlocksCache, "object.dat records", "object.dat-32-byte-records", 0x74, objectOffset, std::min<uint32_t>(limit, objectOffset + count * 32), 32, count, true, "object.dat analogue parsed from real header pointer 0x74; documented 32-byte rows, 117 rows on known builds");
     }
 
     uint32_t carcolsOffset = readU32(unpackedData, 0x78);
     if (dtzValidOffset(unpackedData, carcolsOffset)) {
         uint32_t count = clampRecordCountBySize(carcolsOffset, 4, 256, limit);
-        size_t blockIndex = appendDtzDataBlock(dataBlocksCache, "carcols.dat RGBA palette", "carcols-rgba-palette", 0x78, carcolsOffset, std::min<uint32_t>(limit, carcolsOffset + count * 4), 4, count, true, "256 RGBA color table parsed from real header pointer 0x78 when present");
-        appendCarcolsPaletteFields(unpackedData, dataFieldsCache, blockIndex, dataBlocksCache[blockIndex]);
+        appendDtzDataBlock(dataBlocksCache, "carcols.dat RGBA palette", "carcols-rgba-palette", 0x78, carcolsOffset, std::min<uint32_t>(limit, carcolsOffset + count * 4), 4, count, true, "256 RGBA color table parsed from real header pointer 0x78 when present");
     }
 
     uint32_t cullA = readU32(unpackedData, 0x94);
@@ -3164,8 +3414,7 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
         cullCount = clampRecordCountBySize(cullOffset, 16, cullCount, limit);
         uint64_t cullEnd64 = uint64_t(cullOffset) + uint64_t(cullCount) * 16ull;
         uint32_t cullEnd = uint32_t(std::min<uint64_t>(uint64_t(limit), cullEnd64));
-        size_t blockIndex = appendDtzDataBlock(dataBlocksCache, "cull.ipl records", "cull-ipl-16-byte-records", dtzValidOffset(unpackedData, cullA) ? 0x94 : 0x98, cullOffset, cullEnd, 16, cullCount, true, "real cull.ipl range detected by finding which of header 0x94/0x98 is the pointer and which is the count");
-        appendCullFields(unpackedData, dataFieldsCache, blockIndex, dataBlocksCache[blockIndex]);
+        appendDtzDataBlock(dataBlocksCache, "cull.ipl records", "cull-ipl-16-byte-records", dtzValidOffset(unpackedData, cullA) ? 0x94 : 0x98, cullOffset, cullEnd, 16, cullCount, true, "real cull.ipl range detected by finding which of header 0x94/0x98 is the pointer and which is the count");
     }
 
     for (uint32_t headerOffset : {0xB8u, 0xBCu}) {
@@ -3176,17 +3425,16 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
         uint32_t count = clampRecordCountBySize(offset, rowSize, 128, end);
         std::ostringstream name;
         name << "particle-style named rows from header " << hexOffset(headerOffset);
-        size_t blockIndex = appendDtzDataBlock(dataBlocksCache, name.str(), "particle-named-row-scan", headerOffset, offset, end, rowSize, count, true, "actual content scan: rows begin with an id and a printable particle/effect name such as SPARK; some VCS field names are still generic");
-        appendParticlePreviewFields(unpackedData, dataFieldsCache, blockIndex, dataBlocksCache[blockIndex]);
+        appendDtzDataBlock(dataBlocksCache, name.str(), "particle-named-row-scan", headerOffset, offset, end, rowSize, count, true, "actual content scan: rows begin with an id and a printable particle/effect name such as SPARK; some VCS field names are still generic");
     }
 
     const uint32_t timecycleHeader=detectedGameVariant==StorylandDtzGameVariant::Vcs?0xB4:0xB0;
     const uint32_t timecycOffset=readU32(unpackedData,timecycleHeader);
-    const uint32_t timecycleSize=0x280+(detectedGameVariant==StorylandDtzGameVariant::Vcs?49u:47u)*192;
+    const uint32_t timecycleSize=detectedGameVariant==StorylandDtzGameVariant::Vcs?
+        (nativePsp?0x2B00u:0x2C80u):0x25C0u;
     if(dtzValidOffset(unpackedData,timecycOffset)&&uint64_t(timecycOffset)+timecycleSize<=limit) {
-        const size_t blockIndex=appendDtzDataBlock(dataBlocksCache,"timecyc.dat native hourly/weather tables","timecyc-native-tables",
+        appendDtzDataBlock(dataBlocksCache,"timecyc.dat native hourly/weather tables","timecyc-native-tables",
             timecycleHeader,timecycOffset,timecycOffset+timecycleSize,0,192,true,"24 hours x 8 weather tables. Byte RGB channels and signed distance arrays.");
-        appendNativeTimecycleFields(unpackedData,dataFieldsCache,blockIndex,dataBlocksCache[blockIndex]);
     }
 
     uint32_t weaponOffset = 0;
@@ -3196,8 +3444,7 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
         std::ostringstream note;
         note << "actual content scan for VCS/LCS weapon.dat-style 0x70-byte records; scanner score=" << weaponScore
              << "; header 0xBC can point at other row types on some VCS DTZs";
-        size_t blockIndex = appendDtzDataBlock(dataBlocksCache, "weapon.dat real scanned records", "vcs-weapon-0x70-records", 0xBC, weaponOffset, weaponOffset + weaponCount * 0x70u, 0x70, weaponCount, true, note.str());
-        appendVcsWeaponFields(unpackedData, dataFieldsCache, blockIndex, dataBlocksCache[blockIndex]);
+        appendDtzDataBlock(dataBlocksCache, "weapon.dat real scanned records", "vcs-weapon-0x70-records", 0xBC, weaponOffset, weaponOffset + weaponCount * 0x70u, 0x70, weaponCount, true, note.str());
     }
 
     if (!leeds2dfxEffectsCache.empty()) {
@@ -3216,7 +3463,7 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
             rowSize,
             count,
             false,
-            "Native Leeds-engine 64-byte C2dEffect table from header fields 0x54/0x58. Rows use the Stories serialized layout: float4 position, RGBA, effect type, typed payload, and CBaseModelInfo ownership. Allocated BUILDING/TREADABLE/DUMMY CEntity pools are decoded separately for world-space instances.");
+            "Each effect uses a 64-byte row, located by header fields 0x54 and 0x58. Rows store position, color, effect type, effect settings and the model that owns the effect. Object placements are read separately to place these effects in the world.");
     }
 
     std::sort(dataBlocksCache.begin(), dataBlocksCache.end(), [](const StorylandDtzDataBlock& left, const StorylandDtzDataBlock& right) {
@@ -3225,16 +3472,14 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
     });
 
 
-    std::vector<StorylandDtzDataBlock> sortedBlocks = dataBlocksCache;
-    dataFieldsCache.clear();
-    for (size_t blockIndex = 0; blockIndex < sortedBlocks.size(); ++blockIndex) {
-        const StorylandDtzDataBlock& block = sortedBlocks[blockIndex];
+    for (size_t blockIndex = 0; blockIndex < dataBlocksCache.size(); ++blockIndex) {
+        const StorylandDtzDataBlock& block = dataBlocksCache[blockIndex];
         if (block.parser == "object.dat-32-byte-records") appendGenericPreviewFields(unpackedData, dataFieldsCache, blockIndex, block, block.rowCount);
         else if (block.parser == "carcols-rgba-palette") appendCarcolsPaletteFields(unpackedData, dataFieldsCache, blockIndex, block);
         else if (block.parser == "cull-ipl-16-byte-records") appendCullFields(unpackedData, dataFieldsCache, blockIndex, block);
         else if (block.parser == "vcs-pedstats-pointer-table") appendPedstatFields(unpackedData, dataFieldsCache, blockIndex, block);
         else if (block.parser == "particle-named-row-scan") appendParticlePreviewFields(unpackedData, dataFieldsCache, blockIndex, block);
-        else if (block.parser == "timecyc-native-tables") appendNativeTimecycleFields(unpackedData,dataFieldsCache,blockIndex,block);
+        else if (block.parser == "timecyc-native-tables") appendNativeTimecycleFields(unpackedData,dataFieldsCache,blockIndex,block,nativePsp);
         else if (block.parser == "timecyc-3d-era-36-byte-hourly-rows") appendTimecycFields(unpackedData, dataFieldsCache, blockIndex, block);
         else if (block.parser == "timecyc-real-dword-view") appendTimecycFields(unpackedData, dataFieldsCache, blockIndex, block);
         else if (block.parser == "vcs-weapon-0x70-records") appendVcsWeaponFields(unpackedData, dataFieldsCache, blockIndex, block);
@@ -3242,7 +3487,6 @@ void StorylandDtzArchive::rebuildDataBlocksAndFields() {
         else if (block.parser == "leeds-c2deffect-table") appendLeeds2dfxFields(leeds2dfxEffectsCache, dataFieldsCache, blockIndex, block);
         else if (block.parser == "raw-scanned-header-pointer") appendGenericPreviewFields(unpackedData, dataFieldsCache, blockIndex, block, std::min(block.rowCount, 24u));
     }
-    dataBlocksCache = std::move(sortedBlocks);
     appendDtzBehaviourData(unpackedData, detectedGameVariant == StorylandDtzGameVariant::Vcs, dataBlocksCache, dataFieldsCache);
 }
 
@@ -3444,6 +3688,51 @@ bool StorylandDtzArchive::patchDirEntry(size_t dirEntryIndex, uint32_t newSector
     return true;
 }
 
+std::vector<int32_t> StorylandDtzArchive::findModelIdsByNames(const std::vector<std::string>& names) const {
+    struct Match {
+        uint32_t model = UINT32_MAX;
+        bool ambiguous = false;
+    };
+    std::vector<int32_t> result(names.size(), -1);
+    std::vector<uint32_t> hashes(names.size(), 0);
+    std::map<uint32_t, Match> matches;
+    for (size_t index = 0; index < names.size(); ++index) {
+        if (names[index].empty()) continue;
+        std::string upper = names[index];
+        std::transform(upper.begin(), upper.end(), upper.begin(),
+            [](unsigned char character) { return char(std::toupper(character)); });
+        uLong crc = crc32(0L, Z_NULL, 0);
+        crc = crc32(crc, reinterpret_cast<const Bytef*>(upper.data()), static_cast<uInt>(upper.size()));
+        hashes[index] = uint32_t(crc) ^ 0xFFFFFFFFu;
+        matches.emplace(hashes[index], Match{});
+    }
+    if (matches.empty()) return result;
+    const uint32_t count = readU32(unpackedData, 0x38), table = readU32(unpackedData, 0x3C);
+    if (count <= 200000 && table >= 0x20 && uint64_t(table) + uint64_t(count) * 4 <= unpackedData.size()) {
+        for (uint32_t index = 0; index < count; ++index) {
+            const uint32_t info = readU32(unpackedData, size_t(table) + size_t(index) * 4);
+            if (info < 0x20 || uint64_t(info) + 0x20 > unpackedData.size()) continue;
+            const auto found = matches.find(readU32(unpackedData, size_t(info) + 8));
+            if (found == matches.end()) continue;
+            Match& match = found->second;
+            if (match.model != UINT32_MAX && match.model != index) match.ambiguous = true;
+            else match.model = index;
+        }
+    }
+    for (size_t index = 0; index < names.size(); ++index) {
+        if (names[index].empty()) continue;
+        const Match& match = matches.at(hashes[index]);
+        if (match.ambiguous) continue;
+        if (match.model != UINT32_MAX) result[index] = int32_t(match.model);
+        else {
+            uint32_t model = 0;
+            if (findModelIdByName(names[index], model) && model <= uint32_t(INT32_MAX))
+                result[index] = int32_t(model);
+        }
+    }
+    return result;
+}
+
 bool StorylandDtzArchive::findModelIdByName(const std::string& name, uint32_t& modelId) const {
     if(name.empty())return false;
     std::string upper=name;
@@ -3455,13 +3744,17 @@ bool StorylandDtzArchive::findModelIdByName(const std::string& name, uint32_t& m
     // DIR entry. Their native model-info table uses the same name CRC.
     const uint32_t count=readU32(unpackedData,0x38),table=readU32(unpackedData,0x3C);
     if(count<=200000&&table>=0x20&&uint64_t(table)+uint64_t(count)*4<=unpackedData.size()) {
+        uint32_t selected=UINT32_MAX;
         for(uint32_t index=0;index<count;++index) {
             const uint32_t info=readU32(unpackedData,size_t(table)+size_t(index)*4);
             if(info>=0x20&&uint64_t(info)+0x20<=unpackedData.size()&&readU32(unpackedData,size_t(info)+8)==hash) {
-                modelId=index;return true;
+                if(selected!=UINT32_MAX&&selected!=index)return false;
+                selected=index;
             }
         }
+        if(selected!=UINT32_MAX){modelId=selected;return true;}
     }
+    uint32_t selected=UINT32_MAX;
     for(const auto& entry:dirMap) {
         if(entry.streamingIndex==UINT32_MAX||
             (entry.detectedExtension!=".mdl"&&entry.detectedExtension!=".dff"))continue;
@@ -3470,13 +3763,19 @@ bool StorylandDtzArchive::findModelIdByName(const std::string& name, uint32_t& m
         if(entry.nameStoredAsHash&&entry.nameStorageLength==4&&
             uint64_t(entry.nameStorageOffset)+4<=unpackedData.size()&&
             readU32(unpackedData,entry.nameStorageOffset)==hash) {
-            modelId=entry.streamingIndex;return true;
+            if(selected!=UINT32_MAX&&selected!=entry.streamingIndex)return false;
+            selected=entry.streamingIndex;
+            continue;
         }
         std::string stem=entry.name.substr(0,entry.name.find_last_of('.'));
         std::transform(stem.begin(),stem.end(),stem.begin(),[](unsigned char c){return char(std::toupper(c));});
-        if(stem==upper) {modelId=entry.streamingIndex;return true;}
+        if(stem==upper) {
+            if(selected!=UINT32_MAX&&selected!=entry.streamingIndex)return false;
+            selected=entry.streamingIndex;
+        }
     }
-    return false;
+    if(selected==UINT32_MAX)return false;
+    modelId=selected;return true;
 }
 
 bool StorylandDtzArchive::findModelDirEntryByModelId(uint32_t modelId, size_t& outIndex, std::string& outName) const {
@@ -3510,7 +3809,31 @@ bool StorylandDtzArchive::findModelDirEntryByModelId(uint32_t modelId, size_t& o
     outIndex=selected;outName=dirMap[selected].name;return true;
 }
 
+bool StorylandDtzArchive::canRenameDirEntry(size_t dirEntryIndex) const {
+    if (companionDirStale) return false;
+    if (dirEntryIndex >= dirMap.size()) return false;
+    const StorylandDtzDirEntry& entry = dirMap[dirEntryIndex];
+    if (entry.nameStorageOffset != 0xFFFFFFFFu && entry.nameStorageLength != 0u) {
+        if (uint64_t(entry.nameStorageOffset) + entry.nameStorageLength > unpackedData.size()) return false;
+        if (entry.nameStoredAsHash) return entry.nameStorageLength == 4u;
+        if (entry.nameStoredAsSplitExtension) {
+            const size_t extensionLength = entry.detectedExtension.empty() ? 0u :
+                entry.detectedExtension.size() - (entry.detectedExtension.front() == '.' ? 1u : 0u);
+            return extensionLength != 0u && entry.nameStorageLength >= extensionLength + 3u;
+        }
+        return entry.nameStorageLength >= 2u;
+    }
+    if (entry.streamingIndex != 0xFFFFFFFFu) return true;
+    return std::any_of(externalDirMap.begin(), externalDirMap.end(), [&](const StorylandDtzDirEntry& external) {
+        return external.startSector == entry.startSector && external.sectorCount == entry.sectorCount;
+    });
+}
+
 bool StorylandDtzArchive::renameDirEntry(size_t dirEntryIndex, const std::string& requestedName, std::string& report, std::string& errorMessage) {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     ++contentGeneration;
     report.clear();
     errorMessage.clear();
@@ -3657,7 +3980,29 @@ bool StorylandDtzArchive::renameDirEntry(size_t dirEntryIndex, const std::string
     return true;
 }
 
+bool StorylandDtzArchive::replaceModelDirEntryBytes(size_t dirEntryIndex,
+    const std::vector<uint8_t>& replacementBytes, std::string& report, std::string& errorMessage) {
+    report.clear();
+    errorMessage.clear();
+    if (dirEntryIndex >= dirMap.size() || dirMap[dirEntryIndex].detectedExtension != ".mdl" ||
+        replacementBytes.size() < 32 || readU32(replacementBytes, 0) != 0x006D646Cu) {
+        errorMessage = "A live model replacement requires a native MDL entry and native MDL bytes.";
+        return false;
+    }
+    struct RestoreFlag {
+        bool& flag;
+        bool previous;
+        ~RestoreFlag() { flag = previous; }
+    } restore{preserveNativeWorldDuringModelEdit, preserveNativeWorldDuringModelEdit};
+    preserveNativeWorldDuringModelEdit = true;
+    return replaceDirEntryBytes(dirEntryIndex, replacementBytes, true, report, errorMessage);
+}
+
 bool StorylandDtzArchive::replaceDirEntryBytes(size_t dirEntryIndex, const std::vector<uint8_t>& replacementBytes, bool shiftLaterStarts, std::string& report, std::string& errorMessage) {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (companionImageMismatch) {
         errorMessage = "Cannot replace allocations in a mismatched GAME.DTZ/IMG pair. " + companionImageStatus;
         return false;
@@ -3897,6 +4242,17 @@ bool StorylandDtzArchive::replaceDirEntryBytes(size_t dirEntryIndex, const std::
         return false;
     }
     rebuildDirMatches();
+    if (companionImageMismatch) {
+        const std::string mismatch = companionImageStatus;
+        unpackedData = std::move(originalUnpackedData);
+        imgRawData = std::move(originalImgRawData);
+        externalDirMap = std::move(originalExternalDirMap);
+        std::string ignored;
+        parse(ignored);
+        rebuildDirMatches();
+        errorMessage = "Replacement rolled back: " + mismatch;
+        return false;
+    }
 
     std::multiset<ResourceIdentity> rebuiltResourceIdentities;
     for (const StorylandDtzDirEntry& entry : dirMap) {
@@ -3995,6 +4351,10 @@ bool StorylandDtzArchive::replaceDirEntryBytes(size_t dirEntryIndex, const std::
 }
 
 bool StorylandDtzArchive::patchExactSectorPair(uint32_t oldStartSector, uint32_t oldSectorCount, uint32_t newSectorCount, bool shiftLaterStarts, std::string& report, std::string& errorMessage) {
+    if (companionDirStale) {
+        errorMessage = "The companion DIR has stale sector offsets. Repair or replace it before rebuilding.";
+        return false;
+    }
     if (companionImageMismatch) {
         errorMessage = "Cannot resize allocations in a mismatched GAME.DTZ/IMG pair. " + companionImageStatus;
         return false;
@@ -4171,11 +4531,39 @@ bool StorylandDtzArchive::findDirEntryByStemAndExtension(const std::wstring& ste
     for (const auto& extension : extensions) wantedExtensions.push_back(lowercaseWide(extension));
 
     for (size_t index = 0; index < dirMap.size(); ++index) {
+        bool asciiMatch = false;
+        if (storylandMatchAsciiDtzEntry(dirMap[index].name, wantedStem, wantedExtensions, asciiMatch)) {
+            if (asciiMatch) {
+                outIndex = index;
+                return true;
+            }
+            continue;
+        }
         std::wstring entryName = canonicalDtzDirEntryWideName(asciiWide(dirMap[index].name));
         if (widePathStemLower(entryName) != wantedStem) continue;
         std::wstring entryExtension = widePathExtensionLower(entryName);
         for (const auto& extension : wantedExtensions) {
             if (entryExtension == extension) {
+                outIndex = index;
+                return true;
+            }
+        }
+    }
+    const bool wantsModel = std::find(wantedExtensions.begin(), wantedExtensions.end(), L".mdl") != wantedExtensions.end() ||
+        std::find(wantedExtensions.begin(), wantedExtensions.end(), L".dff") != wantedExtensions.end();
+    if (wantsModel && !wantedStem.empty() && std::all_of(wantedStem.begin(), wantedStem.end(),
+            [](wchar_t c) { return c > 0 && c < 128; })) {
+        // The LCS resource image can identify a model by CRC even when the
+        // companion IMG has no DIR and the browser has generated a filename.
+        std::string name;
+        name.reserve(wantedStem.size());
+        for (wchar_t character : wantedStem) name.push_back(static_cast<char>(character));
+        uint32_t id = 0;
+        size_t index = 0;
+        std::string label;
+        if (findModelIdByName(name, id) && findModelDirEntryByModelId(id, index, label)) {
+            const auto extension = widePathExtensionLower(asciiWide(label));
+            if (std::find(wantedExtensions.begin(), wantedExtensions.end(), extension) != wantedExtensions.end()) {
                 outIndex = index;
                 return true;
             }
@@ -4264,12 +4652,28 @@ size_t StorylandDtzArchive::applyBuildingSwaps(const std::vector<StorylandBuildi
 }
 
 void StorylandDtzArchive::rebuildNativeWorld() {
+    if (preserveNativeWorldDuringModelEdit) return;
     nativeWorldData = {};
+    nativeWorldData.nativePsp=isPsp();
     const bool vcs = detectedGameVariant == StorylandDtzGameVariant::Vcs;
+    const size_t surfacePointer=vcs?0xB0:0xAC;
+    if(unpackedData.size()>=surfacePointer+4) {
+        const uint32_t table=readU32(unpackedData,surfacePointer);
+        if(table&&uint64_t(table)+36*sizeof(float)<=unpackedData.size()) {
+            bool valid=true;
+            for(size_t i=0;i<36;++i) {
+                const float value=readFloat32(unpackedData,size_t(table)+i*sizeof(float));
+                if(!std::isfinite(value)||value<0||value>100)valid=false;
+                nativeWorldData.nativeSurfaceAdhesion[i]=value;
+            }
+            nativeWorldData.nativeSurfaceAdhesionValid=valid;
+        }
+    }
     std::string error;
     storylandDecodeNativePaths(unpackedData, vcs, nativeWorldData.paths, error);
     storylandDecodeNativeZones(unpackedData, vcs, nativeWorldData.zones, error);
-    storylandDecodeNativeInstances(unpackedData, vcs, nativeWorldData.instances);
+    storylandDecodeNativeInstances(unpackedData, vcs, nativeWorldData.instances,
+        &nativeWorldData.nativeCollisionSectors);
     if(!vcs&&unpackedData.size()>=0x6C) {
         const uint32_t pool=readU32(unpackedData,0x68);
         if(pool>=0x20&&uint64_t(pool)+12<=unpackedData.size()) {
@@ -4336,10 +4740,10 @@ void StorylandDtzArchive::rebuildNativeWorld() {
     for (const auto& instance : nativeWorldData.instances)
         if (nativeWorldData.collisionModels.count(instance.modelId)) ++placed;
     std::ostringstream status;
-    status << chunks << " COL2 chunks, " << nativeWorldData.collisionModels.size() << " collision models, " << placed
-           << " placed instances, " << nativeWorldData.surfaces.size() << " surface types";
-    if (failed) status << "; " << failed << " invalid COL2 chunks";
-    if (!hasCompanionImg()) status << "; companion IMG not loaded";
+    status << chunks << " COL2 sections, " << nativeWorldData.collisionModels.size() << " models with physical shape data, " << placed
+           << " objects on the map, " << nativeWorldData.surfaces.size() << " surface types";
+    if (failed) status << "; " << failed << " unreadable COL2 sections";
+    if (!hasCompanionImg()) status << "; matching IMG not loaded";
     storylandPrepareNativeCollisionIndex(nativeWorldData);
     storylandPrepareNativeWater(unpackedData,vcs,nativeWorldData);
     nativeWorldData.collisionStatus = status.str();

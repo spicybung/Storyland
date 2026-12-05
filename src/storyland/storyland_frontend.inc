@@ -1,5 +1,14 @@
+#include "src/leeds/storyland_frontend_psp_savedata.h"
+#include "src/graphics/storyland_psp_frontend_draw.h"
 #include "src/storyland/storyland_stats_menu.h"
 #include "src/storyland/storyland_ui_glow.h"
+#include "src/re/shared/frontend/PauseMap.h"
+#include "src/re/reVCS/frontend/PauseFooter.h"
+#include "src/leeds/storyland_frontend_main_page.h"
+#include "src/leeds/storyland_frontend_main_actions.h"
+#include "src/leeds/storyland_frontend_exit_page.h"
+#include "src/leeds/storyland_frontend_mission_routes.h"
+#include "src/leeds/storyland_frontend_settings.h"
 // VCS frontend definitions are supplied by the game's FRONTEND tree (beside PS2 and AUDIO).
 // Missing authored pages use the shared host menu; they never leave a blank screen.
 static void storylandLcsMenuSound(uint16_t event);
@@ -9,10 +18,37 @@ static void storylandOpenPauseMenu();
 static void storylandResumeFromPauseMenu();
 static StorylandFrontend gStorylandRetailFrontend;
 static bool gStorylandRetailFrontendWasOpen=false;
+static bool gStorylandRetailMainOverlay=false;
 static int gStorylandRetailFrontendSlot=1;
+static StorylandPspSavedataState gStorylandPspSavedata;
+static StorylandGameMenuServices storylandWindowsMenuServices();
+static void storylandResetPspFrontendSettings();
 static bool gStorylandFrontendHasAuthoredSound=false;
 static float gStorylandRetailFrontendScroll=0;
 static std::string gStorylandDisplaySettingsError;
+
+static bool storylandQueueGameStart(int slot) {
+    if(slot<0||slot>8)return false;
+    if(gPlayTestLoading||gStorylandGameStartQueued)return true;
+    const auto missingWorld=storylandWindowsMissingWorldFiles();
+    if(!missingWorld.empty()) {
+        gPlayTestStatus=missingWorld;
+        setStatus(widen(missingWorld));
+        return false;
+    }
+    if(!PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,4+slot)) {
+        gPlayTestStatus="Could not start loading the game.";
+        storylandRecordGameStartFailure("Opening the loading screen");
+        return false;
+    }
+    gStorylandGameStartQueued=true;
+    return true;
+}
+
+static std::vector<StorylandFrontendSettingsSection> storylandWindowsSettingsSections() {
+    return storylandVcsSettingsSections(std::vector<std::string>(
+        StorylandWindowsShaderNames.begin(),StorylandWindowsShaderNames.end()));
+}
 
 // Unlike ImGui's key events, these states do not depend on which child HWND
 // happened to own focus when Play Game transitioned to the retail frontend.
@@ -26,19 +62,21 @@ static void storylandResetFrontendKeyboard() {
     gStorylandFrontendKeyHeld.fill(false);
     gStorylandFrontendKeyNextRepeat.fill(0);
 }
-static void storylandUpdateFrontendKeyboard() {
-    if(!storylandLcsInputReady())return;
-    if(!gMainWindow||!IsWindow(gMainWindow))return;
+static bool storylandUpdateFrontendKeyboard() {
+    if(gStorylandCoopPanelOpen){storylandResetFrontendKeyboard();return false;}
+    if(!storylandLcsInputReady())return false;
+    if(!gMainWindow||!IsWindow(gMainWindow))return false;
     const HWND foreground=GetForegroundWindow();
     const bool active=foreground==gMainWindow||
         (foreground&&GetAncestor(foreground,GA_ROOT)==gMainWindow);
-    if(!active){storylandResetFrontendKeyboard();return;}
+    if(!active){storylandResetFrontendKeyboard();return false;}
     const std::array<int,7> keys={VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_RETURN,VK_BACK,VK_ESCAPE};
     const std::array<const char*,7> events={
         "TRIGGER_UP_PRESSED","TRIGGER_DOWN_PRESSED",
         "TRIGGER_LEFT_PRESSED","TRIGGER_RIGHT_PRESSED",
         "TRIGGER_OK_PRESSED","TRIGGER_CANCEL_PRESSED","TRIGGER_CANCEL_PRESSED"};
     const ULONGLONG now=GetTickCount64();
+    bool handled=false;
     for(size_t index=0;index<keys.size();++index) {
         const bool down=(GetAsyncKeyState(keys[index])&0x8000)!=0;
         if(!down) {
@@ -50,32 +88,57 @@ static void storylandUpdateFrontendKeyboard() {
         const bool repeat=index<4&&now>=gStorylandFrontendKeyNextRepeat[index];
         gStorylandFrontendKeyHeld[index]=true;
         if(!initial&&!repeat)continue;
+        handled=true;
         gStorylandFrontendKeyNextRepeat[index]=now+(initial?280ull:105ull);
+        if(index<4&&!gStorylandRetailFrontend.masterFocus&&
+           gStorylandRetailFrontend.activePage=="MAP_PAGE")continue;
         if(index<2&&!gStorylandRetailFrontend.masterFocus&&
-           gStorylandRetailFrontend.activePage=="STATS_PAGE") {
-            const size_t count=storylandStatsMenuRows(gPlayTestMissionEnvironment,true).size();
-            const float limit=std::max(0.0f,float(count)*20.0f-150.0f);
+           (gStorylandRetailFrontend.activePage=="STATS_PAGE"||
+            gStorylandRetailFrontend.activePage=="BRIEF_PAGE")) {
+            const bool stats=gStorylandRetailFrontend.activePage=="STATS_PAGE";
+            const size_t count=stats?storylandStatsMenuRows(gPlayTestMissionEnvironment,true).size():
+                gPlayTestMissionEnvironment.briefMessages.size();
+            const float step=stats?20.0f:24.0f;
+            const float limit=std::max(0.0f,float(count)*step-150.0f);
             const float previous=gStorylandRetailFrontendScroll;
-            gStorylandRetailFrontendScroll=std::clamp(previous+(index==0?-20.0f:20.0f),0.0f,limit);
+            gStorylandRetailFrontendScroll=std::clamp(previous+(index==0?-step:step),0.0f,limit);
             if(previous!=gStorylandRetailFrontendScroll)storylandPlayMenuSound(197);
             continue;
         }
+        const auto previousPage=gStorylandRetailFrontend.activePage;
+        const bool previousMasterFocus=gStorylandRetailFrontend.masterFocus;
         storylandRetailFrontendTrigger(events[index],storylandRetailFrontendAction);
-        if(!gPlayTestRuntime.pauseMenu)break;
+        if(index>=4||!gPlayTestRuntime.pauseMenu||gStorylandRetailMainOverlay||
+            gStorylandGameStartQueued||previousPage!=gStorylandRetailFrontend.activePage||
+            previousMasterFocus!=gStorylandRetailFrontend.masterFocus)break;
     }
+    return handled;
 }
+
+#include "src/re/reVCS/frontend/PSPMenuSettings.inc"
 
 static void storylandRetailFrontendPreferences(bool save) {
     const auto directory=storylandUserFilesDirectory(gPlayTestMissionVm.vcs);
     if(directory.empty())return;
-    auto path=directory/L"frontend.cfg";
-    if(!save&&!std::filesystem::exists(path))
-        path=storylandOldUserFilesDirectory(gPlayTestMissionVm.vcs)/L"frontend.cfg";
+    const bool psp = storylandPspFrontendActive();
+    auto path = directory / (psp ? L"frontend-psp.cfg" : L"frontend.cfg");
+    if (!save && psp) storylandApplyPspFrontendDefaults();
+    if (!save && !std::filesystem::exists(path)) {
+        if (psp) path = directory / L"frontend.cfg";
+        if (!std::filesystem::exists(path))
+            path = storylandOldUserFilesDirectory(gPlayTestMissionVm.vcs) / L"frontend.cfg";
+    }
     if(save) {
         std::ofstream file(path,std::ios::trunc);
         if(file)file<<"music "<<gStorylandMusicVolume<<"\nsfx "<<gStorylandSfxVolume
             <<"\nvibration "<<gStorylandController.vibrationEnabled<<"\ninvert "<<gStorylandInvertLook<<"\nhud "<<gPlayTestRuntime.hud
-            <<"\nsubtitles "<<gPlayTestMissionEnvironment.missionAudioSubtitleEnabled<<"\n";
+            <<"\nsubtitles "<<gPlayTestMissionEnvironment.missionAudioSubtitleEnabled
+            <<"\nradar "<<gPlayTestMissionEnvironment.radarDisplayMode<<"\n";
+        if (psp && file) file << "brightness " << gStorylandPspMenuSettings.brightness
+            << "\npad_setup " << gStorylandPspMenuSettings.padSetup
+            << "\nswap_stick " << gStorylandPspMenuSettings.swapAnalogueAndDpad
+            << "\nview_on_foot " << gStorylandPspMenuSettings.viewOnFoot
+            << "\nradio_station " << gPlayTestRadioStation << '\n';
     }else {
         std::ifstream file(path);std::string key;float value=0;
         while(file>>key>>value) {
@@ -86,11 +149,25 @@ static void storylandRetailFrontendPreferences(bool save) {
             else if(key=="invert")gStorylandInvertLook=value!=0;
             else if(key=="hud")gPlayTestRuntime.hud=value!=0;
             else if(key=="subtitles")gPlayTestMissionEnvironment.missionAudioSubtitleEnabled=value!=0;
+            else if(key=="radar")gPlayTestMissionEnvironment.radarDisplayMode=int(std::clamp(value,0.0f,psp?3.0f:2.0f));
+            else if(psp && key=="brightness")gStorylandPspMenuSettings.brightness=int(std::clamp(value,128.0f,384.0f));
+            else if(psp && key=="pad_setup")gStorylandPspMenuSettings.padSetup=int(value!=0);
+            else if(psp && key=="swap_stick")gStorylandPspMenuSettings.swapAnalogueAndDpad=value!=0;
+            else if(psp && key=="view_on_foot")gStorylandPspMenuSettings.viewOnFoot=value!=0;
+            else if(psp && key=="radio_station" && value>=0 && value<=gPlayTestRadioStations.size()) {
+                gPlayTestRadioStation=size_t(value);
+                gPlayTestRuntime.radioEnabled=gPlayTestRadioStation<gPlayTestRadioStations.size();
+            }
         }
+        if(psp)gPlayTestMissionEnvironment.controllerMode=gStorylandPspMenuSettings.controllerMode();
     }
 }
 static int storylandRetailFrontendValue(const StorylandFrontendElement& element) {
     const auto& hook=element.hook;
+    if (storylandPspFrontendActive()) {
+        const int value = storylandPspFrontendValue(hook);
+        if (value >= 0) return value;
+    }
     if(hook=="HOOK_SHOW_SUBTITLES")return gPlayTestMissionEnvironment.missionAudioSubtitleEnabled;
     if(hook=="HOOK_HUD_MODE")return gPlayTestRuntime.hud;
     if(hook=="HOOK_RADAR_MODE")return gPlayTestMissionEnvironment.radarDisplayMode;
@@ -100,18 +177,29 @@ static int storylandRetailFrontendValue(const StorylandFrontendElement& element)
     if(hook=="HOOK_PAD_INVERT_LOOK")return gStorylandInvertLook;
     if(hook=="HOOK_RADIO_STATION")return int(gPlayTestRadioStation);
     if(hook=="HOOK_TRAILS")return gStorylandDisplaySettings.trails;
+    if(hook=="HOOK_STORYLAND_MISSION_ROUTES")return gStorylandDisplaySettings.missionRoutes;
+    if(hook=="HOOK_STORYLAND_AUDIO_STYLE")return int(StorylandAudioMixer::currentAudioMode());
+    if(hook=="HOOK_STORYLAND_ASPECT_RATIO")return int(gStorylandDisplaySettings.aspectRatio);
+    if(hook=="HOOK_STORYLAND_SHADER")return storylandWindowsShaderIndex();
+    if(hook=="HOOK_STORYLAND_FXAA")return gStorylandDisplaySettings.graphicsQuality.fxaa;
+    if(hook=="HOOK_STORYLAND_ANISOTROPY")return gStorylandDisplaySettings.graphicsQuality.anisotropic16x;
+    if(hook=="HOOK_STORYLAND_FRAME_LIMITER")return gStorylandDisplaySettings.disableFrameLimiter;
     return 0;
 }
 static bool storylandRetailFrontendSetting(const std::string& hook) {
+    if (storylandPspFrontendActive() && storylandPspFrontendValue(hook) >= 0) return true;
     return hook=="HOOK_NONE"||hook.empty()||hook=="HOOK_SHOW_SUBTITLES"||hook=="HOOK_HUD_MODE"||
         hook=="HOOK_RADAR_MODE"||hook=="HOOK_MUSIC_VOLUME"||hook=="HOOK_SFX_VOLUME"||
         hook=="HOOK_PAD_INVERT_LOOK"||hook=="HOOK_RADIO_STATION"||hook=="HOOK_VIBRATION_MODE"||
-        hook=="HOOK_TRAILS";
+        hook=="HOOK_TRAILS"||hook=="HOOK_STORYLAND_MISSION_ROUTES"||
+        hook=="HOOK_STORYLAND_AUDIO_STYLE"||hook=="HOOK_STORYLAND_ASPECT_RATIO"||
+        hook=="HOOK_STORYLAND_SHADER"||hook=="HOOK_STORYLAND_FXAA"||
+        hook=="HOOK_STORYLAND_ANISOTROPY"||hook=="HOOK_STORYLAND_FRAME_LIMITER";
 }
 static void storylandRetailFrontendPage(const std::string& name) {
     auto& frontend=gStorylandRetailFrontend;
     const auto page=frontend.pages.find(name);
-    if(page==frontend.pages.end()){frontend.error="Missing frontend page: "+name;return;}
+    if(page==frontend.pages.end()){frontend.error="Menu page not found: "+name;return;}
     frontend.activePage=name;frontend.highlighted=page->second.initial;frontend.masterFocus=false;
     gStorylandRetailFrontendScroll=0;frontend.error.clear();
 }
@@ -121,6 +209,24 @@ static bool storylandRetailFrontendSlotExists(int slot) {
         std::filesystem::is_regular_file(storylandPreviousSaveSlotPath(slot),error)||
         std::filesystem::is_regular_file(storylandLegacySaveSlotPath(slot),error);
 }
+static std::string storylandWindowsPspSlotCaption(const StorylandFrontendElement& element) {
+    const auto translate=[](const std::string& key) {
+        std::u16string value;
+        if(gPlayTestMissionGxt.lookup(key,"",value))
+            return narrow(std::wstring(value.begin(),value.end()));
+        return key;
+    };
+    auto& frontend=gStorylandRetailFrontend;
+    if(element.name=="ErrorMsg"&&!element.states.empty()&&
+        (frontend.activePage=="PSP_DELETE_CONFIRM"||frontend.activePage=="PSP_OVERWRITE_CONFIRM"))
+        return storylandPspConfirmationCaption(frontend.activePage,element,gStorylandPspSavedata,
+            translate(element.states.front()));
+    if(element.custom.rfind("CUSTOM_ITEM_SAVESLOT",0)!=0)return {};
+    StorylandGameMenuServices slots;
+    slots.slotExists=storylandRetailFrontendSlotExists;
+    slots.slotLabel=[](int){return std::string("Saved game");};
+    return storylandPspSavedataSlotCaption(element,slots,translate,frontend.activePage=="PSP_SAVE_SLOTS");
+}
 static bool storylandPlayMenuSound(uint16_t id) {
     if(!gPlayTestRuntime.sounds||!gPlayTestMissionEnvironment.frontendAudioEnabled)return false;
     const bool vcs=gDtzArchive.gameVariant()==StorylandDtzGameVariant::Vcs;
@@ -128,7 +234,7 @@ static bool storylandPlayMenuSound(uint16_t id) {
     if(definition.nativeSilent)return false;
     const auto* sample=definition.sampleName?
         gPlayTestNativeAudio.namedVehicleSample(definition.sampleName):
-        definition.sample>=0?gPlayTestNativeAudio.vcsSample(definition.bank,size_t(definition.sample)):nullptr;
+        definition.sample>=0?gPlayTestNativeAudio.vcsSharedSample(definition.bank,size_t(definition.sample),gDtzArchive.isPsp()):nullptr;
     if(!sample)return false;
     auto ticket=gPlayTestGameAudio.submit(sample->bankPath,sample->slot,true,
         gStorylandSfxVolume,true,false,true,StorylandFrontendAmbience::Menu);
@@ -143,6 +249,30 @@ static bool storylandPlayMenuSound(uint16_t id) {
 
 static void storylandRetailFrontendAction(const StorylandFrontendAction& action,const StorylandFrontendElement& element) {
     auto& frontend=gStorylandRetailFrontend;
+    if(frontend.pspLayout) {
+        if(action.name=="ACTION_PSP_RESTORE_DEFAULTS") {
+            storylandResetPspFrontendSettings();
+            storylandPspSelectPage(frontend,"GAME_PAGE");
+            return;
+        }
+        if(action.name.rfind("ACTION_PSP_",0)==0||action.name=="ACTION_DELETE_GAME"||
+            action.name=="ACTION_SAVE_GAME") {
+            if(storylandHandlePspSavedataAction(frontend,action,gStorylandPspSavedata,
+                storylandWindowsMenuServices()))return;
+        }
+    }
+    const auto mainAction=storylandHandleVcsMainAction(frontend,action,storylandWindowsSettingsSections());
+    if(mainAction.handled) {
+        gStorylandRetailMainOverlay=false;
+        gStorylandGameMenu.close();
+        gStorylandRetailFrontendScroll=0;
+        if(mainAction.openedExitConfirmation) {
+            gStorylandLcsWaitForInputRelease=true;
+            gStorylandLcsInputEnabledAt=GetTickCount64();
+        }
+        if(mainAction.exitGame)PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,3);
+        return;
+    }
     if(action.name=="ACTION_PLAY_SOUND") {
         try {
             size_t end=0;const unsigned id=unsigned(std::stoul(action.parameter,&end,0));
@@ -157,7 +287,7 @@ static void storylandRetailFrontendAction(const StorylandFrontendAction& action,
         } catch(const std::exception&) {}
     }else if(action.name=="ACTION_NEW_GAME") {
         // Dispatch after the ImGui frame; the loading screen owns the viewport.
-        PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,4);
+        if(!storylandQueueGameStart(0))frontend.error=gPlayTestStatus;
     }else if(action.name=="ACTION_PRE_LOAD_SLOT_CHECK")storylandRetailFrontendPage("LOAD_GAME_SLOT_PAGE");
     else if(action.name=="ACTION_PRE_SAVE_SLOT_CHECK")storylandRetailFrontendPage("SAVE_GAME_SLOT_PAGE");
     else if(action.name=="ACTION_PRE_DELETE_SLOT_CHECK")storylandRetailFrontendPage("DELETE_GAME_SLOT_PAGE");
@@ -173,7 +303,7 @@ static void storylandRetailFrontendAction(const StorylandFrontendAction& action,
         }
     }else if(action.name=="ACTION_LOAD_GAME_CONFIRM_YES") {
         if(gStorylandFrontendBootPending||gStorylandFrontend) {
-            PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,4+gStorylandRetailFrontendSlot);
+            if(!storylandQueueGameStart(gStorylandRetailFrontendSlot))frontend.error=gPlayTestStatus;
         } else {
             storylandGameSaveSlot(gStorylandRetailFrontendSlot,true);
             frontend.error=gStorylandSaveStatus;
@@ -196,6 +326,10 @@ static void storylandRetailFrontendAction(const StorylandFrontendAction& action,
         const int count=element.hook=="HOOK_RADIO_STATION"?int(gPlayTestRadioStations.size()+1):int(element.states.size());
         if(element.type=="SLIDER_MENU_ITEM")current=std::clamp(current+direction*element.step,element.minimum,element.maximum);
         else if(count>0)current=(current+direction+count)%count;
+        if (storylandPspFrontendActive() && storylandSetPspFrontendValue(element.hook,current)) {
+            storylandRetailFrontendPreferences(true);
+            return;
+        }
         if(element.hook=="HOOK_SHOW_SUBTITLES")gPlayTestMissionEnvironment.missionAudioSubtitleEnabled=current!=0;
         if(element.hook=="HOOK_HUD_MODE")gPlayTestRuntime.hud=current!=0;
         if(element.hook=="HOOK_RADAR_MODE")gPlayTestMissionEnvironment.radarDisplayMode=current;
@@ -207,6 +341,36 @@ static void storylandRetailFrontendAction(const StorylandFrontendAction& action,
             gStorylandDisplaySettings.trails=current!=0;
             gStorylandDisplaySettings.save(storylandUserFilesDirectory(gPlayTestMissionVm.vcs),gStorylandDisplaySettingsError);
         }
+        if(element.hook=="HOOK_STORYLAND_MISSION_ROUTES") {
+            gStorylandDisplaySettings.missionRoutes=current!=0;
+            gPlayTestRuntime.missionRoutesEnabled=gStorylandDisplaySettings.missionRoutes;
+            gStorylandDisplaySettings.save(storylandUserFilesDirectory(gPlayTestMissionVm.vcs),gStorylandDisplaySettingsError);
+        }
+        if(element.hook=="HOOK_STORYLAND_AUDIO_STYLE")
+            storylandSelectAudioMode(storylandAudioModeFromInt(current));
+        if(element.hook=="HOOK_STORYLAND_SHADER"&&current>=0&&
+            size_t(current)<StorylandWindowsShaderCommands.size())
+            PostMessageW(gMainWindow,WM_COMMAND,StorylandWindowsShaderCommands[size_t(current)],0);
+        bool displayChanged=false;
+        if(element.hook=="HOOK_STORYLAND_ASPECT_RATIO") {
+            gStorylandDisplaySettings.aspectRatio=StorylandAspectRatio(std::clamp(current,0,4));
+            displayChanged=true;
+        }
+        if(element.hook=="HOOK_STORYLAND_FXAA") {
+            gStorylandDisplaySettings.graphicsQuality.fxaa=current!=0;
+            displayChanged=true;
+        }
+        if(element.hook=="HOOK_STORYLAND_ANISOTROPY") {
+            gStorylandDisplaySettings.graphicsQuality.anisotropic16x=current!=0;
+            displayChanged=true;
+        }
+        if(element.hook=="HOOK_STORYLAND_FRAME_LIMITER") {
+            gStorylandDisplaySettings.disableFrameLimiter=current!=0;
+            displayChanged=true;
+        }
+        if(displayChanged)
+            gStorylandDisplaySettings.save(storylandUserFilesDirectory(gPlayTestMissionVm.vcs),
+                gStorylandDisplaySettingsError);
         if(element.hook=="HOOK_RADIO_STATION") {
             gPlayTestRadioStation=size_t(current);
             gPlayTestRuntime.radioEnabled=current<int(gPlayTestRadioStations.size());
@@ -223,7 +387,7 @@ static void storylandRetailFrontendAction(const StorylandFrontendAction& action,
     }else if(action.name=="ACTION_RESET_SCROLLING_TEXT")gStorylandRetailFrontendScroll=0;
     else if(action.name=="ACTION_VIBRATE_PAD")gStorylandController.vibrate(.5f,200);
     else if(action.name!="ACTION_REFRESH_PAGE") {
-        frontend.error="Frontend action is not connected yet: "+action.name;
+        frontend.error="This menu action is not supported yet: "+action.name;
     }
 }
 static bool storylandRetailFrontendTrigger(const std::string& event,const StorylandFrontend::Handler& handler) {
@@ -232,9 +396,15 @@ static bool storylandRetailFrontendTrigger(const std::string& event,const Storyl
     const std::string previousHighlight=frontend.masterFocus?frontend.masterHighlight:frontend.highlighted;
     const bool previousMasterFocus=frontend.masterFocus;
     gStorylandFrontendHasAuthoredSound=false;
+    if(frontend.pspLayout&&frontend.masterFocus&&event=="TRIGGER_CANCEL_PRESSED") {
+        if(!gStorylandFrontend)storylandResumeFromPauseMenu();
+        else handler({"ACTION_STORYLAND_EXIT_GAME",{}},{});
+        return true;
+    }
     const bool handled=frontend.trigger(event,handler,0,
         storylandShouldConfirmNewGame(gPlayTestActive&&gPlayTestGameMode&&!gStorylandFrontend,
             storylandHasAnyGameSave(storylandRetailFrontendSlotExists)));
+    storylandRestoreVcsMainPage(frontend,gStorylandFrontend);
     const bool changed=previousPage!=frontend.activePage||previousMasterFocus!=frontend.masterFocus||
         previousHighlight!=(frontend.masterFocus?frontend.masterHighlight:frontend.highlighted);
     const int direction=event=="TRIGGER_UP_PRESSED"?-1:event=="TRIGGER_DOWN_PRESSED"?1:0;
@@ -283,27 +453,43 @@ static bool storylandDrawRetailFrontend(float gameTop) {
     if(gPlayTestActive&&gPlayTestMissionEnvironment.saveMenuRequested)gPlayTestRuntime.pauseMenu=true;
     const bool open=(gPlayTestActive||gStorylandFrontendBootPending)&&
         gPlayTestRuntime.pauseMenu&&!gPlayTestOpeningMovies.active();
-    if(!open){gStorylandRetailFrontendWasOpen=false;storylandResetFrontendKeyboard();return false;}
+    if(!open){gStorylandRetailFrontendWasOpen=false;gStorylandRetailMainOverlay=false;storylandResetFrontendKeyboard();return false;}
     if(!gStorylandRetailFrontendWasOpen) {
+        gStorylandPspSavedata={};
         ImGui::SetWindowFocus(nullptr);
         if(gPreview)SetFocus(gPreview);
-        storylandRetailFrontendPreferences(false);
-        const bool loaded=!frontend.pages.empty()||frontend.loadFromGamePaths({
+        if (!storylandPspFrontendActive()) storylandRetailFrontendPreferences(false);
+        const std::string menuLanguage=gStorylandUiLanguage==StorylandUiLanguage::FrenchQuebec?"FR":
+            gStorylandUiLanguage==StorylandUiLanguage::Italian?"IT":"";
+        const bool sameLanguage=!frontend.pspLayout||frontend.pspLanguage==menuLanguage;
+        const bool loaded=(!frontend.pages.empty()&&sameLanguage)||frontend.loadFromGamePaths({
             std::filesystem::path(gDtzArchive.sourcePath()),
             std::filesystem::path(gArchiveBrowser.lvzPath()),
-            std::filesystem::path(gPlayTestScmPath)});
+            std::filesystem::path(gPlayTestScmPath)},false,menuLanguage);
         if(!loaded)gPlayTestStatus=frontend.error;
-        else {
+        else if(frontend.pspLayout) {
+            storylandPreparePspSavedataPages(frontend,!gStorylandFrontend);
+            frontend.resetPsp(gStorylandFrontend);
+            if(gStorylandFrontend) {
+                storylandPrepareVcsMainPage(frontend);
+                storylandRestoreVcsMainPage(frontend,true);
+            }
+        }else {
+            storylandPrepareVcsMissionRoutes(frontend);
             frontend.reset();frontend.masterHighlight=gStorylandFrontend?"Game_t":"Map_t";
             storylandRetailFrontendTrigger("TRIGGER_ON_HIGHLIGHT",storylandRetailFrontendAction);
-            if(gStorylandFrontend)frontend.masterFocus=false;
+            if(gStorylandFrontend) {
+                storylandPrepareVcsMainPage(frontend);
+                storylandRetailFrontendPage("STORYLAND_MAIN_PAGE");
+            }
         }
     }
     gStorylandRetailFrontendWasOpen=true;
     if(frontend.pages.empty())return false;
     if(gPlayTestMissionEnvironment.saveMenuRequested) {
         gPlayTestMissionEnvironment.saveMenuRequested=false;
-        storylandRetailFrontendPage("SAVE_GAME_SLOT_PAGE");
+        if(frontend.pspLayout)storylandOpenPspSaveDialog(frontend,gStorylandPspSavedata,true);
+        else storylandRetailFrontendPage("SAVE_GAME_SLOT_PAGE");
     }
     const auto windowSize=ImGui::GetIO().DisplaySize;
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,gameTop),windowSize,IM_COL32_BLACK);
@@ -319,29 +505,40 @@ static bool storylandDrawRetailFrontend(float gameTop) {
     const float originY=gameTop+float((windowSize.y-gameTop-canvasHeight)*.5f);
     draw->PushClipRect(ImVec2(originX,originY),
         ImVec2(originX+canvasWidth,originY+canvasHeight),true);
-    storylandDrawFrontendBackground(draw,&gPlayTestHudAssets,ImVec2(originX,originY),
+    storylandDrawRetailFrontendBackground(draw,&gPlayTestHudAssets,ImVec2(originX,originY),
         ImVec2(originX+canvasWidth,originY+canvasHeight));
     const auto translate=[](const std::string& key) {
+        if(const auto* mainLabel=storylandVcsMainMenuLabel(key))return std::string(mainLabel);
         std::u16string text;
         if(gPlayTestMissionGxt.lookup(key,"",text))
             return narrow(std::wstring(text.begin(),text.end()));
         static const std::map<std::string,std::string> fallback={
             {"FES_LOA","Load Game"},{"FES_NGA","New Game"},
             {"FES_DGM","Delete Game"},{"FEM_SEL","Select"},
-            {"FEM_NAV","Navigate"},{"FEM_BAK","Back"}
+            {"FEM_NAV","Navigate"},{"FEM_MOV","Move"},{"FEM_BAK","Back"}
         };
         const auto found=fallback.find(key);
         return found!=fallback.end()?found->second:key;
     };
+    const bool settingsPage=storylandIsVcsSettingsPage(frontend.activePage);
+    const bool inputReady=storylandLcsInputReady();
+    const bool inputEnabled=inputReady&&!gStorylandRetailMainOverlay&&!gStorylandCoopPanelOpen&&
+        !ImGui::GetIO().WantTextInput&&!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);
+    bool inputHandled=false;
     const auto text=[&](const StorylandFrontendElement& element,const std::string& caption,float x,float y,ImU32 color,bool glow=false) {
         static constexpr const char* fonts[]={"fancytext","gametext","bigtext","pagertext"};
         const char* nativeFont=fonts[std::clamp(element.font,0,3)];
-        const char* font=storylandFrontendFont(&gPlayTestHudAssets,nativeFont);
+        const char* font=storylandRetailFrontendFont(&gPlayTestHudAssets,nativeFont);
         StorylandTextLayout layout;layout.horizontalScale=element.scaleX/std::max(.01f,element.scaleY)*sx/sy;
-        auto metrics=gPlayTestHudAssets.fonts.find(std::string("retail:")+nativeFont);
-        if(metrics==gPlayTestHudAssets.fonts.end())metrics=gPlayTestHudAssets.fonts.find(nativeFont);
+        const auto metrics=gPlayTestHudAssets.fonts.find(font);
         const float lineHeight=metrics==gPlayTestHudAssets.fonts.end()?32.0f:float(metrics->second.height);
-        const float height=lineHeight*element.scaleY*sy;
+        float height=lineHeight*element.scaleY*sy;
+        if(settingsPage&&element.width>0&&element.custom!="STORYLAND_SETTINGS_HELP") {
+            const float measured=storylandMeasurePlayTestText(&gPlayTestHudAssets,caption.c_str(),
+                height,0,font,&layout).x;
+            const float available=element.width*sx;
+            if(measured>available)height*=available/measured;
+        }
         const bool centered=element.horizontal==1;
         const float anchor=x+(centered?element.width*.5f:element.horizontal==2?element.width:0);
         layout.rightAligned=element.horizontal==2;
@@ -357,6 +554,8 @@ static bool storylandDrawRetailFrontend(float gameTop) {
     const auto render=[&](const std::string& name,bool master) {
         const auto page=frontend.pages.find(name);if(page==frontend.pages.end())return;
         for(const auto& element:page->second.elements) {
+            if(settingsPage&&element.custom=="STORYLAND_SETTINGS_HELP"&&
+                !gStorylandDisplaySettingsError.empty())continue;
             const bool selected=master?element.name==frontend.masterHighlight:
                 !frontend.masterFocus&&element.name==frontend.highlighted;
             const bool enabled=storylandRetailFrontendSetting(element.hook);
@@ -365,8 +564,9 @@ static bool storylandDrawRetailFrontend(float gameTop) {
                 std::string textureName=element.texture;
                 std::transform(textureName.begin(),textureName.end(),textureName.begin(),
                     [](unsigned char character){return char(std::tolower(character));});
-                auto texture=storylandRetailSpriteTexture(&gPlayTestHudAssets,"frontend:"+textureName);
-                if(!texture)texture=storylandRetailSpriteTexture(&gPlayTestHudAssets,element.texture);
+                auto texture=storylandRetailSpriteTexture(&gPlayTestHudAssets,"retail:"+textureName);
+                if(!texture)texture=storylandRetailSpriteTexture(&gPlayTestHudAssets,textureName);
+                if(!texture)texture=storylandRetailSpriteTexture(&gPlayTestHudAssets,"frontend:"+textureName);
                 if(texture)draw->AddImage(texture,ImVec2(originX+element.x*sx,originY+element.y*sy),
                     ImVec2(originX+(element.x+element.width)*sx,originY+(element.y+element.height)*sy));
             }else if(!element.states.empty()) {
@@ -375,7 +575,12 @@ static bool storylandDrawRetailFrontend(float gameTop) {
                 const auto caption=element.hook=="HOOK_RADIO_STATION"?
                     (gPlayTestRadioStation<gPlayTestRadioStations.size()?gPlayTestRadioStations[gPlayTestRadioStation].label:translate("FEA_NON")):
                     translate(element.states[size_t(value)]);
-                text(element,caption,element.x,element.y,color,selected&&enabled);
+                // Some authored buttons repeat the same GXT key for their
+                // label and sole state. Draw the label once, not as a value too.
+                if(element.label.empty()||element.states.size()!=1||
+                    element.states.front()!=element.label)
+                    text(element,frontend.pspLayout?storylandPspConfirmationCaption(name,element,
+                        gStorylandPspSavedata,caption):caption,element.x,element.y,color,selected&&enabled);
             }else if(element.type=="SLIDER_MENU_ITEM") {
                 const float range=float(std::max(1,element.maximum-element.minimum));
                 const float fraction=std::clamp((storylandRetailFrontendValue(element)-element.minimum)/range,0.0f,1.0f);
@@ -389,40 +594,125 @@ static bool storylandDrawRetailFrontend(float gameTop) {
                 }
             }else if(element.custom.rfind("CUSTOM_ITEM_SAVESLOT",0)==0) {
                 const auto number=element.custom.substr(sizeof("CUSTOM_ITEM_SAVESLOT")-1);
-                if(number.size()==1&&number[0]>='1'&&number[0]<='8')
-                    text(element,"Slot "+number+(storylandRetailFrontendSlotExists(number[0]-'0')?"":" - "+translate("FESZ_EF")),element.x,element.y,color);
+                if(number.size()==1&&number[0]>='1'&&number[0]<='8') {
+                    const bool exists=storylandRetailFrontendSlotExists(number[0]-'0');
+                    std::string caption="Slot "+number+(exists?"":" - "+translate("FESZ_EF"));
+                    if(frontend.pspLayout)
+                        caption=storylandPspSlotCaption(number,exists,"Saved game",
+                            frontend.activePage=="PSP_SAVE_SLOTS",translate);
+                    text(element,caption,element.x,element.y,color,selected);
+                }
             }
-            if(!element.triggers.empty()&&enabled) {
-                const ImVec2 minimum(originX+element.x*sx,originY+element.y*sy);
+            if(inputEnabled&&!inputHandled&&!element.triggers.empty()&&enabled) {
+                const float left=element.label.empty()?element.x:std::min(element.x,element.x+element.labelX);
+                const ImVec2 minimum(originX+left*sx,originY+element.y*sy);
                 const ImVec2 maximum(originX+(element.x+element.width)*sx,originY+(element.y+std::min(element.height,22.0f))*sy);
-                if(!ImGui::GetIO().WantCaptureMouse&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)&&ImGui::IsMouseHoveringRect(minimum,maximum)&&
+                const bool click=ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                const bool previous=settingsPage&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+                if(!ImGui::GetIO().WantCaptureMouse&&(click||previous)&&ImGui::IsMouseHoveringRect(minimum,maximum)&&
                     !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)) {
+                    inputHandled=true;
                     ImGui::SetWindowFocus(nullptr);
                     frontend.masterFocus=master;
                     (master?frontend.masterHighlight:frontend.highlighted)=element.name;
                     storylandRetailFrontendTrigger("TRIGGER_ON_HIGHLIGHT",storylandRetailFrontendAction);
-                    storylandRetailFrontendTrigger("TRIGGER_OK_PRESSED",storylandRetailFrontendAction);
+                    const float mouseX=(ImGui::GetIO().MousePos.x-originX)/sx;
+                    const bool decrease=previous||(settingsPage&&!element.label.empty()&&
+                        mouseX>=element.x&&mouseX<element.x+element.width*.35f);
+                    storylandRetailFrontendTrigger(decrease?"TRIGGER_LEFT_PRESSED":"TRIGGER_OK_PRESSED",
+                        storylandRetailFrontendAction);
                 }
             }
             if(!element.label.empty()) {
-                auto label=element;label.width=0;
+                auto label=element;
+                label.width=settingsPage?std::max(0.0f,-element.labelX-12.0f):0;
                 label.horizontal=element.labelAlignment==1?2:0;
                 text(label,translate(element.label),element.x+element.labelX,element.y+element.labelY,color,selected&&enabled);
             }
         }
     };
-    gPlayTestRuntime.pauseMap=frontend.activePage=="MAP_PAGE";
-    render(frontend.activePage,false);
-    if(frontend.masterFocus) {
-        render("MASTER",true);render("MASTER_BUTTONS",false);
+    gPlayTestRuntime.pauseMap=!frontend.pspLayout&&frontend.activePage=="MAP_PAGE";
+    if(frontend.pspLayout) {
+        StorylandPspFrontendDrawServices services;
+        services.artwork=&gPlayTestHudAssets;
+        services.translate=translate;
+        services.value=storylandRetailFrontendValue;
+        services.enabled=[](const StorylandFrontendElement& element) {
+            return storylandRetailFrontendSetting(element.hook);
+        };
+        services.map=[](ImVec2 first,ImVec2 last,bool acceptsPointer) {
+            storylandDrawPauseMap(ImGui::GetBackgroundDrawList(),gPlayTestRuntime,gDtzArchive.nativeWorld().paths,gNativePedestrians,
+                {gPlayerWorldX,gPlayerWorldY,gPlayerWorldZ},gPlayTestPlayerHeading,true,&gPlayTestHudAssets,
+                &gPlayTestMissionEnvironment,gPlayTestMissionEnvironment.invertedMap,first,last,
+                gPlayTestActive&&!gStorylandFrontend,acceptsPointer,true);
+        };
+        services.custom=[&](const StorylandFrontendElement& element,ImVec2 first,ImVec2 last) {
+            if(element.type!="SCROLLING_ITEM")return;
+            draw->PushClipRect(first,last,true);
+            float y=element.y-gStorylandRetailFrontendScroll;
+            if(element.textSource=="TEXT_SOURCE_BRIEF") {
+                for(auto it=gPlayTestMissionEnvironment.briefMessages.rbegin();
+                    it!=gPlayTestMissionEnvironment.briefMessages.rend()&&y<element.y+element.height;++it) {
+                    const auto units=storylandMissionFormattedText(gPlayTestMissionEnvironment,it->key,it->numbers,it->stringKey);
+                    const auto caption=narrow(std::wstring(units.begin(),units.end()));
+                    text(element,caption,element.x,y,element.color);
+                    const float height=32*element.scaleY*sy;
+                    y+=std::max(24.0f,storylandMeasurePlayTestText(&gPlayTestHudAssets,caption.c_str(),height,
+                        element.width*sx,storylandRetailFrontendFont(&gPlayTestHudAssets)).y/sy+3);
+                }
+            }else if(element.textSource=="TEXT_SOURCE_STATS_TITLES"||element.textSource=="TEXT_SOURCE_STATS_VALUES") {
+                for(const auto& row:storylandStatsMenuRows(gPlayTestMissionEnvironment,true)) {
+                    if(y>=element.y+element.height)break;
+                    const auto label=translate(row.labelKey);
+                    text(element,element.textSource=="TEXT_SOURCE_STATS_VALUES"?row.value:
+                        (label==row.labelKey?std::string(row.fallback):label),element.x,y,element.color);
+                    y+=20;
+                }
+            }
+            draw->PopClipRect();
+        };
+        services.caption=storylandWindowsPspSlotCaption;
+        services.status=frontend.error.empty()?gStorylandGameStartError:frontend.error;
+        const auto press=storylandDrawPspFrontend(frontend,services,ImVec2(originX,originY),
+            ImVec2(originX+canvasWidth,originY+canvasHeight),inputEnabled);
+        if(!press.event.empty()) {
+            if(!press.element.empty()) {
+                frontend.masterFocus=press.master;
+                (press.master?frontend.masterHighlight:frontend.highlighted)=press.element;
+                storylandRetailFrontendTrigger("TRIGGER_ON_HIGHLIGHT",storylandRetailFrontendAction);
+            }
+            storylandRetailFrontendTrigger(press.event,storylandRetailFrontendAction);
+            inputHandled=true;
+        }
     }else {
-        const char* buttons=frontend.activePage=="MAP_PAGE"?"MAP_BUTTONS":
-            frontend.activePage=="BRIEF_PAGE"?"BRIEF_BUTTONS":
-            frontend.activePage=="AUDIO_PAGE"?"AUDIOCTRL_BUTTONS":
-            frontend.activePage=="STATS_PAGE"?"UPDOWN_BUTTONS":"SELECT_BUTTONS";
-        render(buttons,false);
+        render(frontend.activePage,false);
+        if(frontend.masterFocus) render("MASTER",true);
+        // The original button pages use two different rows. Keep the PC controls
+        // together on one baseline, with measured text instead of fixed-width boxes.
+        const bool mapControls=!frontend.masterFocus&&frontend.activePage=="MAP_PAGE";
+        std::vector<std::string> footerLabels;
+        if(mapControls) {
+            footerLabels={"Arrows: Pan", "+/-: Zoom", "C: Collectibles", "Esc: "+translate("FEM_BAK")};
+        } else {
+            footerLabels={"Arrows: "+translate("FEM_MOV"), "Enter: "+translate("FEM_SEL"),
+                "Esc: "+translate("FEM_BAK")};
+        }
+        const char* footerFont=storylandRetailFrontendFont(&gPlayTestHudAssets);
+        const float footerHeight=12.0f*sy;
+        const float footerLeft=originX+18.0f*sx;
+        const float footerWidth=444.0f*sx;
+        std::vector<float> footerWidths;
+        footerWidths.reserve(footerLabels.size());
+        for(const auto& caption:footerLabels)
+            footerWidths.push_back(storylandMeasurePlayTestText(&gPlayTestHudAssets,caption.c_str(),
+                footerHeight,0,footerFont).x);
+        const auto footer=storylandVcsPauseFooterLayout(footerWidth,footerWidths,12.0f*sx);
+        for(size_t index=0;index<footerLabels.size();++index)
+            storylandDrawPlayTestText(draw,&gPlayTestHudAssets,
+                ImVec2(footerLeft+footer.offsets[index],originY+250.0f*sy),IM_COL32_WHITE,
+                footerLabels[index].c_str(),footerHeight*footer.scale,0,footerFont);
     }
-    if(frontend.activePage=="BRIEF_PAGE") {
+    if(!frontend.pspLayout&&frontend.activePage=="BRIEF_PAGE") {
         StorylandFrontendElement e;e.width=430;e.scaleX=.4f;e.scaleY=.5f;
         float y=50-gStorylandRetailFrontendScroll;
         draw->PushClipRect(ImVec2(originX+20*sx,originY+45*sy),ImVec2(originX+460*sx,originY+205*sy),true);
@@ -431,11 +721,11 @@ static bool storylandDrawRetailFrontend(float gameTop) {
             const auto caption=narrow(std::wstring(units.begin(),units.end()));
             text(e,caption,25,y,IM_COL32_WHITE);
             y+=std::max(24.0f,storylandMeasurePlayTestText(&gPlayTestHudAssets,caption.c_str(),16*sy,430*sx,
-                storylandFrontendFont(&gPlayTestHudAssets)).y/sy+5);
+                storylandRetailFrontendFont(&gPlayTestHudAssets)).y/sy+5);
         }
         draw->PopClipRect();
     }
-    if(frontend.activePage=="STATS_PAGE") {
+    if(!frontend.pspLayout&&frontend.activePage=="STATS_PAGE") {
         StorylandFrontendElement label;label.width=325;label.scaleX=.35f;label.scaleY=.45f;
         StorylandFrontendElement value=label;value.width=430;value.horizontal=2;
         float y=50-gStorylandRetailFrontendScroll;
@@ -450,50 +740,59 @@ static bool storylandDrawRetailFrontend(float gameTop) {
         }
         draw->PopClipRect();
     }
-    if(!frontend.error.empty()) {
+    const auto& menuError=frontend.error.empty()?gStorylandGameStartError:frontend.error;
+    if(!frontend.pspLayout&&!menuError.empty()) {
         StorylandFrontendElement e;e.width=440;e.scaleX=.3f;e.scaleY=.4f;
-        text(e,frontend.error,20,180,IM_COL32(255,190,160,255));
+        text(e,menuError,20,180,IM_COL32(255,190,160,255));
+    }
+    if(settingsPage&&!gStorylandDisplaySettingsError.empty()) {
+        StorylandFrontendElement e;e.width=440;e.scaleX=.3f;e.scaleY=.4f;
+        e.custom="STORYLAND_SETTINGS_HELP";
+        text(e,gStorylandDisplaySettingsError,20,224,IM_COL32(255,190,160,255));
     }
     draw->PopClipRect();
     draw->PopClipRect();
     // Poll at the frame boundary, even when ImGui considers the preview or
     // a docked panel to be the keyboard owner.
     if(!gPlayTestRuntime.pauseMenu)return true;
-    const bool inputReady=storylandLcsInputReady();
-    if(inputReady&&!ImGui::GetIO().WantTextInput&&
-        !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId))
-        storylandUpdateFrontendKeyboard();
+    if(inputEnabled&&!inputHandled)
+        inputHandled=storylandUpdateFrontendKeyboard();
     // Use ImGui only for the input event stream, not widgets, focus, or layout.
-    if(inputReady&&!ImGui::GetIO().WantTextInput&&!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)) {
+    if(inputEnabled&&!inputHandled&&!gStorylandGameStartQueued) {
         if(frontend.activePage=="BRIEF_PAGE"||frontend.activePage=="STATS_PAGE") {
             const size_t lines=frontend.activePage=="BRIEF_PAGE"?gPlayTestMissionEnvironment.briefMessages.size():storylandStatsMenuRows(gPlayTestMissionEnvironment,true).size();
             gStorylandRetailFrontendScroll=std::clamp(gStorylandRetailFrontendScroll-ImGui::GetIO().MouseWheel*24.0f,
                 0.0f,std::max(0.0f,float(lines)*(frontend.activePage=="STATS_PAGE"?20.0f:24.0f)-150.0f));
         }
-        const auto pressed=[](ImGuiKey key,ImGuiKey pad){(void)key;return ImGui::IsKeyPressed(pad);};
+        const auto pressed=[](ImGuiKey key,ImGuiKey pad) {
+            const bool repeat=key==ImGuiKey_LeftArrow||key==ImGuiKey_RightArrow||
+                key==ImGuiKey_UpArrow||key==ImGuiKey_DownArrow;
+            return ImGui::IsKeyPressed(pad,repeat);
+        };
         const bool mapFocused=!frontend.masterFocus&&frontend.activePage=="MAP_PAGE";
         if(mapFocused) {
-            const float speed=gPlayTestHudAssets.radarTileSize*gPlayTestHudAssets.radarGrid*
-                std::min(.1f,ImGui::GetIO().DeltaTime)*.5f/gPlayTestRuntime.pauseMapZoom;
-            if(ImGui::IsKeyDown(ImGuiKey_LeftArrow)||ImGui::IsKeyDown(ImGuiKey_GamepadDpadLeft))gPlayTestRuntime.pauseMapPanX-=speed;
-            if(ImGui::IsKeyDown(ImGuiKey_RightArrow)||ImGui::IsKeyDown(ImGuiKey_GamepadDpadRight))gPlayTestRuntime.pauseMapPanX+=speed;
-            if(ImGui::IsKeyDown(ImGuiKey_UpArrow)||ImGui::IsKeyDown(ImGuiKey_GamepadDpadUp))gPlayTestRuntime.pauseMapPanY+=speed;
-            if(ImGui::IsKeyDown(ImGuiKey_DownArrow)||ImGui::IsKeyDown(ImGuiKey_GamepadDpadDown))gPlayTestRuntime.pauseMapPanY-=speed;
-            float zoom=ImGui::GetIO().MouseWheel;
-            if(pressed(ImGuiKey_Equal,ImGuiKey_GamepadR1))zoom+=1;
-            if(pressed(ImGuiKey_Minus,ImGuiKey_GamepadL1))zoom-=1;
-            gPlayTestRuntime.pauseMapZoom=std::clamp(gPlayTestRuntime.pauseMapZoom*std::pow(1.2f,zoom),1.0f,8.0f);
+            storylandGameMenuUpdateMap(gPlayTestRuntime.pauseMapZoom,gPlayTestRuntime.pauseMapPanX,
+                gPlayTestRuntime.pauseMapPanY,gPlayTestRuntime.mapCollectibleLayer,gPlayTestRuntime.pauseMapWaypoint,
+                gPlayTestHudAssets.radarWorldMinimum,gPlayTestHudAssets.radarTileSize*gPlayTestHudAssets.radarGrid,
+                gPlayTestMissionEnvironment.invertedMap);
         }else {
-            if(pressed(ImGuiKey_LeftArrow,ImGuiKey_GamepadDpadLeft))storylandRetailFrontendTrigger("TRIGGER_LEFT_PRESSED",storylandRetailFrontendAction);
-            if(pressed(ImGuiKey_RightArrow,ImGuiKey_GamepadDpadRight))storylandRetailFrontendTrigger("TRIGGER_RIGHT_PRESSED",storylandRetailFrontendAction);
+            if(pressed(ImGuiKey_LeftArrow,ImGuiKey_GamepadDpadLeft)) {
+                storylandRetailFrontendTrigger("TRIGGER_LEFT_PRESSED",storylandRetailFrontendAction);
+                return true;
+            }
+            if(pressed(ImGuiKey_RightArrow,ImGuiKey_GamepadDpadRight)) {
+                storylandRetailFrontendTrigger("TRIGGER_RIGHT_PRESSED",storylandRetailFrontendAction);
+                return true;
+            }
         }
         const bool scrolling=!frontend.masterFocus&&(frontend.activePage=="BRIEF_PAGE"||frontend.activePage=="STATS_PAGE");
-        if(pressed(ImGuiKey_UpArrow,ImGuiKey_GamepadDpadUp)) {
+        if(!mapFocused&&pressed(ImGuiKey_UpArrow,ImGuiKey_GamepadDpadUp)) {
             if(scrolling)gStorylandRetailFrontendScroll=std::max(0.0f,gStorylandRetailFrontendScroll-
                 (frontend.activePage=="STATS_PAGE"?20.0f:24.0f));
             else storylandRetailFrontendTrigger("TRIGGER_UP_PRESSED",storylandRetailFrontendAction);
+            return true;
         }
-        if(pressed(ImGuiKey_DownArrow,ImGuiKey_GamepadDpadDown)) {
+        if(!mapFocused&&pressed(ImGuiKey_DownArrow,ImGuiKey_GamepadDpadDown)) {
             if(scrolling) {
                 const size_t lines=frontend.activePage=="BRIEF_PAGE" ? gPlayTestMissionEnvironment.briefMessages.size() :
                     storylandStatsMenuRows(gPlayTestMissionEnvironment,true).size();
@@ -502,9 +801,12 @@ static bool storylandDrawRetailFrontend(float gameTop) {
                     std::max(0.0f,float(lines)*step-150.0f));
             }
             else storylandRetailFrontendTrigger("TRIGGER_DOWN_PRESSED",storylandRetailFrontendAction);
+            return true;
         }
-        if(pressed(ImGuiKey_Enter,ImGuiKey_GamepadFaceDown))storylandRetailFrontendTrigger("TRIGGER_OK_PRESSED",storylandRetailFrontendAction);
-        if(pressed(ImGuiKey_Backspace,ImGuiKey_GamepadFaceRight))storylandRetailFrontendTrigger("TRIGGER_CANCEL_PRESSED",storylandRetailFrontendAction);
+        if(pressed(ImGuiKey_Enter,ImGuiKey_GamepadFaceDown))
+            storylandRetailFrontendTrigger("TRIGGER_OK_PRESSED",storylandRetailFrontendAction);
+        else if(pressed(ImGuiKey_Backspace,ImGuiKey_GamepadFaceRight))
+            storylandRetailFrontendTrigger("TRIGGER_CANCEL_PRESSED",storylandRetailFrontendAction);
     }
     return true;
 }
@@ -515,20 +817,29 @@ static StorylandGameMenuServices storylandWindowsMenuServices() {
     services.loaded=gPlayTestActive||gStorylandFrontendBootPending;
     services.vcsVisualGlow=services.loaded&&gPlayTestMissionVm.vcs;
     services.active=gPlayTestActive&&gPlayTestGameMode&&!gStorylandFrontend;
+    if(gStorylandFrontend)services.startError=gStorylandGameStartError;
     services.title=gPlayTestMissionVm.vcs?"Grand Theft Auto: Vice City Stories":"Grand Theft Auto: Liberty City Stories";
     services.frontendSound=[](uint16_t event) {
         if(gPlayTestMissionVm.vcs)storylandPlayMenuSound(event);
         else storylandLcsMenuSound(event);
     };
+    if(services.vcsVisualGlow) {
+        services.retailSettings.inputEnabled=storylandLcsInputReady()&&!gStorylandCoopPanelOpen;
+        services.retailSettings.sections=storylandWindowsSettingsSections();
+        services.retailSettings.authoredFrontend=&gStorylandRetailFrontend;
+        services.retailSettings.value=storylandRetailFrontendValue;
+        services.retailSettings.action=storylandRetailFrontendAction;
+        services.retailSettings.status=[]() {return gStorylandDisplaySettingsError;};
+    }
     services.canSave=storylandCanSaveGame();
     services.saveRestriction="Save in free roam, on foot, outside missions and without a wanted level.";
     services.newGame=[](std::string& error) {
         if(!gPlayTestActive&&!gStorylandFrontendBootPending) {
-            error="Open game data and select Play Game first.";
+            error="Open the game files, then choose Play > Game.";
             return false;
         }
-        if(!PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,4)) {
-            error="Could not queue New Game loading.";
+        if(!storylandQueueGameStart(0)) {
+            error=gPlayTestStatus;
             return false;
         }
         error.clear();
@@ -537,10 +848,20 @@ static StorylandGameMenuServices storylandWindowsMenuServices() {
     services.resume=[]() {
         storylandResumeFromPauseMenu();
     };
+    if(gPlayTestActive&&gPlayTestMissionVm.vcs) {
+        services.setMapActive=[](bool active) {gPlayTestRuntime.pauseMap=active;};
+        services.updateMap=[]() {
+            storylandGameMenuUpdateMap(gPlayTestRuntime.pauseMapZoom,gPlayTestRuntime.pauseMapPanX,
+                gPlayTestRuntime.pauseMapPanY,gPlayTestRuntime.mapCollectibleLayer,gPlayTestRuntime.pauseMapWaypoint,
+                gPlayTestHudAssets.radarWorldMinimum,
+                gPlayTestHudAssets.radarTileSize*gPlayTestHudAssets.radarGrid,
+                gPlayTestMissionEnvironment.invertedMap);
+        };
+    }
     services.returnToMain=[]() {
         PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,2);
     };
-    services.quit=[]() {PostMessageW(gMainWindow,WM_CLOSE,0,0);};
+    services.exitGame=[]() {PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,3);};
     services.gallery=[]() {storylandOpenGallery();};
     services.debug=[]() {
         if(gStorylandFrontend) {
@@ -555,8 +876,8 @@ static StorylandGameMenuServices storylandWindowsMenuServices() {
     services.slotLabel=[](int) {return std::string("Saved game");};
     services.loadGame=[](int slot,std::string& error) {
         if(gStorylandFrontendBootPending||gStorylandFrontend) {
-            if(slot<1||slot>8||!PostMessageW(gMainWindow,WM_COMMAND,ID_VIEW_PLAY_TEST,4+slot)) {
-                error="Could not queue saved-game loading.";
+            if(slot<1||slot>8||!storylandQueueGameStart(slot)) {
+                error=slot<1||slot>8?"Select a saved game.":gPlayTestStatus;
                 return false;
             }
             error.clear();
@@ -582,7 +903,7 @@ static StorylandGameMenuServices storylandWindowsMenuServices() {
             const bool exists=std::filesystem::exists(path,fileError);
             if(!fileError&&!exists)continue;
             if(!fileError&&!std::filesystem::is_regular_file(path,fileError)) {
-                error="The selected save path is not a regular file.";
+                error="The selected saved game is not a file.";
                 return false;
             }
             if(fileError) {
@@ -602,28 +923,47 @@ static StorylandGameMenuServices storylandWindowsMenuServices() {
         gPlayTestMissionEnvironment.saveMenuRequested=false;
         gPlayTestMissionEnvironment.saveGameFinished=true;
     };
-    services.drawSettings=[]() {
-        drawStorylandShaderSelection();
-        int aspect=int(gStorylandDisplaySettings.aspectRatio);
-        ImGui::TextUnformatted("Aspect ratio");
-        ImGui::SetNextItemWidth(-1);
-        if(ImGui::Combo("##AspectRatio",&aspect,StorylandAspectRatioNames,5)) {
-            gStorylandDisplaySettings.aspectRatio=StorylandAspectRatio(aspect);
-            gStorylandDisplaySettings.save(storylandUserFilesDirectory(gPlayTestMissionVm.vcs),gStorylandDisplaySettingsError);
+    if(!services.vcsVisualGlow)services.drawSettings=[]() {
+        bool changed=false,graphicsChanged=false;
+        if(ImGui::CollapsingHeader("Controller settings",ImGuiTreeNodeFlags_DefaultOpen)) {
+            changed|=ImGui::Checkbox("Invert look",&gStorylandInvertLook);
+            bool vibration=gStorylandController.vibrationEnabled;
+            if(ImGui::Checkbox("Vibration",&vibration)) {
+                gStorylandController.setVibration(vibration);changed=true;
+            }
         }
-        ImGui::TextWrapped("The view fits inside the window. Black bars preserve the selected shape.");
-        bool graphicsChanged=ImGui::Checkbox("Trails",&gStorylandDisplaySettings.trails);
-        graphicsChanged|=drawStorylandAdvancedGraphicsOptions();
+        if(ImGui::CollapsingHeader("Audio settings",ImGuiTreeNodeFlags_DefaultOpen)) {
+            int audioMode=int(StorylandAudioMixer::currentAudioMode());
+            if(ImGui::Combo("Audio style",&audioMode,"PC (Enhanced)\0PS2\0PSP\0"))
+                storylandSelectAudioMode(storylandAudioModeFromInt(audioMode));
+            changed|=ImGui::SliderFloat("Music volume",&gStorylandMusicVolume,0,1,"%.2f");
+            changed|=ImGui::SliderFloat("Sound volume",&gStorylandSfxVolume,0,1,"%.2f");
+        }
+        if(ImGui::CollapsingHeader("Display settings",ImGuiTreeNodeFlags_DefaultOpen)) {
+            int aspect=int(gStorylandDisplaySettings.aspectRatio);
+            if(ImGui::Combo("Aspect ratio",&aspect,StorylandAspectRatioNames,5)) {
+                gStorylandDisplaySettings.aspectRatio=StorylandAspectRatio(aspect);
+                graphicsChanged=true;
+            }
+            changed|=ImGui::Checkbox("HUD",&gPlayTestRuntime.hud);
+            changed|=ImGui::Checkbox("Subtitles",&gPlayTestMissionEnvironment.missionAudioSubtitleEnabled);
+            int radar=gPlayTestMissionEnvironment.radarDisplayMode;
+            if(ImGui::Combo("Minimap",&radar,"Map and markers\0Markers only\0Off\0")) {
+                gPlayTestMissionEnvironment.radarDisplayMode=radar;changed=true;
+            }
+            graphicsChanged|=ImGui::Checkbox("Trails",&gStorylandDisplaySettings.trails);
+            if(ImGui::Checkbox("Mission Routes",&gStorylandDisplaySettings.missionRoutes)) {
+                gPlayTestRuntime.missionRoutesEnabled=gStorylandDisplaySettings.missionRoutes;
+                graphicsChanged=true;
+            }
+        }
+        if(ImGui::CollapsingHeader("Advanced")) {
+            drawStorylandShaderSelection();
+            graphicsChanged|=drawStorylandAdvancedGraphicsOptions();
+            graphicsChanged|=ImGui::Checkbox("Disable frame limiter",&gStorylandDisplaySettings.disableFrameLimiter);
+        }
         if(graphicsChanged)gStorylandDisplaySettings.save(storylandUserFilesDirectory(gPlayTestMissionVm.vcs),
             gStorylandDisplaySettingsError);
-        int audioMode=int(StorylandAudioMixer::currentAudioMode());
-        if(ImGui::Combo("Audio Mode",&audioMode,"PC (Enhanced)\0PS2\0PSP\0"))
-            storylandSelectAudioMode(storylandAudioModeFromInt(audioMode));
-        bool changed=ImGui::SliderFloat("Music volume",&gStorylandMusicVolume,0,1,"%.2f");
-        changed|=ImGui::SliderFloat("Sound volume",&gStorylandSfxVolume,0,1,"%.2f");
-        changed|=ImGui::Checkbox("HUD",&gPlayTestRuntime.hud);
-        changed|=ImGui::Checkbox("Subtitles",&gPlayTestMissionEnvironment.missionAudioSubtitleEnabled);
-        changed|=ImGui::Checkbox("Invert look",&gStorylandInvertLook);
         if(changed)storylandRetailFrontendPreferences(true);
         if(!gStorylandDisplaySettingsError.empty())ImGui::TextWrapped("%s",gStorylandDisplaySettingsError.c_str());
     };
@@ -641,8 +981,8 @@ static void storylandDrawHostGameMenu() {
         gPlayTestMissionEnvironment.saveMenuRequested=false;
         gStorylandGameMenu.showSave(true);
     } else if(!gStorylandGameMenu.open()) {
-        storylandRetailFrontendPreferences(false);
-        if(gStorylandFrontend)gStorylandGameMenu.showMain();
+        if (!storylandPspFrontendActive()) storylandRetailFrontendPreferences(false);
+        if(gStorylandFrontend||(gStorylandFrontendBootPending&&!gPlayTestActive))gStorylandGameMenu.showMain();
         else gStorylandGameMenu.showPause();
     }
     ImGui::BeginDisabled(!storylandLcsInputReady());

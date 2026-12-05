@@ -10,6 +10,7 @@ uniform int uUseTexture;
 uniform int uRenderMode;
 uniform vec3 uFogColor;
 uniform int uPrelightMode;
+uniform float uChristmasNeutralAmount;
 
 varying vec4 vColor;
 varying vec2 vTex0;
@@ -51,6 +52,12 @@ void main(){
   }
   if(uPrelightMode != 1){
     lit = mix(uFogColor, clamp(lit, 0.0, 1.12), vFog);
+  }
+  if(uChristmasNeutralAmount > 0.0 && uPrelightMode == 0 &&
+      (uRenderMode == 0 || uRenderMode == 2)) {
+    vec3 finalColor = clamp(lit, 0.0, 1.0);
+    float luminance = dot(finalColor, vec3(0.2126, 0.7152, 0.0722));
+    lit = mix(finalColor, vec3(luminance), clamp(uChristmasNeutralAmount, 0.0, 1.0));
   }
   gl_FragColor = vec4(clamp(lit, 0.0, 1.0), outAlpha);
 }

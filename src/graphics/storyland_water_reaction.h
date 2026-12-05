@@ -29,8 +29,7 @@ inline StorylandAeroWave storylandAeroWave(float x,float y,float seconds,float w
     return result;
 }
 
-// A moving, world-space Gray-Scott field. The grid follows the player by whole
-// cells so existing reaction structures remain fixed in world coordinates.
+// The grid follows the swimmer in whole cells while waves remain in world space.
 class StorylandWaterReaction {
 public:
     static constexpr int Width=96;
@@ -41,15 +40,15 @@ public:
     StorylandWaterReaction() { clear(); }
 
     void clear() {
-        chemicalA.assign(Width*Height,1.0f);
-        chemicalB.assign(Width*Height,0.0f);
-        nextA.resize(Width*Height);
-        nextB.resize(Width*Height);
-        pixels.assign(Width*Height*4,0);
-        originX=originY=0.0f;
-        started=false;
-        accumulator=0.0f;
-        lastContact=false;
+        heights.assign(Width*Height,0.0f);
+        velocities.assign(Width*Height,0.0f);
+        nextHeights.resize(Width*Height);
+        nextVelocities.resize(Width*Height);
+        pixels.resize(Width*Height*4);
+        originX=originY=accumulator=strokeTime=0.0f;
+        lastX=lastY=0.0f;
+        started=lastContact=active=false;
+        strokeSide=false;
         updatePixels();
     }
 
@@ -58,59 +57,77 @@ public:
         const float newX=std::floor((x-WorldSize*.5f)/CellSize)*CellSize;
         const float newY=std::floor((y-WorldSize*.5f)/CellSize)*CellSize;
         if(!started){started=true;originX=newX;originY=newY;return;}
-        const int shiftX=int(std::round((newX-originX)/CellSize));
-        const int shiftY=int(std::round((newY-originY)/CellSize));
-        if(shiftX==0&&shiftY==0)return;
-        if(std::abs(shiftX)>=Width||std::abs(shiftY)>=Height) {
-            std::fill(chemicalA.begin(),chemicalA.end(),1.0f);
-            std::fill(chemicalB.begin(),chemicalB.end(),0.0f);
+        if(!active){originX=newX;originY=newY;return;}
+        const float deltaX=(newX-originX)/CellSize,deltaY=(newY-originY)/CellSize;
+        if(std::abs(deltaX)>=Width||std::abs(deltaY)>=Height) {
+            std::fill(heights.begin(),heights.end(),0.0f);
+            std::fill(velocities.begin(),velocities.end(),0.0f);
+            active=false;
+            updatePixels();
         } else {
+            const int shiftX=int(std::round(deltaX)),shiftY=int(std::round(deltaY));
+            if(shiftX==0&&shiftY==0)return;
             for(int row=0;row<Height;++row)for(int column=0;column<Width;++column) {
                 const int sourceX=column+shiftX,sourceY=row+shiftY;
                 const int target=row*Width+column;
                 if(sourceX>=0&&sourceX<Width&&sourceY>=0&&sourceY<Height) {
                     const int source=sourceY*Width+sourceX;
-                    nextA[target]=chemicalA[source];
-                    nextB[target]=chemicalB[source];
-                } else {nextA[target]=1.0f;nextB[target]=0.0f;}
+                    nextHeights[target]=heights[source];
+                    nextVelocities[target]=velocities[source];
+                } else {nextHeights[target]=0.0f;nextVelocities[target]=0.0f;}
             }
-            chemicalA.swap(nextA);chemicalB.swap(nextB);
+            heights.swap(nextHeights);velocities.swap(nextVelocities);
         }
         originX=newX;originY=newY;
     }
 
     void disturb(float x,float y,float intensity) {
         if(!started||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(intensity)||intensity<=0)return;
-        const float centerX=(x-originX)/CellSize;
-        const float centerY=(y-originY)/CellSize;
-        const int startX=std::max(1,int(std::floor(centerX-6)));
-        const int endX=std::min(Width-2,int(std::ceil(centerX+6)));
-        const int startY=std::max(1,int(std::floor(centerY-6)));
-        const int endY=std::min(Height-2,int(std::ceil(centerY+6)));
+        const float centerX=(x-originX)/CellSize,centerY=(y-originY)/CellSize;
+        if(centerX<-4||centerY<-4||centerX>Width+4||centerY>Height+4)return;
+        active=true;
+        const int startX=std::max(1,int(std::floor(centerX-4)));
+        const int endX=std::min(Width-2,int(std::ceil(centerX+4)));
+        const int startY=std::max(1,int(std::floor(centerY-4)));
+        const int endY=std::min(Height-2,int(std::ceil(centerY+4)));
         for(int row=startY;row<=endY;++row)for(int column=startX;column<=endX;++column) {
             const float dx=(column-centerX)*CellSize,dy=(row-centerY)*CellSize;
-            const float gaussian=std::exp(-(dx*dx+dy*dy)/1.25f)*std::clamp(intensity,0.0f,1.0f);
-            const int index=row*Width+column;
-            chemicalB[index]=std::clamp(chemicalB[index]+gaussian*.35f,0.0f,1.0f);
-            chemicalA[index]=std::clamp(chemicalA[index]-gaussian*.16f,0.0f,1.0f);
+            const float radiusSquared=(dx*dx+dy*dy)/.55f;
+            const float impulse=(1.0f-radiusSquared)*std::exp(-radiusSquared)*std::clamp(intensity,0.0f,1.0f);
+            velocities[row*Width+column]-=impulse*.22f;
         }
     }
 
     void advance(float seconds,float playerX,float playerY,bool contact,float motion) {
-        if(!std::isfinite(seconds)||seconds<0)return;
+        if(!std::isfinite(seconds)||seconds<=0||!std::isfinite(playerX)||!std::isfinite(playerY))return;
+        const float elapsed=std::min(seconds,.1f);
         follow(playerX,playerY);
-        if(contact) {
-            // A new touch triggers a stronger splash. Continued motion creates wakes.
-            disturb(playerX,playerY,lastContact?.11f+std::clamp(motion,0.0f,8.0f)*.055f:.75f);
+        const float dx=playerX-lastX,dy=playerY-lastY;
+        const float distance=std::sqrt(dx*dx+dy*dy);
+        const float speed=std::isfinite(motion)?std::clamp(motion,0.0f,8.0f):0.0f;
+        if(contact&&!lastContact) {
+            disturb(playerX,playerY,.95f);
+            strokeTime=0.0f;
+        } else if(contact&&distance<WorldSize*.25f) {
+            // Alternating strokes leave a trailing wake rather than a stationary blob.
+            strokeTime+=elapsed;
+            const float interval=.42f-.18f*std::min(speed/4.0f,1.0f);
+            while(strokeTime>=interval) {
+                strokeTime-=interval;
+                const float fraction=std::clamp(1.0f-strokeTime/elapsed,0.0f,1.0f);
+                const float ux=distance>.001f?dx/distance:0.0f;
+                const float uy=distance>.001f?dy/distance:0.0f;
+                const float side=strokeSide?.42f:-.42f;
+                const float x=lastX+dx*fraction-ux*.35f-uy*side;
+                const float y=lastY+dy*fraction-uy*.35f+ux*side;
+                disturb(x,y,.16f+.36f*std::min(speed/4.0f,1.0f));
+                strokeSide=!strokeSide;
+            }
         }
-        lastContact=contact;
-        accumulator+=std::clamp(seconds,0.0f,.1f)*30.0f;
-        int steps=0;
-        while(accumulator>=1.0f&&steps<4) {
-            step();accumulator-=1.0f;++steps;
-        }
-        if(accumulator>4.0f)accumulator=4.0f;
-        updatePixels();
+        lastX=playerX;lastY=playerY;lastContact=contact;
+        accumulator+=elapsed*60.0f;
+        while(accumulator>=1.0f) {if(active)step();accumulator-=1.0f;}
+        if(active)updatePixels();
     }
 
     float sample(float x,float y) const {
@@ -119,10 +136,10 @@ public:
         if(sx<1||sy<1||sx>=Width-2||sy>=Height-2)return 0.0f;
         const int ix=int(sx),iy=int(sy);
         const float tx=sx-ix,ty=sy-iy;
-        const auto value=[&](int px,int py){return chemicalB[py*Width+px];};
+        const auto value=[&](int px,int py){return heights[py*Width+px];};
         const float lower=value(ix,iy)*(1-tx)+value(ix+1,iy)*tx;
         const float upper=value(ix,iy+1)*(1-tx)+value(ix+1,iy+1)*tx;
-        return std::clamp((lower*(1-ty)+upper*ty)*3.0f,0.0f,1.0f);
+        return std::clamp(lower*(1-ty)+upper*ty,-1.0f,1.0f);
     }
 
     float west() const {return originX;}
@@ -133,36 +150,33 @@ public:
 
 private:
     void step() {
-        constexpr float diffuseA=.18f,diffuseB=.09f,feed=.035f,kill=.061f,timeStep=.75f;
         for(int row=0;row<Height;++row)for(int column=0;column<Width;++column) {
             const int index=row*Width+column;
             if(column==0||row==0||column==Width-1||row==Height-1) {
-                nextA[index]=1.0f;nextB[index]=0.0f;continue;
+                nextHeights[index]=nextVelocities[index]=0.0f;continue;
             }
-            const auto laplacian=[&](const std::vector<float>& field) {
-                const float value=field[index];
-                return field[index-1]+field[index+1]+field[index-Width]+field[index+Width]-4.0f*value;
-            };
-            const float a=chemicalA[index],b=chemicalB[index];
-            const float reaction=a*b*b;
-            nextA[index]=std::clamp(a+(diffuseA*laplacian(chemicalA)-reaction+feed*(1.0f-a))*timeStep,0.0f,1.0f);
-            nextB[index]=std::clamp(b+(diffuseB*laplacian(chemicalB)+reaction-(feed+kill)*b)*timeStep,0.0f,1.0f);
+            const float value=heights[index];
+            const float laplacian=heights[index-1]+heights[index+1]+heights[index-Width]+heights[index+Width]-4.0f*value;
+            // Extra damping at the grid edge prevents reflected square-shaped waves.
+            const int edge=std::min(std::min(column,Width-1-column),std::min(row,Height-1-row));
+            const float damping=.992f*std::min(1.0f,.72f+edge*.035f);
+            const float velocity=(velocities[index]+laplacian*.18f)*damping;
+            nextVelocities[index]=velocity;
+            nextHeights[index]=std::clamp(value+velocity,-1.0f,1.0f);
         }
-        chemicalA.swap(nextA);chemicalB.swap(nextB);
+        heights.swap(nextHeights);velocities.swap(nextVelocities);
     }
 
     void updatePixels() {
-        for(size_t index=0;index<chemicalB.size();++index) {
-            const uint8_t value=uint8_t(std::clamp(chemicalB[index]*765.0f,0.0f,255.0f));
-            pixels[index*4]=value;
-            pixels[index*4+1]=value;
-            pixels[index*4+2]=value;
+        for(size_t index=0;index<heights.size();++index) {
+            const uint8_t value=uint8_t(std::lround(128.0f+std::clamp(heights[index],-1.0f,1.0f)*127.0f));
+            pixels[index*4]=pixels[index*4+1]=pixels[index*4+2]=value;
             pixels[index*4+3]=255;
         }
     }
 
-    std::vector<float> chemicalA,chemicalB,nextA,nextB;
+    std::vector<float> heights,velocities,nextHeights,nextVelocities;
     std::vector<uint8_t> pixels;
-    float originX=0.0f,originY=0.0f,accumulator=0.0f;
-    bool started=false,lastContact=false;
+    float originX=0.0f,originY=0.0f,accumulator=0.0f,strokeTime=0.0f,lastX=0.0f,lastY=0.0f;
+    bool started=false,lastContact=false,strokeSide=false,active=false;
 };

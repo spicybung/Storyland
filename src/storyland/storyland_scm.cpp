@@ -1,5 +1,7 @@
 #include "src/storyland/storyland_scm.h"
 #include "src/storyland/storyland_gxt.h"
+#include "src/re/shared/control/RestartScmOperand.h"
+#include "src/re/reLCS2/control/RestartProfile.h"
 
 #include <algorithm>
 #include <array>
@@ -229,9 +231,26 @@ void identifyMission(const std::vector<uint8_t>& bytes, bool vcs, StorylandScmMi
     size_t cursor=mission.binaryOffset;
     const size_t end=std::min(bytes.size(),cursor+mission.binarySize);
     const uint16_t scriptName=vcs?0x0238:0x03A9, textTable=vcs?0x033A:0x0551;
-    for(unsigned instruction=0;instruction<4 && cursor+2<=end;++instruction) {
-        const uint16_t opcode=uint16_t(bytes[cursor])|(uint16_t(bytes[cursor+1])<<8);cursor+=2;
+    const unsigned limit=vcs?4:12;
+    for(unsigned instruction=0;instruction<limit && cursor+2<=end;++instruction) {
+        const uint16_t opcode=readU16(bytes,cursor);
+        cursor+=2;
         if(opcode==0||opcode==(vcs?0x01EA:0x031C))continue;
+        if(!vcs && mission.scriptName.empty() && (opcode==0x0004 || opcode==0x0050)) {
+            StorylandRestartScmOperand operand;
+            if(!storylandReadRestartScmOperand(bytes,cursor,end,StorylandLcsRestartScmProfile,operand))break;
+            if(opcode==0x0004) {
+                if(operand.immediate || !storylandReadRestartScmOperand(bytes,cursor,end,
+                    StorylandLcsRestartScmProfile,operand))break;
+            } else {
+                if(!operand.immediate)break;
+                const int64_t target=operand.bits<0 ? int64_t(mission.binaryOffset)-operand.bits :
+                    int64_t(operand.bits)+8;
+                if(target<mission.binaryOffset || uint64_t(target)>=end)break;
+                cursor=size_t(target);
+            }
+            continue;
+        }
         if(opcode!=scriptName&&opcode!=textTable)break;
         std::string value;
         if(!readNativeScmIdentifier(bytes,cursor,end,vcs,value))break;

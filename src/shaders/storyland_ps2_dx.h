@@ -98,13 +98,30 @@ VertexOutput VSMain(VertexInput input) {
     output.position = mul(position, modelViewProjection);
     float4 material = floor(saturate(input.color) * 255.0 + 0.5);
     float4 primary = material;
-    float3 axisX = modelView[0].xyz;
-    float3 axisY = modelView[1].xyz;
-    float3 axisZ = modelView[2].xyz;
-    axisX /= max(length(axisX), 0.000001);
-    axisY /= max(length(axisY), 0.000001);
-    axisZ /= max(length(axisZ), 0.000001);
-    float3 normal = axisX * input.normal.x + axisY * input.normal.y + axisZ * input.normal.z;
+    bool lightingVisible = prelightMode != 1.0 && prelightMode != 2.0 &&
+        renderMode != 1.0 && renderMode != 3.0;
+    bool directionalLighting = false;
+#if !STORYLAND_PS2_WORLD
+    directionalLighting = prelitModel == 0.0 && lightingVisible;
+#endif
+    bool environmentVisible = prelightMode == 0.0 && (renderMode == 0.0 || renderMode == 2.0);
+    bool nativeEnvironment = environmentVisible && dualParameters.x == 2.0 &&
+        reflectionParameters.x >= 2.0;
+#if STORYLAND_PS2_BUDOKAI_REFLECTION
+    bool enhancedEnvironment = environmentVisible && reflectionParameters.y != 0.0 &&
+        (dualParameters.x == 2.0 || dualParameters.x == 4.0) && dualParameters.y > 0.0;
+    nativeEnvironment = nativeEnvironment && reflectionParameters.y == 0.0;
+#endif
+    float3 normal = float3(0.0, 0.0, 0.0);
+    if (directionalLighting || nativeEnvironment) {
+        float3 axisX = modelView[0].xyz;
+        float3 axisY = modelView[1].xyz;
+        float3 axisZ = modelView[2].xyz;
+        axisX /= max(length(axisX), 0.000001);
+        axisY /= max(length(axisY), 0.000001);
+        axisZ /= max(length(axisZ), 0.000001);
+        normal = axisX * input.normal.x + axisY * input.normal.y + axisZ * input.normal.z;
+    }
 
 #if STORYLAND_PS2_WORLD
     primary = floor(clamp(material * worldMultiplier + worldAdditive, 0.0, colorCeiling));
@@ -112,13 +129,15 @@ VertexOutput VSMain(VertexInput input) {
     if (prelitModel != 0.0) {
         primary = floor(clamp(material * worldMultiplier + worldAdditive, 0.0, colorCeiling));
     } else {
-        float3 materialScale = material.rgb * (1.0 / 510.0);
-        float3 color = (actorDirectional.rgb * materialScale) * max(dot(normal, lightEye.xyz), 0.0);
-        color += (extraLightColor0.rgb * materialScale) * max(dot(normal, extraLightEye0.xyz), 0.0);
-        color += (extraLightColor1.rgb * materialScale) * max(dot(normal, extraLightEye1.xyz), 0.0);
-        color += (extraLightColor2.rgb * materialScale) * max(dot(normal, extraLightEye2.xyz), 0.0);
-        color += actorAmbient.rgb * materialScale;
-        primary.rgb = floor(clamp(color, 0.0, colorCeiling.rgb));
+        if (directionalLighting) {
+            float3 materialScale = material.rgb * (1.0 / 510.0);
+            float3 color = (actorDirectional.rgb * materialScale) * max(dot(normal, lightEye.xyz), 0.0);
+            color += (extraLightColor0.rgb * materialScale) * max(dot(normal, extraLightEye0.xyz), 0.0);
+            color += (extraLightColor1.rgb * materialScale) * max(dot(normal, extraLightEye1.xyz), 0.0);
+            color += (extraLightColor2.rgb * materialScale) * max(dot(normal, extraLightEye2.xyz), 0.0);
+            color += actorAmbient.rgb * materialScale;
+            primary.rgb = floor(clamp(color, 0.0, colorCeiling.rgb));
+        }
         primary.a = floor((material.a + 1.0) * 0.5);
     }
 #endif
@@ -129,19 +148,27 @@ VertexOutput VSMain(VertexInput input) {
     output.inspectionColor = input.color * output.position.w;
     output.uv = input.uv;
     output.uv1 = input.uv1;
-    output.environmentUv = float2(0.5, 0.5) +
-        float2(dot(normal, environmentS.xyz), dot(normal, environmentT.xyz)) * 0.5;
+    output.environmentUv = float2(0.5, 0.5);
+    if (nativeEnvironment)
+        output.environmentUv += float2(dot(normal, environmentS.xyz), dot(normal, environmentT.xyz)) * 0.5;
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
-    output.reflectionNormal = ps2BudokaiNormal(input.normal);
-    output.reflectionView = normalize(-eyePosition.xyz + float3(0.00001, 0.00001, 0.00001));
-    if (reflectionParameters.y != 0.0) {
-        float3 reflected = reflect(-output.reflectionView, output.reflectionNormal);
-        output.environmentUv = reflected.xy * 0.5 + float2(0.5, 0.5);
+    output.reflectionNormal = float3(0.0, 0.0, 1.0);
+    output.reflectionView = float3(0.0, 0.0, 1.0);
+    if (enhancedEnvironment) {
+        output.reflectionNormal = ps2BudokaiNormal(input.normal);
+        output.reflectionView = normalize(-eyePosition.xyz + float3(0.00001, 0.00001, 0.00001));
+        if (dualParameters.x == 2.0) {
+            float3 reflected = reflect(-output.reflectionView, output.reflectionNormal);
+            output.environmentUv = reflected.xy * 0.5 + float2(0.5, 0.5);
+        }
     }
 #endif
-    float depth = -eyePosition.z;
-    float fogFixed = floor(clamp(depth * fogParameters.x + fogParameters.y, 0.0, 255.0) * 16.0);
-    output.fogAndClipW = float2(floor(fogFixed / 16.0), 1.0) * output.position.w;
+    output.fogAndClipW = float2(255.0, 1.0) * output.position.w;
+    if (fogParameters.z != 0.0 && prelightMode != 1.0) {
+        float depth = -eyePosition.z;
+        float fogFixed = floor(clamp(depth * fogParameters.x + fogParameters.y, 0.0, 255.0) * 16.0);
+        output.fogAndClipW.x = floor(fogFixed / 16.0) * output.position.w;
+    }
     return output;
 }
 
@@ -207,7 +234,6 @@ float4 ps2TextureFunction(float4 texel, float4 fragment) {
 
 float4 PSMain(VertexOutput input) : COLOR0 {
     float clipW = input.fogAndClipW.y;
-    float4 primary = floor(clamp(input.ps2Color / clipW, 0.0, 255.0) + 0.0001);
     float4 texel = float4(128.0, 128.0, 128.0, 128.0);
     if (useTexture != 0.0) {
         texel = floor(tex2D(diffuseSampler, input.uv) * 255.0 + 0.5);
@@ -218,9 +244,11 @@ float4 PSMain(VertexOutput input) : COLOR0 {
         if (useTexture != 0.0) inspection *= float4(texel.rgb / 255.0, min(texel.a / 128.0, 1.0));
         return inspection;
     }
+    float4 primary = floor(clamp(input.ps2Color / clipW, 0.0, 255.0) + 0.0001);
     float4 color = useTexture != 0.0 ? ps2TextureFunction(texel, primary) : primary;
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
     if (reflectionParameters.y != 0.0 && (dualParameters.x == 2.0 || dualParameters.x == 4.0) &&
+            dualParameters.y > 0.0 &&
             prelightMode == 0.0 && (renderMode == 0.0 || renderMode == 2.0)) {
         float2 environmentUv = dualParameters.x == 4.0
             ? ps2BudokaiEnvironmentAtlasUv(reflect(-normalize(input.reflectionView),
@@ -237,13 +265,20 @@ float4 PSMain(VertexOutput input) : COLOR0 {
         float3 fogBytes = floor(saturate(fogColor.rgb) * 255.0 + 0.0001);
         color.rgb = floor(color.rgb * fog / 256.0) + floor(fogBytes * (255.0 - fog) / 256.0);
     }
-    if (dualParameters.x == 2.0 && prelightMode == 0.0 && (renderMode == 0.0 || renderMode == 2.0)
+    if (dualParameters.x == 2.0 && reflectionParameters.x >= 2.0 &&
+            prelightMode == 0.0 && (renderMode == 0.0 || renderMode == 2.0)
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
             && reflectionParameters.y == 0.0
 #endif
             ) {
         float4 environment = floor(tex2D(environmentSampler, input.environmentUv * dualParameters.zw) * 255.0 + 0.5);
         color.rgb = ps2EnvironmentReflection(color.rgb, environment.rgb, primary.rgb, reflectionParameters.x);
+    }
+    if (reflectionParameters.z > 0.0 && prelightMode == 0.0 &&
+            (renderMode == 0.0 || renderMode == 2.0)) {
+        float luminance = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+        color.rgb = lerp(color.rgb, float3(luminance, luminance, luminance),
+            saturate(reflectionParameters.z));
     }
     return float4(color.rgb / 255.0, saturate(color.a / 128.0));
 }

@@ -26,7 +26,7 @@ void drawPs2PostEffects(const StorylandPs2PostEffects& settings) {
     if(SUCCEEDED(result)&&!ps2PostEffectsShader) {
         ID3DBlob* code=nullptr;
         ID3DBlob* errors=nullptr;
-        result=D3DCompile(StorylandPs2PostEffectsFragmentDx,std::strlen(StorylandPs2PostEffectsFragmentDx),
+        result=storylandD3DCompile(StorylandPs2PostEffectsFragmentDx,std::strlen(StorylandPs2PostEffectsFragmentDx),
             "Storyland VCS PS2 post effects",nullptr,nullptr,"PSMain","ps_3_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_IEEE_STRICTNESS,0,&code,&errors);
         if(FAILED(result)&&errors)

@@ -330,7 +330,11 @@ void executionIssue(StorylandDmaTlbReport& report, StorylandDmaIssueSeverity sev
     const char* stage, size_t offset, uint32_t address, uint32_t qwc,
     uint32_t command, const std::string& message) {
     if (severity == StorylandDmaIssueSeverity::Info) ++report.incompleteStages;
-    if (report.issues.size() >= 128u && severity != StorylandDmaIssueSeverity::Fatal) return;
+    if (report.issues.size() >= 128u && severity != StorylandDmaIssueSeverity::Fatal) {
+        if (severity == StorylandDmaIssueSeverity::Warning) ++report.warnings;
+        ++report.omittedIssues;
+        return;
+    }
     addIssue(report, severity, offset, address, message);
     StorylandDmaIssue& issue = report.issues.back();
     issue.stage = stage;
@@ -569,7 +573,7 @@ public:
             for (uint32_t component = 0; component < 4u; ++component) {
                 if (!data[cursor * 4u + component].known) {
                     incomplete("GIF/FIFO", source, cursor * 16u, command,
-                        "XGKICK reads a GIFtag component supplied by unknown resident VU state.");
+                        "A graphics transfer needs a value from a geometry program that is not available in this file.");
                     return false;
                 }
             }
@@ -626,7 +630,7 @@ public:
             ++report.vu1MicroCallsExternal;
             if (reportedExternalPrograms.insert(entry).second)
                 incomplete("VU1", source, entry * 8u, 0,
-                    "MSCAL/MSCNT entry depends on resident microcode absent from this resource; VU output is unverified.");
+                    "A geometry command calls a program missing from this file. Its output could not be checked.");
             invalidateMicroState();
             return false;
         }
@@ -691,7 +695,7 @@ public:
         ++report.vu1UnsupportedInstructions;
         if (reportedUnsupportedInstructions.insert(code).second)
             incomplete("VU1", source, pc * 8u, code,
-                std::string("Unsupported ") + detail + "; execution is incomplete, not a hardware pass.");
+                std::string("Unsupported ") + detail + "; the check is incomplete and does not confirm that the hardware can run it.");
         invalidateMicroState();
     }
 
@@ -724,13 +728,13 @@ public:
         };
         const auto requireAddress = [&](uint32_t reg) {
             if (vi[reg].known) return true;
-            incomplete("VU1", source, pc * 8u, code, "Memory/branch address depends on unknown resident VI state.");
+            incomplete("VU1", source, pc * 8u, code, "The next memory location depends on a processor value that is not available.");
             invalidateMicroState();
             return false;
         };
         const auto requireVector = [&](uint32_t reg) {
             if (microClock >= vectorReady[reg]) return true;
-            unsupported(source, pc, code, "VF dependency inside an unmodeled VU load pipeline latency");
+            unsupported(source, pc, code, "geometry calculation that needs unsupported memory timing");
             return false;
         };
         const auto branchInteger = [&](uint32_t reg) {
@@ -1083,29 +1087,29 @@ std::string StorylandDmaTlbReport::firstError() const {
 
 std::string StorylandDmaTlbReport::text() const {
     std::ostringstream out;
-    out << "PS2 DMA / VIF1 / VU1 / GIF FIFO execution test\r\n\r\n"
+    out << "PS2 graphics data check\r\n\r\n"
         << "Target: " << label << "\r\nBytes inspected: " << byteSize
-        << "\r\nDeclared native DMA roots: " << declaredDmaRoots
+        << "\r\nGraphics transfer start points: " << declaredDmaRoots
         << "\r\nDMA tags / chains: " << dmaTags << " / " << dmaChains
-        << "\r\nDMA payload bytes: " << dmaPayloadBytes
+        << "\r\nGraphics transfer bytes: " << dmaPayloadBytes
         << "\r\nVIF streams / commands / UNPACKs: " << vifStreams << " / " << vifCommands << " / " << vifUnpacks
         << "\r\nUNPACK qwords written: " << vu1DataQwordsWritten
         << "\r\nMPG microinstructions uploaded: " << vu1MicroInstructionsUploaded
-        << "\r\nVU1 calls / resident / external: " << vu1MicroCalls << " / " << vu1MicroCallsWithResidentCode << " / " << vu1MicroCallsExternal
+        << "\r\nGeometry program calls / included / missing: " << vu1MicroCalls << " / " << vu1MicroCallsWithResidentCode << " / " << vu1MicroCallsExternal
         << "\r\nVU1 instructions executed / programs completed: " << vu1InstructionsExecuted << " / " << vu1ProgramsCompleted
         << "\r\nUnsupported VU1 instructions: " << vu1UnsupportedInstructions
         << "\r\nXGKICKs / DIRECT transfers: " << vu1Xgkicks << " / " << directTransfers
         << "\r\nFIFO qwords transferred: " << fifoQwordsTransferred
         << "\r\nGIF tags / completed packets: " << gifTags << " / " << gifPackets
-        << "\r\nGIF payload bytes: " << gifPayloadBytes
+        << "\r\nGraphics command bytes: " << gifPayloadBytes
         << "\r\nGIF PACKED / REGLIST registers: " << gifPackedRegisters << " / " << gifReglistRegisters
         << "\r\nGS A+D/REGLIST writes / vertex kicks: " << gsRegisterWrites << " / " << gsPrimitiveKicks
         << "\r\nIncomplete stages: " << incompleteStages
         << "\r\nWarnings / fatal errors: " << warnings << " / " << fatals << "\r\n\r\n";
-    if (!safe()) out << "RESULT: FAIL - decoded execution encountered an invalid DMA/VIF/VU/FIFO result.\r\n";
-    else if (!complete()) out << "RESULT: LIMITED - decoded packet execution passed; unavailable resident state or unsupported stages prevent full VU/FIFO validation.\r\n";
-    else out << "RESULT: PASS - all supplied packet instructions completed within the implemented execution subset.\r\n";
-    out << "This is a bounded packet interpreter, not a complete PS2 emulator or a cycle-accurate GS renderer.\r\n";
+    if (!safe()) out << "RESULT: FAIL - the PS2 graphics commands contain an error.\r\n";
+    else if (!complete()) out << "RESULT: LIMITED - the supplied graphics data passed the available checks. Missing program state or unsupported instructions prevent a complete check.\r\n";
+    else out << "RESULT: PASS - all supplied graphics instructions completed within the supported checks.\r\n";
+    out << "This checks graphics data only. A pass does not guarantee that the whole game will run on a PS2.\r\n";
     for (const auto& issue : issues) {
         const char* severity = issue.severity == StorylandDmaIssueSeverity::Fatal ? "FATAL" :
             issue.severity == StorylandDmaIssueSeverity::Warning ? "WARN" : "LIMIT";
@@ -1113,6 +1117,8 @@ std::string StorylandDmaTlbReport::text() const {
             << "] file+" << hexValue(issue.offset) << " address=" << hexValue(issue.address)
             << " QWC=" << issue.qwc << " command=" << hexValue(issue.command) << " | " << issue.message << "\r\n";
     }
+    if (omittedIssues != 0u)
+        out << omittedIssues << " further issue messages omitted; totals include them.\r\n";
     return out.str();
 }
 
@@ -1149,7 +1155,7 @@ static StorylandPs2ExecutionResult storylandExecutePs2DmaTlbImpl(const std::vect
     }
     if (regions.empty() && options.vifRegions.empty() && report.safe()) {
         executionIssue(report, StorylandDmaIssueSeverity::Info, "DMA", 0, 0, 0, 0,
-            "No declared native PS2 packet roots were found. Arbitrary data is not scanned or promoted to executable DMA.");
+            "No PS2 graphics command start points were found, so no graphics commands could be checked.");
     }
     if (computeVu1Digest) report.vu1DataDigest = 14695981039346656037ull;
     if (computeVu1Digest || options.captureVu1Data) for (const auto& word : machine.data) {

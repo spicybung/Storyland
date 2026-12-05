@@ -96,6 +96,8 @@ struct StorylandPs2PointLight {
     std::array<float, 3> color{};
     float radius = 0.0f;
     std::uint8_t type = 0;
+    bool muzzleFlash = false;
+    bool emergencySiren = false;
 };
 
 struct StorylandPs2PointLights {
@@ -183,7 +185,7 @@ inline StorylandPs2LocalLights storylandPs2SelectLocalLights(
             color[channel] = light.color[channel] * attenuation;
         const float maximum = std::max(std::max(color[0], color[1]), color[2]);
         if (!std::isfinite(maximum) || maximum < -2147483648.0f || maximum >= 2147483648.0f) continue;
-        const int priority = static_cast<int>(maximum);
+        const int priority = light.muzzleFlash ? 256 : static_cast<int>(maximum);
         std::size_t slot = result.count;
         if (slot == result.colors.size()) {
             int lowest = priority;

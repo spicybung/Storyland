@@ -1,6 +1,8 @@
 #pragma once
 
 #include "src/graphics/storyland_graphics_quality.h"
+#include "src/graphics/storyland_frame_pacing.h"
+#include "src/storyland/storyland_psychic_controls.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,11 +60,33 @@ struct StorylandDisplaySettings {
     StorylandAspectRatio aspectRatio = StorylandAspectRatio::Auto;
     StorylandGraphicsQualitySettings graphicsQuality;
     bool trails=true;
+    bool showWater=true;
+    bool noWater=false;
+    bool waterIsLava=false;
+    bool missionRoutes=true;
+    bool showHud=true;
+    bool subtitles=true;
+    StorylandPlayFrameMode frameMode=StorylandPlayFrameMode::Fps60;
+    bool disableFrameLimiter=false;
+    bool ragdollEnabled=false;
+    StorylandPsychicMode psychicMode=StorylandPsychicMode::None;
+    StorylandPsychicAction psychicAction=StorylandPsychicAction::Lift;
 
     bool load(const std::filesystem::path& directory, std::string& error) {
         aspectRatio = StorylandAspectRatio::Auto;
         graphicsQuality={};
         trails=true;
+        showWater=true;
+        noWater=false;
+        waterIsLava=false;
+        missionRoutes=true;
+        showHud=true;
+        subtitles=true;
+        frameMode=StorylandPlayFrameMode::Fps60;
+        disableFrameLimiter=false;
+        ragdollEnabled=false;
+        psychicMode=StorylandPsychicMode::None;
+        psychicAction=StorylandPsychicAction::Lift;
         const auto path = directory / "display.cfg";
         std::error_code filesystemError;
         if (!std::filesystem::exists(path, filesystemError)) {
@@ -81,6 +105,33 @@ struct StorylandDisplaySettings {
             if(key=="fxaa") {graphicsQuality.fxaa=value=="1";continue;}
             if(key=="anisotropic16x") {graphicsQuality.anisotropic16x=value=="1";continue;}
             if(key=="trails") {trails=value=="1";continue;}
+            if(key=="show_water") {showWater=value=="1";continue;}
+            if(key=="no_water") {noWater=value=="1";continue;}
+            if(key=="water_is_lava") {waterIsLava=value=="1";continue;}
+            if(key=="mission_routes") {missionRoutes=value=="1";continue;}
+            if(key=="show_hud") {showHud=value=="1";continue;}
+            if(key=="subtitles") {subtitles=value=="1";continue;}
+            if(key=="disable_frame_limiter") {disableFrameLimiter=value=="1";continue;}
+            if(key=="ragdoll") {ragdollEnabled=value=="1";continue;}
+            if(key=="psychic_mode") {
+                if(value=="pyrokinesis")psychicMode=StorylandPsychicMode::Pyrokinesis;
+                else if(value=="telekinesis")psychicMode=StorylandPsychicMode::Telekinesis;
+                else if(value=="akira")psychicMode=StorylandPsychicMode::Akira;
+                else psychicMode=StorylandPsychicMode::None;
+                continue;
+            }
+            if(key=="psychic_action") {
+                if(value=="blood")psychicAction=StorylandPsychicAction::BloodBurst;
+                else if(value=="ignite")psychicAction=StorylandPsychicAction::Ignite;
+                else psychicAction=StorylandPsychicAction::Lift;
+                continue;
+            }
+            if(key=="frame_mode") {
+                if(value=="30")frameMode=StorylandPlayFrameMode::Fps30;
+                else if(value=="60-120")frameMode=StorylandPlayFrameMode::Fps60Hz120;
+                else if(value=="60")frameMode=StorylandPlayFrameMode::Fps60;
+                continue;
+            }
             if(key!="aspect")continue;
             if (value == "auto") aspectRatio = StorylandAspectRatio::Auto;
             else if (value == "4:3") aspectRatio = StorylandAspectRatio::Ratio4x3;
@@ -101,10 +152,25 @@ struct StorylandDisplaySettings {
         std::ofstream output(path, std::ios::trunc);
         if (!output) { error = "Could not write display settings: " + path.string(); return false; }
         const int index = int(aspectRatio);
-        output << "version 2\naspect " << (index > 0 && index < 5 ? StorylandAspectRatioNames[index] : "auto") << '\n';
+        output << "version 4\naspect " << (index > 0 && index < 5 ? StorylandAspectRatioNames[index] : "auto") << '\n';
         output << "fxaa " << int(graphicsQuality.fxaa) << '\n';
         output << "anisotropic16x " << int(graphicsQuality.anisotropic16x) << '\n';
         output << "trails " << int(trails) << '\n';
+        output << "show_water " << int(showWater) << '\n';
+        output << "no_water " << int(noWater) << '\n';
+        output << "water_is_lava " << int(waterIsLava) << '\n';
+        output << "mission_routes " << int(missionRoutes) << '\n';
+        output << "show_hud " << int(showHud) << '\n';
+        output << "subtitles " << int(subtitles) << '\n';
+        output << "frame_mode " << (frameMode==StorylandPlayFrameMode::Fps30?"30":
+            frameMode==StorylandPlayFrameMode::Fps60Hz120?"60-120":"60") << '\n';
+        output << "disable_frame_limiter " << int(disableFrameLimiter) << '\n';
+        output << "ragdoll " << int(ragdollEnabled) << '\n';
+        output << "psychic_mode " << (psychicMode==StorylandPsychicMode::Pyrokinesis?"pyrokinesis":
+            psychicMode==StorylandPsychicMode::Telekinesis?"telekinesis":
+            psychicMode==StorylandPsychicMode::Akira?"akira":"none") << '\n';
+        output << "psychic_action " << (psychicAction==StorylandPsychicAction::BloodBurst?"blood":
+            psychicAction==StorylandPsychicAction::Ignite?"ignite":"lift") << '\n';
         output.close();
         if (!output) { error = "Could not finish writing display settings."; return false; }
         error.clear(); return true;

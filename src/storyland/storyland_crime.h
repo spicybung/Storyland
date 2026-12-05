@@ -1,5 +1,6 @@
 #pragma once
 #include "src/leeds/leeds_native_world.h"
+#include "src/re/shared/core/WantedRulesDispatch.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -68,18 +69,11 @@ struct StorylandCrimeState {
         events.push_back({type,position,policeVictim,source,policeDoesntCare});
     }
     float threshold(int stars) const {
-        // VCS PS2 SLUS_215.90: wanted-level comparisons at 0x003AA938.
-        constexpr float vcsThresholds[]={0,40,180,550,1200,2400,4800};
-        constexpr float lcsThresholds[]={0,50,180,550,1200,2400,4800};
-        const int level=std::clamp(stars,0,6);
-        return vcs?vcsThresholds[level]:lcsThresholds[level];
+        return storylandWantedRules(vcs).threshold(stars);
     }
     void setWantedLevel(int wanted) {
-        // VCS SetWantedLevel switch at 0x003AABD0..0x003AAC18.
-        constexpr float vcsLevels[]={0,60,200,570,1220,2420,4820};
-        constexpr float lcsLevels[]={0,70,200,570,1220,2420,4820};
         const int level=std::clamp(wanted,0,6);
-        heat=vcs?vcsLevels[level]:lcsLevels[level];
+        heat=storylandWantedRules(vcs).chaosForLevel(level);
         unseenSeconds=0;
         if(level!=publishedWanted) {
             vcsWantedChangedAt=milliseconds;
@@ -92,12 +86,8 @@ struct StorylandCrimeState {
         if(wanted!=publishedWanted)setWantedLevel(wanted);
     }
     void addLcsChaos(uint8_t type,float multiplier,bool policeDoesntCare=false) {
-        constexpr float weights[]={0,0,5,45,30,80,15,10,5,5,18,80,400,20,80,20,500,25,35,100};
-        if(type>=std::size(weights)||!std::isfinite(multiplier)||multiplier<=0)return;
-        const float sensitivity=multiplier*(policeDoesntCare?0.333f:1.0f);
-        const float weight=vcs&&type==9?10.0f:weights[type];
-        heat=std::min(10000.0f,std::trunc(heat+weight*sensitivity));
-        unseenSeconds=0;
+        if(storylandWantedRules(vcs).addCrime(heat,type,multiplier,policeDoesntCare))
+            unseenSeconds=0;
     }
     void witnessed(const StorylandCrimeEvent& crime,float multiplier) {
         if(!std::isfinite(multiplier)||multiplier<=0)return;
@@ -107,13 +97,7 @@ struct StorylandCrimeState {
             setLcsWantedNoDrop(2,6);
     }
     int lcsWantedLevel(int maximum) {
-        constexpr float lcsLimits[]={0,115,365,875,1800,3600,7200};
-        constexpr float vcsLimits[]={0,110,365,875,1800,3600,7200};
-        const int cap=std::clamp(maximum,0,6);
-        heat=std::clamp(heat,0.0f,vcs?vcsLimits[cap]:lcsLimits[cap]);
-        int level=0;
-        for(int candidate=1;candidate<=cap;++candidate)
-            if(heat>=threshold(candidate))level=candidate;
+        const int level=storylandWantedRules(vcs).levelForChaos(heat,maximum);
         if(level!=publishedWanted) {
             vcsWantedChangedAt=milliseconds;
             vcsWantedChangeKnown=true;

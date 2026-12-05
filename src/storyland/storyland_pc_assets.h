@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-enum class StorylandPcTexturePack { Hud, Frontend, Fonts, Particles, Buttons };
+enum class StorylandPcTexturePack { Hud, Frontend, Fonts, Particles, Buttons, LcsHud, LcsFonts, LcsWorldSigns };
 
 struct StorylandPcTexture {
     std::string group;

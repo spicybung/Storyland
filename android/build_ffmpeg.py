@@ -67,8 +67,8 @@ def build():
         "--disable-avdevice", "--disable-avfilter", "--disable-swresample", "--disable-debug",
         "--enable-avcodec", "--enable-avformat", "--enable-avutil", "--enable-swscale",
         "--enable-protocol=file", "--enable-demuxer=mpegps,wav,oma,mp3,ogg,flac",
-        "--enable-parser=mpegvideo,mpegaudio,flac,vorbis",
-        "--enable-decoder=mpeg1video,mpeg2video,atrac3,atrac3p,mp3,mp3float,vorbis,flac", "--disable-x86asm"]
+        "--enable-parser=h264,mpegvideo,mpegaudio,flac,vorbis",
+        "--enable-decoder=h264,mpeg1video,mpeg2video,atrac3,atrac3p,mp3,mp3float,vorbis,flac", "--disable-x86asm"]
     subprocess.run(arguments, cwd=build_directory, check=True)
     subprocess.run([make, "-j" + str(max(1, args.jobs))], cwd=build_directory, check=True)
     subprocess.run([make, "install"], cwd=build_directory, check=True)

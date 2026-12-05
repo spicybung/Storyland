@@ -17,7 +17,8 @@ inline std::string storylandNativePathLower(std::string value) {
 inline bool storylandNativeGameFolderName(const std::filesystem::path& path) {
     static const std::set<std::string> names = {
         "ps2", "psp", "chk", "rundata", "models", "data", "configs",
-        "scripts", "anim", "text", "usrdir", "psp_game", "levels", "lvz", "img"
+        "scripts", "anim", "text", "usrdir", "psp_game", "levels", "lvz", "img",
+        "psphr", "txd", "movies", "icons"
     };
     return names.count(storylandNativePathLower(path.filename().string())) != 0;
 }
@@ -31,7 +32,9 @@ inline std::vector<std::filesystem::path> storylandNativeGameFolders(std::filesy
         path = std::filesystem::current_path(error);
         if (error) return {};
     }
-    path = path.lexically_normal();
+    path = std::filesystem::absolute(path, error).lexically_normal();
+    if (error) return {};
+    if (path.filename().empty() && path.has_relative_path()) path = path.parent_path();
     std::vector<std::filesystem::path> folders;
     std::set<std::filesystem::path> seen;
     const auto append = [&](const std::filesystem::path& candidate) {
@@ -49,10 +52,11 @@ inline std::vector<std::filesystem::path> storylandNativeGameFolders(std::filesy
         path = parent;
         append(path);
     }
-    // A game root may contain PSP_GAME/USRDIR/RUNDATA/PSP, four levels deep.
-    for (unsigned depth = 0; depth < 4; ++depth) {
+    // Cover PSP_GAME/USRDIR/RUNDATA/CHK/PSPHR as well as the flat PS2 layout.
+    size_t first = 0;
+    for (unsigned depth = 0; depth < 5; ++depth) {
         const size_t end = folders.size();
-        for (size_t index = 0; index < end; ++index) {
+        for (size_t index = first; index < end; ++index) {
             std::vector<std::filesystem::path> children;
             error.clear();
             std::filesystem::directory_iterator cursor(folders[index],
@@ -67,6 +71,7 @@ inline std::vector<std::filesystem::path> storylandNativeGameFolders(std::filesy
             for (const auto& child : children) append(child);
         }
         if (folders.size() == end) break;
+        first = end;
     }
     return folders;
 }
@@ -102,4 +107,13 @@ inline std::vector<std::filesystem::path> storylandFindNativeWorldAreas(const st
         }
     }
     return {areas.begin(), areas.end()};
+}
+
+inline std::string storylandMissingLcsPspWorldFiles(bool hasModelImg,bool hasIslandArchives) {
+    if(hasModelImg&&hasIslandArchives)return {};
+    std::string missing="To play Liberty City Stories, add ";
+    if(!hasModelImg)missing+="the matching GTA3 PSP model IMG";
+    if(!hasModelImg&&!hasIslandArchives)missing+=" and ";
+    if(!hasIslandArchives)missing+="the island LVZ files and their companion IMG files";
+    return missing+" to this disc's game folders.";
 }

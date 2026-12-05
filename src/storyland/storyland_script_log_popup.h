@@ -15,15 +15,18 @@ public:
             failedSnapshot=newFailure;
             snapshot=storylandScriptReport(mission,program,world);
             saved.clear();error.clear();
-            ImGui::OpenPopup("Script stopped##StorylandScriptLog");
+            ImGui::OpenPopup("Script report###StorylandScriptLog");
             showing=true;
             manual=false;
         }
-        if(ImGui::BeginPopupModal("Script stopped##StorylandScriptLog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextWrapped("%s",failedSnapshot?"A script stopped. Save a log for debugging?":
-                "Save a log of the current script state for debugging?");
-            if(!failure.empty()&&!mission.diagnostic.empty())ImGui::TextWrapped("%s",mission.diagnostic.c_str());
-            if(ImGui::Button("Save log"))storylandWriteScriptReport(directory,snapshot,saved,error);
+        if(ImGui::BeginPopupModal("Script report###StorylandScriptLog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextWrapped("%s",failedSnapshot?"The game script stopped. Save a report to help find the cause?":
+                "Save a report of what the game scripts are doing?");
+            if(!failure.empty()&&!mission.diagnostic.empty()&&ImGui::TreeNode("Details")) {
+                ImGui::TextWrapped("%s",mission.diagnostic.c_str());
+                ImGui::TreePop();
+            }
+            if(ImGui::Button("Save report"))storylandWriteScriptReport(directory,snapshot,saved,error);
             ImGui::SameLine();
             if(ImGui::Button("Close")) {showing=false;ImGui::CloseCurrentPopup();}
             if(!saved.empty())ImGui::TextWrapped("Saved: %s",saved.u8string().c_str());

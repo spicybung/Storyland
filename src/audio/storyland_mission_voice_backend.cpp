@@ -288,7 +288,7 @@ public:
             }
         }
         if (module == nullptr) {
-            details.message = "eSpeak NG runtime could not be loaded. Install it or set STORYLAND_ESPEAK_LIBRARY.";
+            details.message = "eSpeak NG could not be loaded. Install it or set STORYLAND_ESPEAK_LIBRARY to its library file.";
             if (!loadError.empty()) {
                 details.message += " " + loadError;
             }
@@ -342,7 +342,7 @@ public:
         details.dataPath = actualDataPath != nullptr ? actualDataPath : selectedData.u8string();
         setSynthCallback(collectSamples);
         details.available = true;
-        details.message = "eSpeak NG is ready. Original formant voices; roughness and actor likeness are not supported.";
+        details.message = "eSpeak NG is ready. It uses generated voices and cannot imitate an actor or add vocal roughness.";
         return true;
     }
 
@@ -364,6 +364,27 @@ private:
             ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
             : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
         module = LoadLibraryExW(path.c_str(), nullptr, flags);
+        if (module == nullptr && GetLastError() == ERROR_INVALID_PARAMETER) {
+            // Windows 7 without the optional loader update does not recognize
+            // LOAD_LIBRARY_SEARCH_* flags. Use an explicit path on that system
+            // instead of adding the process working directory to the search.
+            std::filesystem::path legacyPath;
+            if (path.is_absolute()) {
+                legacyPath = path;
+            } else if (path.has_parent_path()) {
+                std::error_code pathError;
+                legacyPath = std::filesystem::absolute(path, pathError);
+                if (pathError) legacyPath.clear();
+            } else {
+                std::array<wchar_t, MAX_PATH + 1> systemDirectory{};
+                const UINT length = GetSystemDirectoryW(systemDirectory.data(),
+                    static_cast<UINT>(systemDirectory.size()));
+                if (length > 0 && length < systemDirectory.size())
+                    legacyPath = std::filesystem::path(systemDirectory.data()) / path;
+            }
+            if (!legacyPath.empty())
+                module = LoadLibraryExW(legacyPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
         if (module == nullptr) {
             error = "Windows loader error " + std::to_string(GetLastError()) + ".";
         }
@@ -377,7 +398,7 @@ private:
                 void* loadedDependency = dlopen(dependencyPath.c_str(), RTLD_NOW | RTLD_LOCAL);
                 if (loadedDependency == nullptr) {
                     const char* message = dlerror();
-                    error = message != nullptr ? message : "Bundled speech dependency could not be loaded.";
+                    error = message != nullptr ? message : "A file needed for speech could not be loaded.";
                     closeAuxiliaryModules();
                     return false;
                 }
@@ -387,7 +408,7 @@ private:
         module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (module == nullptr) {
             const char* message = dlerror();
-            error = message != nullptr ? message : "Shared-library loader error.";
+            error = message != nullptr ? message : "A file needed for speech could not be loaded.";
             closeAuxiliaryModules();
         }
 #endif
@@ -428,7 +449,7 @@ private:
         void* address = dlsym(module, name);
 #endif
         if (address == nullptr) {
-            details.message = std::string("eSpeak NG runtime is missing ") + name + ".";
+            details.message = std::string("The eSpeak NG installation is missing ") + name + ".";
             return false;
         }
         static_assert(sizeof(function) == sizeof(address), "Unsupported function-pointer ABI.");
@@ -512,13 +533,13 @@ bool verifyVoice(Engine& runtime, const std::string& language, const char* varia
             }
         }
     }
-    error = "The requested original eSpeak NG voice variant is unavailable: " + identifier + ".";
+    error = "This eSpeak NG voice is unavailable: " + identifier + ".";
     return false;
 }
 
 const char* captureError(CaptureFailure failure) {
     switch (failure) {
-    case CaptureFailure::Cancelled: return "Speech synthesis was cancelled.";
+    case CaptureFailure::Cancelled: return "Voice generation was cancelled.";
     case CaptureFailure::OutputLimit: return "Speech synthesis exceeded the 120-second output limit.";
     case CaptureFailure::InvalidBuffer: return "eSpeak NG returned an invalid PCM buffer.";
     case CaptureFailure::SampleRateChanged: return "eSpeak NG changed its sample rate during synthesis.";
@@ -554,11 +575,11 @@ bool StorylandEspeakMissionVoiceBackend::synthesize(
     pcm = {};
     error.clear();
     if (prepared.profile == nullptr || prepared.line == nullptr || prepared.emotion == nullptr) {
-        error = "Speech synthesis requires a prepared approved dialogue line.";
+        error = "Choose a supported dialogue line before generating speech.";
         return false;
     }
     if (prepared.line->language != "en" && prepared.line->language != "ru") {
-        error = "Unsupported mission voice language: " + std::string(prepared.line->language) + ".";
+        error = "This voice does not support the language: " + std::string(prepared.line->language) + ".";
         return false;
     }
     StorylandPreparedMissionVoice checked;
@@ -569,11 +590,11 @@ bool StorylandEspeakMissionVoiceBackend::synthesize(
         return false;
     }
     if (checked.line->language != prepared.line->language) {
-        error = "Runtime language cannot replace the approved dialogue language.";
+        error = "Use the language assigned to this dialogue line.";
         return false;
     }
     if (cancellationRequested(cancelled)) {
-        error = "Speech synthesis was cancelled.";
+        error = "Voice generation was cancelled.";
         return false;
     }
     const VoiceBinding* binding = nullptr;
@@ -584,14 +605,14 @@ bool StorylandEspeakMissionVoiceBackend::synthesize(
         }
     }
     if (binding == nullptr) {
-        error = "This character has no original eSpeak NG voice binding.";
+        error = "No eSpeak NG voice is assigned to this character.";
         return false;
     }
 
     auto& runtime = engine();
     std::lock_guard<std::mutex> lock(runtime.mutex);
     if (cancellationRequested(cancelled)) {
-        error = "Speech synthesis was cancelled.";
+        error = "Voice generation was cancelled.";
         return false;
     }
     if (!runtime.initialize()) {
@@ -616,7 +637,7 @@ bool StorylandEspeakMissionVoiceBackend::synthesize(
     }}) {
         const int result = runtime.setParameter(parameter.first, parameter.second, 0);
         if (result != 0) {
-            error = "eSpeak NG rejected speech parameter " + std::to_string(parameter.first) +
+            error = "eSpeak NG could not apply voice setting " + std::to_string(parameter.first) +
                     " (error " + std::to_string(result) + ").";
             return false;
         }
@@ -645,7 +666,7 @@ bool StorylandEspeakMissionVoiceBackend::synthesize(
     }
     if (capture.samples.empty() ||
         std::none_of(capture.samples.begin(), capture.samples.end(), [](std::int16_t sample) { return sample != 0; })) {
-        error = "eSpeak NG returned no audible speech samples.";
+        error = "eSpeak NG returned silent audio.";
         return false;
     }
     pcm.samples = std::move(capture.samples);

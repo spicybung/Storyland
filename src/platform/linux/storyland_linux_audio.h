@@ -10,7 +10,8 @@
 #include "src/platform/linux/storyland_linux_radio.h"
 #include "src/platform/linux/storyland_cutscene_audio_clock.h"
 #include "src/storyland/storyland_character_audio.h"
-#include "src/re/reVCS/audio/storyland_vcs_audio_random.h"
+#include "src/storyland/storyland_exterior_ambience.h"
+#include "src/re/reVCS/audio/AudioRandom.h"
 
 class StorylandLinuxSession;
 class StorylandNativeAudioCatalog;
@@ -34,7 +35,12 @@ public:
     bool playGeneratedVoice(const std::vector<int16_t>& samples, uint32_t sampleRate, std::string& error);
     void stopGeneratedVoice();
     bool generatedVoicePlaying() const;
+    void setFrontendVolumes(int music,int effects);
+    bool hasFrontendUserTracks(const StorylandLinuxSession& session);
+    void selectFrontendStation(StorylandLinuxSession& session,int station,bool customTracks);
     void cycleRadio(StorylandLinuxSession& session, int direction);
+    void setUserTracksRoot(const std::filesystem::path& documents);
+    size_t rescanUserTracks(StorylandLinuxSession& session);
     bool isEnabled() const { return enabled; }
     bool isPlaying() const;
     bool radioIsPlaying() const;
@@ -57,7 +63,8 @@ public:
     int characterSpeechSample(int speaker) const;
     uint32_t characterSpeechStartCount(int speaker) const;
     void setVehicleHornHeld(bool value) { vehicleHornHeld = value; }
-    int32_t currentRadioChannel(bool vcs = true) const { return radioChannel >= 0 ? radioChannel : (vcs ? 9 : 10); }
+    int32_t currentRadioChannel(bool vcs = true) const { return radioChannel >= 0 && radioChannel != UserTracksChannel ? radioChannel : (vcs ? 9 : 10); }
+    int32_t savedRadioChannelPosition(int32_t channel, bool psp) const;
     uint64_t playbackMilliseconds() const;
     uint64_t radioPlaybackMilliseconds() const;
     uint32_t underrunCount() const;
@@ -71,6 +78,7 @@ private:
     struct VehicleVoice;
     struct ContinuousVoice;
     struct CharacterVoice;
+    struct WeaponLoopVoice;
     std::unique_ptr<Stream> voice;
     std::unique_ptr<Stream> radio;
     std::unique_ptr<Stream> scriptMusic;
@@ -83,8 +91,15 @@ private:
     std::array<std::unique_ptr<Stream>,8> missionStreams;
     std::array<std::unique_ptr<VehicleVoice>,3> vehicleVoices;
     std::array<std::unique_ptr<Stream>,4> effectStreams;
+    std::array<std::unique_ptr<WeaponLoopVoice>,4> weaponLoopVoices;
     std::map<int32_t, std::unique_ptr<ContinuousVoice>> continuousVoices;
     std::array<std::unique_ptr<ContinuousVoice>,3> waterCannonVoices;
+    std::array<std::unique_ptr<ContinuousVoice>,2> ambienceVoices;
+    std::unique_ptr<ContinuousVoice> rainAmbienceVoice;
+    std::array<std::filesystem::path,2> ambiencePaths;
+    std::array<float,2> ambienceGains{};
+    StorylandExteriorAmbience exteriorAmbience;
+    float ambienceLastTime=-1.0f,ambienceNextProbe=0.0f;
     std::map<int32_t,std::unique_ptr<ContinuousVoice>> policeHeliVoices;
     std::map<int64_t,std::unique_ptr<CharacterVoice>> characterVoices;
     StorylandCharacterSpeechGlobal characterSpeechGlobal;
@@ -109,6 +124,10 @@ private:
     void stopPlayback(bool keepFrontend);
     void synchronizeWaterCannonSounds(StorylandLinuxSession& session);
     void stopWaterCannonSounds();
+    void synchronizeAmbience(StorylandLinuxSession& session);
+    void stopAmbience();
+    void stopWeaponLoops();
+    void serviceWeaponLoops(StorylandLinuxSession& session);
     void synchronizePoliceHeliSounds(StorylandLinuxSession& session);
     void stopPoliceHeliSounds();
     bool queueCharacterSpeech(StorylandLinuxSession& session,int speaker,uint16_t event);
@@ -119,6 +138,7 @@ private:
     void startVehicleRadio(StorylandLinuxSession& session, int selection);
     void stopRadio(uint32_t gameMilliseconds);
     void discoverRadio(const StorylandLinuxSession& session);
+    void startNextUserTrack();
     std::filesystem::path findVoice(const StorylandLinuxSession& session) const;
     std::filesystem::path findStream(const StorylandLinuxSession& session,
         const std::vector<std::string>& names, bool missionClip = false) const;
@@ -137,6 +157,14 @@ private:
     uint32_t missionTuneSerial = UINT32_MAX;
     int radioVehicle = -1;
     bool radioScripted = false;
+    bool radioRestarted = false;
+    std::filesystem::path radioPath;
+    static constexpr int32_t UserTracksChannel = 254;
+    std::filesystem::path userTracksRoot;
+    std::vector<std::filesystem::path> userTracks;
+    std::filesystem::path lastUserTrack;
+    size_t nextUserTrack = 0, userTrackFailures = 0;
+    uint32_t userTrackShuffleSeed = 0;
     StorylandRadioBroadcast radioBroadcast;
     std::filesystem::path radioRoot;
     std::filesystem::path policeRadioPath;

@@ -8,6 +8,7 @@
 /compile_commands.json
 __pycache__/
 *.pyc
+.gradle/
 /.vs/
 *.aps
 *.user
@@ -15,9 +16,19 @@ __pycache__/
 *.VC.db
 *.VC.opendb
 *.obj
+*.o
 *.pdb
 *.ilk
 *.exe
+*.dll
+*.lib
+*.a
+*.so
+*.so.*
+*.dylib
+*.class
+*.apk
+*.aab
 
 /out/
 /dist/
@@ -26,7 +37,7 @@ __pycache__/
 /install_manifest.txt
 /.idea/
 /.vscode/
-/.DS_Store
+.DS_Store
 Thumbs.db
 
 # Supplied vendor runtimes are build inputs and belong in the repository.
@@ -34,3 +45,6 @@ Thumbs.db
 !/vendors/**/*.dll
 !/vendors/**/*.a
 !/vendors/**/*.lib
+!/vendors/**/*.so
+!/vendors/**/*.so.*
+!/vendors/**/*.dylib

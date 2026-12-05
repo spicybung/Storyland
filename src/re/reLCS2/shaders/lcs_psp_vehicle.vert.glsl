@@ -27,7 +27,8 @@ void main(){
 
   vec4 eyePos = gl_ModelViewMatrix * gl_Vertex;
   gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
-  vColor = gl_Color;
+  // GE vertex colors and fog interpolate in screen space. UVs keep their projective interpolation.
+  vColor = gl_Color * gl_Position.w;
   vTex0 = gl_MultiTexCoord0.xy;
   vTex1 = gl_MultiTexCoord1.xy;
 
@@ -62,5 +63,8 @@ void main(){
 
   float fogRange = max(uFarClip - uFogStart, 0.001);
   float fogLinear = clamp((uFarClip - distanceFromCamera) / fogRange, 0.0, 1.0);
-  vFog = fogLinear;
+  vFog = fogLinear * gl_Position.w;
+  vLighting *= gl_Position.w;
+  vSpecular *= gl_Position.w;
+  vMaterialReflection *= gl_Position.w;
 }

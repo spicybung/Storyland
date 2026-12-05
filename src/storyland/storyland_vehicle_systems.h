@@ -1,7 +1,7 @@
 #pragma once
 #include "src/storyland/storyland_script_object.h"
-#include "src/re/reVCS/world/storyland_vcs_rope_object.h"
-#include "src/re/reVCS/runtime/storyland_vcs_mission_garage.h"
+#include "src/re/reVCS/world/RopeObject.h"
+#include "src/re/reVCS/runtime/MissionGarage.h"
 
 enum class StorylandBetaVehicleBomb : uint8_t { Timed=1, Ignition=2 };
 
@@ -225,18 +225,48 @@ inline bool storylandNativeRopeDefinition(const std::vector<uint8_t>& game,int32
     hook=model;return model!=UINT16_MAX;
 }
 
+inline int storylandVehicleExplosionType(bool vcs, int nativeType, int handlingClass = -1) {
+    if (vcs) {
+        if (nativeType == 1 || nativeType == 2) return 5;
+        if (nativeType == 4 || nativeType == 5) return 6;
+    } else {
+        if (handlingClass == 3 || handlingClass == 5) return 6;
+        if (nativeType == 1 || nativeType == 6) return 5;
+    }
+    return 3;
+}
+
 inline bool storylandExplodeScriptVehicle(StorylandMissionEnvironment& world,int32_t handle,
-    std::string& error) {
+    std::string& error,bool vcs) {
     auto found=world.missionVehicles.find(handle);
-    if(found==world.missionVehicles.end()||found->second.deleted||found->second.wrecked)return true;
+    if(found==world.missionVehicles.end()||found->second.deleted||found->second.wrecked||
+        !found->second.canBeDamaged)return true;
     auto& vehicle=found->second;
     const int nativeType=world.vehicleNativeType?world.vehicleNativeType(handle):0;
-    const int explosionType=nativeType==1||nativeType==2?5:nativeType==4||nativeType==5?6:3;
-    if(!storylandAddScriptExplosion(world,explosionType,{vehicle.x,vehicle.y,vehicle.z},error,
-        {StorylandMissionEnvironment::DamageSourceKind::Vehicle,handle}))return false;
+    const int handlingClass=world.vehicleHandlingClass?world.vehicleHandlingClass(handle):-1;
+    const int explosionType=storylandVehicleExplosionType(vcs,nativeType,handlingClass);
+    std::array<float,3> position{vehicle.x,vehicle.y,vehicle.z};
+    std::array<float,16> frame{};
+    if(world.vehicleWorldMatrix&&world.vehicleWorldMatrix(handle,frame)&&
+        std::isfinite(frame[12])&&std::isfinite(frame[13])&&std::isfinite(frame[14]))
+        position={frame[12],frame[13],frame[14]};
+    bool emitted=false;
+    if(!storylandAddScriptExplosion(world,explosionType,position,error,
+        {StorylandMissionEnvironment::DamageSourceKind::Vehicle,handle},&emitted))return false;
+    if(!emitted) {
+        if(world.wreckMissionVehicleWithoutExplosion)
+            world.wreckMissionVehicleWithoutExplosion(handle);
+        for(auto& entry:world.missionCharacters) {
+            auto& character=entry.second;
+            if(character.vehicle==handle&&!character.attached) {
+                character.health=0;character.alive=false;character.walkingToTarget=false;
+            }
+        }
+    }
     vehicle.health=0;vehicle.healthChangedByScript=true;vehicle.alive=false;vehicle.wrecked=true;
+    vehicle.scriptStatus=5;vehicle.engineOn=false;vehicle.drivingToTarget=false;
+    vehicle.aiActive=false;vehicle.siren=false;vehicle.taxiLight=false;vehicle.alarmMilliseconds=0;
     storylandClearVehicleBomb(vehicle);
-    vehicle.speed=0;vehicle.velocity={};vehicle.velocityChangedByScript=true;
     if(world.remoteVehicle==handle)world.remoteVehicle=-1;
     return true;
 }
@@ -414,36 +444,11 @@ inline bool storylandAdvanceGarages(StorylandMissionEnvironment& world,float sec
         const int import=storylandImportGarageIndex(garage.type,vcs);
         const bool service=garage.type>=2&&garage.type<=5;
         if(!vcs&&!service&&garage.targetVehicle<0&&import<0)continue;
-        const auto failedBinding=[&](const std::string& reason) {
-            if(error)*error="Native VCS mission garage "+std::to_string(garage.handle)+": "+reason;
-            return false;
-        };
-        if(vcs&&garage.type==1&&garage.state==0) {
-            if(!garage.locked&&world.inVehicle&&garage.targetVehicle>=0&&
-                world.occupiedMissionVehicle==garage.targetVehicle) {
-                const auto target=world.missionVehicles.find(garage.targetVehicle);
-                if(target!=world.missionVehicles.end()&&!target->second.deleted) {
-                    std::array<float,16> matrix{};
-                    if(!world.vehicleWorldMatrix||!world.vehicleWorldMatrix(garage.targetVehicle,matrix)||
-                        !std::isfinite(matrix[12])||!std::isfinite(matrix[13]))
-                        return failedBinding("the occupied target has no valid native entity matrix.");
-                    if(storylandVcsMissionGarageCanOpen(garage.locked,world.inVehicle,
-                        garage.targetVehicle,world.occupiedMissionVehicle,garage.bounds,
-                        {matrix[12],matrix[13],matrix[14]}))garage.state=3;
-                }
-            }
-            continue;
-        }
-        StorylandMissionEnvironment::LcsGarageDoorState missionDoor;
-        const bool nativeMissionMotion=vcs&&garage.type==1&&(garage.state==2||garage.state==3);
-        if(nativeMissionMotion) {
-            std::string bindingError;
-            if(!world.prepareLcsGarageDoors||!world.prepareLcsGarageDoors(garage,missionDoor,bindingError))
-                return failedBinding(bindingError.empty()?"the original door placement binding is unavailable.":bindingError);
-            if(!std::isfinite(missionDoor.height)||missionDoor.height<=0||
-                !std::isfinite(missionDoor.position))
-                return failedBinding("the original door travel is invalid.");
-        }
+        const auto vcsStep = vcs ? storylandAdvanceVcsMissionGarage(world,garage,dt,error) :
+            StorylandVcsMissionGarageStep::NotHandled;
+        if(vcsStep==StorylandVcsMissionGarageStep::Error)return false;
+        if(vcsStep==StorylandVcsMissionGarageStep::Skip)continue;
+        const bool nativeMissionMotion=vcsStep==StorylandVcsMissionGarageStep::Continue;
         if(!vcs&&!world.lcsGarageDoors.count(garage.handle)&&world.prepareLcsGarageDoors) {
             StorylandMissionEnvironment::LcsGarageDoorState prepared;
             std::string error;
@@ -464,18 +469,11 @@ inline bool storylandAdvanceGarages(StorylandMissionEnvironment& world,float sec
         if(garage.locked&&garage.state==1)garage.state=2;
         if(service&&!garage.locked&&garage.serviceVehicle<0&&garage.state==0&&
             storylandGarageContainsPoint(garage,{world.x,world.y,world.z},10))garage.state=3;
-        if(!nativeMotion&&garage.state==3) {
-            garage.doorPosition=nativeMissionMotion?
-                storylandVcsMissionGarageDoorPosition(missionDoor.position,missionDoor.height,
-                    dt*50.0f,garage.swingDoor,true)/missionDoor.height:
-                std::min(1.0f,garage.doorPosition+dt*.5f);
+        if(!nativeMotion&&!nativeMissionMotion&&garage.state==3) {
+            garage.doorPosition=std::min(1.0f,garage.doorPosition+dt*.5f);
             if(garage.doorPosition>=1)garage.state=1;
-            if(nativeMissionMotion)continue;
-        } else if(!nativeMotion&&garage.state==2) {
-            garage.doorPosition=nativeMissionMotion?
-                storylandVcsMissionGarageDoorPosition(missionDoor.position,missionDoor.height,
-                    dt*50.0f,garage.swingDoor,false)/missionDoor.height:
-                std::max(0.0f,garage.doorPosition-dt*.5f);
+        } else if(!nativeMotion&&!nativeMissionMotion&&garage.state==2) {
+            garage.doorPosition=std::max(0.0f,garage.doorPosition-dt*.5f);
             if(garage.doorPosition<=0) {
                 garage.state=0;
                 if(garage.serviceVehicle>=0&&garage.serviceUntil)
@@ -529,7 +527,8 @@ inline bool storylandAdvanceGarages(StorylandMissionEnvironment& world,float sec
                     if(!car.canRespray) {garage.serviceUntil=0;garage.state=3;syncDoor();continue;}
                     if(!world.freeResprays)world.money=std::max(0,world.money-100);
                     car.health=car.maximumHealth;car.healthChangedByScript=true;car.wrecked=false;car.alive=true;
-                    car.tyreStatus={};car.doorDamage={};car.panelDamage={};car.lightDamage={};
+                    car.tyreStatus={};car.tyresChangedByScript=true;car.burstTyreForcesMask=0;
+                    car.doorDamage={};car.panelDamage={};car.lightDamage={};
                     car.doorOpenRatios={};car.doorsChangedByScript=true;car.visiblyDamaged=false;
                     car.extinguishRequested=true;
                     const int sets=world.vehicleColorSetCount?world.vehicleColorSetCount(garage.serviceVehicle,false):0;

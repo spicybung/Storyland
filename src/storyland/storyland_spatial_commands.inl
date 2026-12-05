@@ -1,3 +1,8 @@
+bool storylandVcsMeasuredStopped(const std::function<bool(int32_t,bool&)>& measure, int32_t handle) {
+    bool stopped = false;
+    return measure && measure(handle, stopped) && stopped;
+}
+
 int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverted, std::string& error) {
     const auto definition = vm.opcodeDefinitions.find(command);
     if (definition == vm.opcodeDefinitions.end()) return 0;
@@ -16,7 +21,8 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
     if (subject != "player" && subject != "char" && subject != "car" && subject != "object") return 0;
     if (!vm.vcs && command == 0x00FA) subject = "player";
     std::string target;
-    if (locate) {
+    const size_t dimensions = three ? 3 : 2;
+    if (locate && (!vm.vcs || definition->second.first == int(dimensions + 3))) {
         const std::string prefix = name.substr(0, name.size() - 3);
         for (const char* kind : {"char", "car", "object"}) {
             const std::string suffix = std::string("_") + kind;
@@ -24,7 +30,9 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
                 prefix != "locate_" + std::string(kind) && prefix != "locate_stopped_" + std::string(kind)) target = kind;
         }
     }
-    const size_t dimensions = three ? 3 : 2;
+    const bool vcsEntityQuery = vm.vcs && (subject == "char" || subject == "car");
+    const bool vcsCoordinateLocate = vm.vcs && ((command >= 0x0080 && command <= 0x0085) ||
+        (command >= 0x0089 && command <= 0x008E));
     const size_t expected = target.empty() ? dimensions * 2 + 2 : dimensions + 3;
     if (definition->second.first != int(expected)) return 0;
     if (!vm.environment) { error = "Spatial query requires a live mission environment."; return -1; }
@@ -52,6 +60,11 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
             result.point = {world.x, world.y, world.z};
             result.speed = world.speed;
             result.inVehicle = world.inVehicle;
+            if (vm.vcs && result.inVehicle) {
+                result.inVehicle = !world.activeVcsCharacterAttachment(handle) && !world.playerExitVehicleRequested;
+                if (result.inVehicle && world.occupiedMissionVehicle >= 0)
+                    return vehiclePosition(world.occupiedMissionVehicle, result);
+            }
             return true;
         }
         if (kind == "car") return vehiclePosition(handle, result);
@@ -59,7 +72,8 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
             const auto character = world.missionCharacters.find(handle);
             if (character == world.missionCharacters.end()) return false;
             const auto& ped = character->second;
-            if (ped.vehicle >= 0) return vehiclePosition(ped.vehicle, result);
+            if (ped.vehicle >= 0 && (!vm.vcs || (!ped.attached && !world.vcsCharacterExitingVehicle(handle))))
+                return vehiclePosition(ped.vehicle, result);
             result.point = {ped.x, ped.y, ped.z};
             result.speed = ped.movementSpeed;
             return true;
@@ -75,6 +89,8 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
     EntityPosition source, destination;
     if (!resolve(subject, values[0].bits, source) ||
         (!target.empty() && !resolve(target, values[1].bits, destination))) {
+        // PSP 061B00 and PS2 256EEC leave the conditional accumulator untouched.
+        if (vcsCoordinateLocate && values[0].bits != 0 && !world.missionCharacters.count(values[0].bits)) return 1;
         error = "Spatial query references an unknown entity.";
         return -1;
     }
@@ -93,16 +109,34 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
         error="Character locate requires its native model collision origin.";
         return -1;
     }
+    std::array<float,3> queryCenter = destination.point;
+    if (target.empty()) {
+        for (size_t axis = 0; axis < dimensions; ++axis) queryCenter[axis] = operandFloat(values[axis + 1]);
+    }
+    if (vcsCoordinateLocate && three && (queryCenter[2] == -100.0f || queryCenter[2] <= -250.0f)) {
+        if (!world.groundHeightAt) { error = "Coordinate locate requires the native ground height."; return -1; }
+        float ground = 20.0f;
+        if (!world.groundHeightAt({queryCenter[0],queryCenter[1],1000.0f}, ground)) ground = 20.0f;
+        queryCenter[2] = ground;
+    }
     bool matches = true;
     double normalizedDistance = 0;
-    const bool sphere = values[expected - 1].bits != 0;
+    const bool drawMarker = values[expected - 1].bits != 0;
+    const bool sphere = drawMarker && !vcsEntityQuery;
     for (size_t axis = 0; axis < dimensions; ++axis) {
         const float point = source.point[axis];
-        const float first = target.empty() ? operandFloat(values[axis + 1]) : destination.point[axis];
+        const float first = queryCenter[axis];
         const float second = operandFloat(values[axis + (target.empty() ? dimensions + 1 : 2)]);
         if (!std::isfinite(point) || !std::isfinite(first) || !std::isfinite(second)) {
             error = "Spatial query contains a non-finite coordinate.";
             return -1;
+        }
+        // PSP 061A64 and its area/entity-relative counterparts compare axes independently.
+        if (vcsEntityQuery) {
+            const float minimum = locate ? first - second : std::min(first,second);
+            const float maximum = locate ? first + second : std::max(first,second);
+            matches = matches && point >= minimum && point <= maximum;
+            continue;
         }
         const double center = locate ? double(first) : (double(first) + second) * 0.5;
         const double radius = locate ? std::fabs(double(second)) : std::fabs(double(first) - second) * 0.5;
@@ -116,25 +150,26 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
         if (name.find("_in_car_") != std::string::npos) matches = matches && source.inVehicle;
     }
     if (name.find("stopped_") != std::string::npos) {
-        if (!std::isfinite(source.speed)) { error = "Spatial query has a non-finite speed."; return -1; }
-        matches = matches && std::fabs(source.speed) < 0.01f;
+        if (vcsEntityQuery) {
+            const auto& measure = subject == "char" ? world.nativeCharacterStopped : world.nativeVehicleStopped;
+            matches = matches && storylandVcsMeasuredStopped(measure, values[0].bits);
+        } else {
+            if (!std::isfinite(source.speed)) { error = "Spatial query has a non-finite speed."; return -1; }
+            matches = matches && std::fabs(source.speed) < 0.01f;
+        }
     }
-    // The last operand on a native LOCATE command is not just a query
-    // modifier: when enabled, SCM also places the mission's destination
-    // marker.  Keep this driven by the active script instruction rather
-    // than creating a permanent entity when the condition becomes true.
-    if (sphere && locate && (subject == "player" ||
+    // The script refreshes this marker while the destination is active.
+    if (drawMarker && locate && (subject == "player" ||
         (subject == "char" && values[0].bits == (vm.vcs ? 0 : 1)))) {
         StorylandMissionEnvironment::ScriptCheckpoint marker;
         const auto destinationCoordinates = [&]() -> std::array<float,3> {
-            if (!target.empty()) return destination.point;
-            std::array<float,3> point{operandFloat(values[1]), operandFloat(values[2]), world.z};
-            if (three) {
-                point[2] = operandFloat(values[3]);
-            } else if (world.groundHeightAt) {
+            if (three || (!vcsEntityQuery && !target.empty())) return queryCenter;
+            std::array<float,3> point{queryCenter[0], queryCenter[1], world.z};
+            if (world.groundHeightAt) {
                 float height = 0;
                 if (world.groundHeightAt({point[0], point[1], 1000}, height) && std::isfinite(height))
-                    point[2] = height + 0.6f;
+                    point[2] = height + (vcsEntityQuery ? 2.0f : 0.6f);
+                else if (vcsEntityQuery) point[2] = 22.0f;
             }
             return point;
         }();
@@ -157,11 +192,6 @@ int executeSpatialCommand(StorylandMissionVm& vm, uint16_t command, bool inverte
                 world.frameScriptCheckpoints[key] = marker;
         }
     }
-    if (inverted) matches = !matches;
-    if (vm.conditionCount) {
-        vm.condition = vm.conditionOr ? vm.condition || matches : vm.condition && matches;
-        --vm.conditionCount;
-    } else vm.condition = matches;
-    vm.conditionValid = true;
+    updateScmCondition(vm, matches, inverted);
     return 1;
 }

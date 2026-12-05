@@ -1,5 +1,6 @@
 #pragma once
 #include "src/leeds/leeds_native_world.h"
+#include "src/storyland/storyland_melee_data.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -8,8 +9,9 @@
 
 enum class StorylandPlayerReaction : uint8_t {
     None, EvadeDive, CarGesture, GrabStart, GrabHold, GrabWalk,
-    GrabJab, GrabKnee, GrabShove, GrabRelease, RearGrabStart,
-    RearGrabHold, RearGrabKnee, RearGrabRelease, RearGrabNeckBreak, RearGrabNeckBreakEnd
+    GrabJab, GrabStomachPunch, GrabWindup, GrabHeavyPunch, GrabShove, GrabRelease, RearGrabStart,
+    RearGrabHold, RearGrabJabHigh, RearGrabJabLow, RearGrabKnee, RearGrabRelease,
+    RearGrabNeckBreak, RearGrabNeckBreakEnd
 };
 
 enum class StorylandReactionTargetKind : uint8_t { None, Ambient, Mission };
@@ -37,6 +39,7 @@ struct StorylandPlayerReactionBindings {
     // Local forward, right and up displacement from the actual root track.
     std::function<StorylandNativePoint(int32_t, int32_t, float, float)> rootDelta;
     std::function<bool(int32_t, int32_t, uint16_t&)> associationFlags;
+    std::function<StorylandNativeFightMove(uint32_t)> fightMove;
 };
 
 struct StorylandPlayerReactionContext {
@@ -52,6 +55,7 @@ struct StorylandPlayerReactionContext {
 struct StorylandPlayerReactionInput {
     bool jump = false, interact = false, fire = false, target = false;
     bool forward = false, grab = false, cancel = false;
+    bool pcControls = false, chargeStrike = false, quickStrike = false, bodyStrike = false;
 };
 
 struct StorylandPlayerReactionPose {
@@ -69,10 +73,14 @@ struct StorylandPlayerReactionState {
     uint8_t evadeFrames = 0, temper = 50;
     bool temperInitialized = false, gesturePending = false, vcs = true;
     bool jumpHeld = false, interactHeld = false, fireHeld = false, grabHeld = false;
+    bool chargeHeld = false, quickStrikeHeld = false, bodyStrikeHeld = false;
     bool latchedGrip = false, snapAfterGrab = false;
     bool contactApplied = false, scriptForcedDive = false;
     float elapsed = 0, duration = 0, victimDuration = 0, contactAt = -1, heading = 0;
     float playerHealth = 0, gripDistance = 0, playerAnimationDuration = 0;
+    float playbackSpeed = 1, contactDamage = -1, contactWindowStart = 0, blendRate = 8;
+    int32_t playerAnimation = -1, victimAnimation = -1;
+    StorylandPlayerReaction queuedAction = StorylandPlayerReaction::None;
 
     bool active() const { return action != StorylandPlayerReaction::None; }
     bool scriptedDive() const { return action == StorylandPlayerReaction::EvadeDive && scriptForcedDive; }
@@ -86,6 +94,7 @@ struct StorylandPlayerReactionResult {
     bool ownsMovement = false, consumeJump = false, consumeInteract = false;
     bool consumeFire = false, damageContact = false, fatalContact = false;
     bool releasedTarget = false;
+    float damage = -1;
     StorylandNativePoint displacement, victimDisplacement;
     StorylandPlayerReactionPose playerPose, victimPose;
 };
@@ -117,6 +126,8 @@ struct StorylandPlayTestRuntime;
 struct StorylandPlayTestInput;
 void storylandUpdatePlayerCombatControls(StorylandPlayTestRuntime& runtime,
     const StorylandPlayTestInput& input, bool aiming);
+StorylandNativeFightMove storylandPlayerNativePairedMove(const StorylandPlayTestRuntime& runtime,
+    uint32_t entry);
 int32_t storylandPlayerWeaponManualAimMode(const StorylandPlayTestRuntime& runtime,
     int32_t weapon);
 bool storylandEqualizerUsesNormalAim(const StorylandPlayTestRuntime& runtime);

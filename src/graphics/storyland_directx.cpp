@@ -2,18 +2,26 @@
 #define STORYLAND_DIRECTX_IMPLEMENTATION
 #include "src/graphics/storyland_directx.h"
 #include "src/graphics/storyland_directx_depth.h"
+#include "src/graphics/storyland_renderer_preferences.h"
 #include "src/graphics/storyland_vehicle_environment.h"
 #include "src/storyland/storyland_screen_droplets.h"
+#include "src/graphics/storyland_ultra_droplet_geometry.h"
 #include "src/graphics/storyland_texture_upload.h"
 #include "src/graphics/storyland_underwater.h"
-#include "src/re/reVCS/render/storyland_vcs_psp_lighting.h"
+#include "src/re/reVCS/render/PSPLighting.h"
+#include "src/re/reVCS/render/PSPTextureLOD.h"
+#include "src/re/reVCS/render/PS2CloudShader.h"
 #include "src/shaders/storyland_aero_water_dx.h"
-#include "src/re/reVCS/shaders/storyland_vcs_psp_dx.h"
+#include "src/shaders/storyland_aero_ultrahigh_dx.h"
+#include "src/re/reVCS/shaders/PSPDX.h"
 #include "src/shaders/storyland_ps2_dx.h"
 #include "src/shaders/storyland_ps2_postfx_dx.h"
 #include "src/shaders/storyland_fxaa_dx.h"
+#include "src/shaders/storyland_ultra_droplet_dx.h"
+#include "src/shaders/storyland_directx9_shader_source.h"
 #include <d3d9.h>
 #include <d3dcompiler.h>
+#include "src/graphics/storyland_d3d_compiler.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
@@ -43,6 +51,10 @@ struct State {
     std::set<GLenum> enabled;
     GLenum matrixMode=GL_MODELVIEW,depthFunc=GL_LESS,src=GL_ONE,dst=GL_ZERO,alphaFunc=GL_ALWAYS;
     GLenum polygon=GL_FILL,cull=GL_BACK,frontFace=GL_CCW,shade=GL_SMOOTH,texEnv=GL_MODULATE,fogMode=GL_EXP;
+    GLenum stencilFunc=GL_ALWAYS,stencilFail=GL_KEEP,stencilDepthFail=GL_KEEP,stencilDepthPass=GL_KEEP;
+    GLuint stencilReadMask=~0u,stencilWriteMask=~0u;
+    GLint stencilReference=0,stencilClear=0;
+    std::array<bool,4> colorWrite{true,true,true,true};
     bool depthWrite=true; float alphaRef=0,point=1,line=1,offset=0,offsetFactor=0,fogStart=0,fogEnd=1;
     std::array<int,4> viewport{0,0,1,1},scissor{0,0,1,1};
     std::array<float,4> clear{0,0,0,0},fog{0,0,0,0},ambient{.2f,.2f,.2f,1},lightDiffuse{1,1,1,1},lightPosition{0,0,1,0};
@@ -71,7 +83,7 @@ struct Glyph { GLuint texture=0; int width=0,height=0,advance=0,originX=0,origin
 struct Shader {
     IDirect3DVertexShader9* vertex=nullptr;
     IDirect3DPixelShader9* pixel=nullptr;
-    bool attempted=false,psp=false,ps2=false;
+    bool attempted=false,psp=false,lcsPsp=false,ps2=false;
 };
 IDirect3D9* api=nullptr;
 IDirect3DDevice9* device=nullptr;
@@ -79,6 +91,8 @@ IDirect3DTexture9* blurHistory=nullptr;
 bool blurHistoryReady=false;
 IDirect3DTexture9* screenDropletCapture=nullptr;
 IDirect3DTexture9* screenDropletMask=nullptr;
+IDirect3DPixelShader9* screenDropletUltraShader=nullptr;
+bool screenDropletUltraAttempted=false;
 StorylandScreenDropletPlayback screenDropletPlayback;
 StorylandUnderwaterFrame underwaterFrame;
 IDirect3DTexture9* underwaterSceneTexture=nullptr;
@@ -99,6 +113,7 @@ IDirect3DTexture9* fxaaSceneTexture=nullptr;
 IDirect3DPixelShader9* fxaaPixelShader=nullptr;
 void releaseFxaa() {release(fxaaSceneTexture);release(fxaaPixelShader);}
 D3DPRESENT_PARAMETERS presentParameters{};
+bool presentationIntervalChanged=false;
 HWND window=nullptr;
 HDC currentDeviceContext=nullptr;
 bool chosen=false,current=false,inScene=false;
@@ -111,11 +126,17 @@ std::array<std::vector<Matrix>,3> matrices;
 std::map<GLuint,Texture> textures;
 std::map<GLuint,Glyph> glyphs;
 std::array<Shader,10> shaders;
-std::array<Shader,5> pspShaders;
+std::array<Shader,5> pspShaders, lcsPspShaders;
 std::array<Shader,10> ps2Shaders;
 Shader aeroWaterShader;
+Shader aeroUltraHighShader;
+Shader ps2CloudShader;
+Shader* ps2CloudPreviousSurface=nullptr;
+bool ps2CloudPreviousUsesTexture=false;
+GLuint ps2CloudPreviousDualTexture=0;
+bool ps2CloudActive=false;
 IDirect3DTexture9* waterReactionTexture=nullptr;
-std::array<float,40> aeroWaterConstants{};
+std::array<float,48> aeroWaterConstants{};
 Shader* surface=nullptr;
 bool surfaceUsesTexture=false;
 std::array<float,140> constants{};
@@ -160,6 +181,20 @@ DWORD color(float r,float g,float b,float a=1) {
     return D3DCOLOR_ARGB(byte(a),byte(r),byte(g),byte(b));
 }
 D3DCMPFUNC comparison(GLenum v) { return D3DCMPFUNC(D3DCMP_NEVER+std::clamp(int(v)-int(GL_NEVER),0,7)); }
+D3DSTENCILOP stencilOperation(GLenum operation) {
+    switch(operation) {
+    case GL_ZERO:return D3DSTENCILOP_ZERO;
+    case GL_REPLACE:return D3DSTENCILOP_REPLACE;
+    case GL_INCR:return D3DSTENCILOP_INCRSAT;
+    case GL_DECR:return D3DSTENCILOP_DECRSAT;
+    case GL_INVERT:return D3DSTENCILOP_INVERT;
+    default:return D3DSTENCILOP_KEEP;
+    }
+}
+bool validStencilOperation(GLenum operation) {
+    return operation==GL_KEEP||operation==GL_ZERO||operation==GL_REPLACE||
+        operation==GL_INCR||operation==GL_DECR||operation==GL_INVERT;
+}
 D3DCULL cullMode(GLenum face,GLenum frontFace) {
     // The Direct3D viewport reverses the OpenGL window Y direction.
     const bool clockwise=(face==GL_FRONT)==(frontFace==GL_CCW);
@@ -183,7 +218,8 @@ bool ready() {
     if(hr==D3DERR_DEVICELOST) return false;
     RECT rect{};GetClientRect(window,&rect);
     const UINT w=UINT(std::max(1L,rect.right)),h=UINT(std::max(1L,rect.bottom));
-    if(hr==D3DERR_DEVICENOTRESET||w!=presentParameters.BackBufferWidth||h!=presentParameters.BackBufferHeight) {
+    if(hr==D3DERR_DEVICENOTRESET||w!=presentParameters.BackBufferWidth||h!=presentParameters.BackBufferHeight||
+        presentationIntervalChanged) {
         endScene();
         device->SetTexture(0,nullptr);
         device->SetTexture(1,nullptr);
@@ -198,6 +234,7 @@ bool ready() {
         hr=device->Reset(&presentParameters);
         if(hr==D3DERR_DEVICELOST) return false;
         check(hr,"Direct3D Reset");
+        presentationIntervalChanged=false;
     } else check(hr,"Direct3D device status");
     if(!inScene) {check(device->BeginScene(),"Direct3D BeginScene");inScene=true;}
     return true;
@@ -226,6 +263,19 @@ void applyState() {
     rs(D3DRS_MULTISAMPLEANTIALIAS,enabled(0x809D));
     rs(D3DRS_SCISSORTESTENABLE,enabled(GL_SCISSOR_TEST));
     rs(D3DRS_ZENABLE,enabled(GL_DEPTH_TEST));rs(D3DRS_ZWRITEENABLE,state.depthWrite);rs(D3DRS_ZFUNC,comparison(state.depthFunc));
+    rs(D3DRS_COLORWRITEENABLE,(state.colorWrite[0]?D3DCOLORWRITEENABLE_RED:0)|
+        (state.colorWrite[1]?D3DCOLORWRITEENABLE_GREEN:0)|
+        (state.colorWrite[2]?D3DCOLORWRITEENABLE_BLUE:0)|
+        (state.colorWrite[3]?D3DCOLORWRITEENABLE_ALPHA:0));
+    rs(D3DRS_STENCILENABLE,enabled(GL_STENCIL_TEST)&&currentDepthHasStencil());
+    rs(D3DRS_TWOSIDEDSTENCILMODE,FALSE);
+    rs(D3DRS_STENCILFUNC,comparison(state.stencilFunc));
+    rs(D3DRS_STENCILREF,DWORD(std::clamp(state.stencilReference,0,255)));
+    rs(D3DRS_STENCILMASK,state.stencilReadMask);
+    rs(D3DRS_STENCILWRITEMASK,state.stencilWriteMask);
+    rs(D3DRS_STENCILFAIL,stencilOperation(state.stencilFail));
+    rs(D3DRS_STENCILZFAIL,stencilOperation(state.stencilDepthFail));
+    rs(D3DRS_STENCILPASS,stencilOperation(state.stencilDepthPass));
     rs(D3DRS_ALPHABLENDENABLE,enabled(GL_BLEND));rs(D3DRS_SRCBLEND,blend(state.src));rs(D3DRS_DESTBLEND,blend(state.dst));
     rs(D3DRS_ALPHATESTENABLE,enabled(GL_ALPHA_TEST));rs(D3DRS_ALPHAFUNC,comparison(state.alphaFunc));rs(D3DRS_ALPHAREF,DWORD(std::clamp(state.alphaRef,0.f,1.f)*255.f));
     rs(D3DRS_CULLMODE,enabled(GL_CULL_FACE)?cullMode(state.cull,state.frontFace):D3DCULL_NONE);
@@ -273,7 +323,8 @@ void applyState() {
     device->SetTexture(0,textured?it->second.object:nullptr);
     if(textured) {
         auto& t=it->second;
-        const bool qualityWorld=graphicsQualityTarget&&surface&&!surface->psp&&surface!=&aeroWaterShader;
+        const bool qualityWorld=graphicsQualityTarget&&surface&&!surface->psp&&!surface->lcsPsp&&
+            surface!=&aeroWaterShader&&surface!=&ps2CloudShader;
         const DWORD anisotropy=qualityWorld?DWORD(storylandRequestedAnisotropy(graphicsQuality,true,maximumAnisotropy())):1;
         device->SetSamplerState(0,D3DSAMP_MINFILTER,qualityWorld?(anisotropy>1?D3DTEXF_ANISOTROPIC:D3DTEXF_LINEAR):textureMinificationFilter(t));
         device->SetSamplerState(0,D3DSAMP_MAGFILTER,qualityWorld?D3DTEXF_LINEAR:(t.magFilter==GL_NEAREST?D3DTEXF_POINT:D3DTEXF_LINEAR));
@@ -291,13 +342,15 @@ void applyState() {
     }
     device->SetFVF(vertexFormat);
     const auto secondary=textures.find(surfaceDualTexture);
-    IDirect3DTexture9* second=surface&&secondary!=textures.end()?secondary->second.object:nullptr;
+    IDirect3DTexture9* second=surface&&surface!=&ps2CloudShader&&secondary!=textures.end()?
+        secondary->second.object:nullptr;
     if(surface==&aeroWaterShader)second=waterReactionTexture;
     device->SetTexture(1,second);
     if(second) {
-        const bool pspSecondary=surface&&surface->psp&&secondary!=textures.end();
-        const bool qualitySecondary=graphicsQualityTarget&&surface&&!surface->psp&&
-            surface!=&aeroWaterShader&&secondary!=textures.end()&&surfaceDualTexture!=environmentTexture;
+        const bool pspSecondary=surface&&(surface->psp||surface->lcsPsp)&&secondary!=textures.end();
+        const bool qualitySecondary=graphicsQualityTarget&&surface&&!surface->psp&&!surface->lcsPsp&&
+            surface!=&aeroWaterShader&&surface!=&ps2CloudShader&&
+            secondary!=textures.end()&&surfaceDualTexture!=environmentTexture;
         const DWORD anisotropy=qualitySecondary?DWORD(storylandRequestedAnisotropy(
             graphicsQuality,true,maximumAnisotropy())):1;
         device->SetSamplerState(1,D3DSAMP_MINFILTER,qualitySecondary?
@@ -321,6 +374,9 @@ void applyState() {
         std::copy(mv.begin(),mv.end(),constants.begin());std::copy(mvp.begin(),mvp.end(),constants.begin()+16);
         constants[46]=textured&&surfaceUsesTexture?1.f:0.f;constants[50]=state.alphaRef;constants[51]=enabled(GL_ALPHA_TEST)?1.f:0.f;
         if(surface->psp) {
+            const auto rasterScale=storylandPspTextureRasterScale(int(viewport.Width),int(viewport.Height));
+            constants[62]=rasterScale[0];
+            constants[63]=rasterScale[1];
             D3DSURFACE_DESC description{};
             constants[76]=constants[77]=constants[78]=0.0f;
             if(textured&&surfaceUsesTexture&&SUCCEEDED(it->second.object->GetLevelDesc(0,&description))) {
@@ -334,12 +390,12 @@ void applyState() {
                 constants[117]=float(description.Height);
             }
         }
-        const UINT constantCount=surface->ps2?35:surface->psp?30:19;
+        const UINT constantCount=(surface->ps2||surface->lcsPsp||surface==&aeroUltraHighShader)?35:surface->psp?30:19;
         device->SetVertexShaderConstantF(0,constants.data(),constantCount);
         device->SetPixelShaderConstantF(0,constants.data(),constantCount);
         if(surface==&aeroWaterShader) {
-            device->SetVertexShaderConstantF(14,aeroWaterConstants.data(),10);
-            device->SetPixelShaderConstantF(14,aeroWaterConstants.data(),10);
+            device->SetVertexShaderConstantF(14,aeroWaterConstants.data(),12);
+            device->SetPixelShaderConstantF(14,aeroWaterConstants.data(),12);
         }
     }
 }
@@ -371,70 +427,42 @@ void shutdown() {
     releaseVehicleEnvironmentCapture();
     if(device) {endScene();device->SetTexture(0,nullptr);device->SetVertexShader(nullptr);device->SetPixelShader(nullptr);}
     release(blurHistory);blurHistoryReady=false;
-    release(screenDropletCapture);release(screenDropletMask);screenDropletPlayback.reset();
+    release(screenDropletCapture);release(screenDropletMask);release(screenDropletUltraShader);
+    screenDropletUltraAttempted=false;screenDropletPlayback.reset();
     releaseUnderwater();
     releasePs2PostEffects();
     releaseFxaa();
     for(auto& t:textures) release(t.second.object);
     textures.clear();glyphs.clear();
     for(auto& s:shaders){release(s.vertex);release(s.pixel);s={};}
+    for(auto& s:lcsPspShaders){release(s.vertex);release(s.pixel);s={};}
     for(auto& s:pspShaders){release(s.vertex);release(s.pixel);s={};}
     for(auto& s:ps2Shaders){release(s.vertex);release(s.pixel);s={};}
     release(aeroWaterShader.vertex);release(aeroWaterShader.pixel);aeroWaterShader={};
+    release(aeroUltraHighShader.vertex);release(aeroUltraHighShader.pixel);aeroUltraHighShader={};
+    release(ps2CloudShader.vertex);release(ps2CloudShader.pixel);ps2CloudShader={};
+    ps2CloudPreviousSurface=nullptr;ps2CloudPreviousUsesTexture=false;
+    ps2CloudPreviousDualTexture=0;ps2CloudActive=false;
     release(waterReactionTexture);surface=nullptr;
     release(device);release(api);window=nullptr;current=false;currentDeviceContext=nullptr;
+    presentationIntervalChanged=false;
     vertices.clear();expanded.clear();attributes.clear();clients.clear();
-}
-void replaceAll(std::string& s,const std::string& from,const std::string& to) {
-    size_t p=0;while((p=s.find(from,p))!=std::string::npos){s.replace(p,from.size(),to);p+=to.size();}
 }
 bool compileSurface(Shader& shader,bool vcs,StorylandShaderKind kind,int consoleProfile=-1) {
     if(shader.attempted)return shader.vertex&&shader.pixel;
     shader.attempted=true;
     shader.psp=consoleProfile==3;
+    shader.lcsPsp=consoleProfile==1;
     shader.ps2=consoleProfile==0||consoleProfile==2;
     std::string source;
-    if(shader.psp) {
-        source=storylandVcsPspShaderSource(kind);
-    } else if(shader.ps2) {
-        source=storylandPs2ShaderSource(consoleProfile==2,kind);
-    } else {
-        source=storylandStoriesHlslSource(vcs,kind);
-        const auto start=source.find("cbuffer StoriesFrame"),end=source.find("struct VertexInput");
-        if(start==std::string::npos||end==std::string::npos)return false;
-        source.replace(start,end-start,R"HLSL(
-row_major float4x4 modelView : register(c0);
-row_major float4x4 modelViewProjection : register(c4);
-float4 ambientColor : register(c8);
-float4 directionalColor : register(c9);
-float4 fogColor : register(c10);
-float4 frameParameters : register(c11);
-float4 surfaceParameters : register(c12);
-float4 sunDirection : register(c13);
-float4 dualParameters : register(c14);
-float4 environmentParameters : register(c15);
-float4 environmentViewRight : register(c16);
-float4 environmentViewUp : register(c17);
-float4 environmentViewBack : register(c18);
-#define fogStart frameParameters.x
-#define farClip frameParameters.y
-#define useTexture frameParameters.z
-#define renderMode frameParameters.w
-#define prelightMode surfaceParameters.x
-#define prelightScale surfaceParameters.y
-#define alphaReference surfaceParameters.z
-#define alphaTest surfaceParameters.w
-sampler2D diffuseSampler : register(s0);
-sampler2D environmentSampler : register(s1);
-        )HLSL");
-        replaceAll(source,"SV_POSITION","POSITION");replaceAll(source,"SV_TARGET","COLOR0");
-        replaceAll(source,"diffuseTexture.Sample(diffuseSampler, input.uv)","tex2D(diffuseSampler, input.uv)");
-        replaceAll(source,"environmentTexture.Sample(environmentSampler, secondaryUv)","tex2D(environmentSampler, secondaryUv)");
+    if(!storylandDirectX9ShaderSource(vcs,kind,consoleProfile,source)) {
+        diagnostic="Could not prepare the DirectX 9 shader source.";
+        return false;
     }
     ID3DBlob *vs=nullptr,*ps=nullptr,*errors=nullptr;
-    HRESULT hr=D3DCompile(source.data(),source.size(),"Storyland surface",nullptr,nullptr,"VSMain","vs_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors);
+    HRESULT hr=storylandD3DCompile(source.data(),source.size(),"Storyland surface",nullptr,nullptr,"VSMain","vs_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors);
     if(FAILED(hr)){diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):"DirectX vertex shader compilation failed";release(errors);return false;}release(errors);
-    hr=D3DCompile(source.data(),source.size(),"Storyland surface",nullptr,nullptr,"PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors);
+    hr=storylandD3DCompile(source.data(),source.size(),"Storyland surface",nullptr,nullptr,"PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors);
     if(FAILED(hr)){diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):"DirectX pixel shader compilation failed";release(errors);release(vs);return false;}release(errors);
     hr=device->CreateVertexShader(static_cast<const DWORD*>(vs->GetBufferPointer()),&shader.vertex);
     if(SUCCEEDED(hr))hr=device->CreatePixelShader(static_cast<const DWORD*>(ps->GetBufferPointer()),&shader.pixel);
@@ -442,21 +470,94 @@ sampler2D environmentSampler : register(s1);
     if(FAILED(hr)){release(shader.vertex);release(shader.pixel);diagnostic="DirectX shader creation failed";return false;}
     return true;
 }
+bool compileAeroUltraHigh() {
+    if(aeroUltraHighShader.attempted)return aeroUltraHighShader.vertex&&aeroUltraHighShader.pixel;
+    aeroUltraHighShader.attempted=true;
+    ID3DBlob *vertex=nullptr,*pixel=nullptr,*errors=nullptr;
+    const size_t sourceSize=std::strlen(StorylandAeroUltraHighHlsl);
+    HRESULT hr=storylandD3DCompile(StorylandAeroUltraHighHlsl,sourceSize,"Aero Ultra High",nullptr,nullptr,
+        "VSMain","vs_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vertex,&errors);
+    release(errors);
+    if(SUCCEEDED(hr)) {
+        hr=storylandD3DCompile(StorylandAeroUltraHighHlsl,sourceSize,"Aero Ultra High",nullptr,nullptr,
+            "PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&pixel,&errors);
+        release(errors);
+    }
+    if(SUCCEEDED(hr))hr=device->CreateVertexShader(static_cast<const DWORD*>(vertex->GetBufferPointer()),&aeroUltraHighShader.vertex);
+    if(SUCCEEDED(hr))hr=device->CreatePixelShader(static_cast<const DWORD*>(pixel->GetBufferPointer()),&aeroUltraHighShader.pixel);
+    release(vertex);release(pixel);
+    if(FAILED(hr)) {
+        release(aeroUltraHighShader.vertex);release(aeroUltraHighShader.pixel);
+        return false;
+    }
+    return true;
+}
+bool compileUltraDroplet() {
+    if(screenDropletUltraAttempted)return screenDropletUltraShader!=nullptr;
+    screenDropletUltraAttempted=true;
+    if(!device)return false;
+    ID3DBlob *code=nullptr,*errors=nullptr;
+    const size_t length=std::strlen(StorylandUltraDropletHlsl);
+    HRESULT hr=storylandD3DCompile(StorylandUltraDropletHlsl,length,"Ultra water droplets",
+        nullptr,nullptr,"PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+    release(errors);
+    if(SUCCEEDED(hr)&&code)
+        hr=device->CreatePixelShader(static_cast<const DWORD*>(code->GetBufferPointer()),
+            &screenDropletUltraShader);
+    release(code);
+    if(FAILED(hr))release(screenDropletUltraShader);
+    return screenDropletUltraShader!=nullptr;
+}
 }
 bool active(){return device!=nullptr;}
+void setUnlimitedPresentation(bool enabled) {
+    if(!device)return;
+    const UINT interval=enabled?D3DPRESENT_INTERVAL_IMMEDIATE:D3DPRESENT_INTERVAL_ONE;
+    if(presentParameters.PresentationInterval!=interval) {
+        presentParameters.PresentationInterval=interval;
+        presentationIntervalChanged=true;
+    }
+}
 bool requested(){return chosen;}
 const std::string& error(){return diagnostic;}
+int savedRenderer() {
+    DWORD renderer=0,size=sizeof(renderer);
+    return RegGetValueW(HKEY_CURRENT_USER,L"Software\\Reigns Studios\\Storyland",L"Renderer",
+        RRF_RT_REG_DWORD,nullptr,&renderer,&size)==ERROR_SUCCESS&&renderer==1?1:0;
+}
+bool saveRenderer(int renderer) {
+    if(renderer<0||renderer>1)return false;
+    HKEY key=nullptr;
+    if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Reigns Studios\\Storyland",0,nullptr,0,
+        KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS)return false;
+    const DWORD value=DWORD(renderer);
+    const bool saved=RegSetValueExW(key,L"Renderer",0,REG_DWORD,
+        reinterpret_cast<const BYTE*>(&value),sizeof(value))==ERROR_SUCCESS;
+    RegCloseKey(key);return saved;
+}
 void selectFromCommandLine() {
-    wchar_t value[32]{};GetEnvironmentVariableW(L"STORYLAND_RENDERER",value,32);
-    chosen=_wcsicmp(value,L"directx")==0||_wcsicmp(value,L"d3d9")==0;
+    wchar_t value[32]{};
+    const DWORD length=GetEnvironmentVariableW(L"STORYLAND_RENDERER",value,32);
+    const std::wstring environment=length>0&&length<32 ? std::wstring(value,length) : std::wstring();
+    std::vector<std::wstring> arguments;
     int argc=0;LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    if(argv){for(int i=1;i<argc;++i){
-        if(_wcsicmp(argv[i],L"--renderer=directx")==0||_wcsicmp(argv[i],L"--renderer=d3d9")==0)chosen=true;
-        else if(_wcsicmp(argv[i],L"--renderer=opengl")==0)chosen=false;
-    }LocalFree(argv);}
+    if(argv) {
+        for(int i=1;i<argc;++i) arguments.emplace_back(argv[i]);
+        LocalFree(argv);
+    }
+    chosen=storylandSelectRenderer(savedRenderer(),environment,arguments)==1;
 }
 HGLRC wglCreateContext(HDC dc) {
-    window=WindowFromDC(dc);api=Direct3DCreate9(D3D_SDK_VERSION);
+    window=WindowFromDC(dc);
+    if(!storylandFindD3DCompiler()) {
+        chosen=false;
+        diagnostic="DirectX needs a D3D shader compiler (d3dcompiler_47, 46, or 43). "
+            "Install the Microsoft D3DCompiler update or place an official d3dcompiler_47.dll "
+            "beside Storyland.exe. Using OpenGL.";
+        MessageBoxA(window,diagnostic.c_str(),"Storyland renderer",MB_OK|MB_ICONWARNING);
+        return ::wglCreateContext(dc);
+    }
+    api=Direct3DCreate9(D3D_SDK_VERSION);
     HRESULT hr=E_FAIL;
     if(api) {
         RECT r{};GetClientRect(window,&r);presentParameters={};
@@ -605,18 +706,31 @@ sampler2D sceneTexture:register(s0);
 float4 parameters:register(c0);
 float4 colorGain:register(c1);
 float4 viewportUv:register(c2);
+float4 lavaFog:register(c3);
 float4 PSMain(float2 uv:TEXCOORD0):COLOR0 {
  float rasterY=uv.y*448.0,strip=floor(rasterY/24.0)*24.0;
  float wave=lerp(sin(strip*.04+parameters.x*1.5),sin((strip+24.0)*.04+parameters.x*1.5),frac(rasterY/24.0));
- uv.x=clamp(uv.x+wave*(4.0/640.0)*parameters.y,parameters.z*.5,1.0-parameters.z*.5);
+ float2 displacement=float2(wave*(4.0/640.0),0.0);
+ float moltenFlow=0.0;
+ if(lavaFog.a>0.0) {
+  float2 flow=uv*float2(7.0,5.0);
+  float first=sin(flow.x+1.2*sin(flow.y*.8-parameters.x*.24)+parameters.x*.18);
+  float second=cos(flow.y+sin(flow.x*.65+parameters.x*.16)-parameters.x*.21);
+  moltenFlow=.5+.5*first*second;
+  displacement=float2(first*.0035,second*.0025);
+ }
+ uv.x=clamp(uv.x+displacement.x*parameters.y,parameters.z*.5,1.0-parameters.z*.5);
+ uv.y=saturate(uv.y+displacement.y*parameters.y);
  float4 color=tex2D(sceneTexture,uv*viewportUv.xy+viewportUv.zw);
  color.rgb*=lerp(float3(1,1,1),colorGain.rgb,parameters.y);
  color.rgb*=parameters.w;
+ color.rgb=lerp(color.rgb,lavaFog.rgb,lavaFog.a*parameters.y);
+ if(lavaFog.a>0.0)color.rgb+=float3(.10,.017,.0015)*moltenFlow*parameters.y;
  return color;
 }
 )HLSL";
         ID3DBlob* code=nullptr;ID3DBlob* errors=nullptr;
-        record(D3DCompile(shader,std::strlen(shader),"SA underwater ripple",nullptr,nullptr,
+        record(storylandD3DCompile(shader,std::strlen(shader),"SA underwater ripple",nullptr,nullptr,
             "PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors));
         if(SUCCEEDED(result))record(device->CreatePixelShader(
             static_cast<const DWORD*>(code->GetBufferPointer()),&underwaterRippleShader));
@@ -657,6 +771,9 @@ float4 PSMain(float2 uv:TEXCOORD0):COLOR0 {
         const std::array<float,4> viewportUv{float(viewport.Width)/description.Width,float(viewport.Height)/description.Height,
             float(viewport.X)/description.Width,float(viewport.Y)/description.Height};
         record(device->SetPixelShaderConstantF(2,viewportUv.data(),1));
+        const std::array<float,4> lavaFog{settings.fogColor[0],settings.fogColor[1],settings.fogColor[2],
+            settings.lava?.48f:0.0f};
+        record(device->SetPixelShaderConstantF(3,lavaFog.data(),1));
         if(SUCCEEDED(result)){record(device->BeginScene());if(SUCCEEDED(result))inScene=true;}
         struct RippleVertex{float x,y,z,rhw,u,v;};
         const float left=float(viewport.X)-.5f,top=float(viewport.Y)-.5f;
@@ -676,7 +793,7 @@ float4 PSMain(float2 uv:TEXCOORD0):COLOR0 {
 
 void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial,
     std::uint32_t bloodSerial,float waterStrength,float bloodStrength,
-    const StorylandScreenDropletCamera& camera) {
+    const StorylandScreenDropletCamera& camera,bool lightweight) {
     if(!enabled||!device) {
         screenDropletPlayback.advance(false,gameSeconds,waterSerial,bloodSerial,
             waterStrength,bloodStrength,camera,1,1);
@@ -689,6 +806,7 @@ void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial
         waterStrength,bloodStrength,camera,width,height);
     const auto& simulation=screenDropletPlayback.simulation();
     if(simulation.count()==0)return;
+    const bool ultra=camera.ultraHigh&&!lightweight&&compileUltraDroplet();
 
     IDirect3DSurface9* source=nullptr;
     IDirect3DSurface9* target=nullptr;
@@ -696,17 +814,17 @@ void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial
     D3DSURFACE_DESC description{};
     HRESULT result=device->GetRenderTarget(0,&source);
     if(SUCCEEDED(result))result=source->GetDesc(&description);
-    if(SUCCEEDED(result)&&screenDropletCapture) {
+    if(!lightweight&&SUCCEEDED(result)&&screenDropletCapture) {
         D3DSURFACE_DESC currentDescription{};
         if(FAILED(screenDropletCapture->GetLevelDesc(0,&currentDescription))||
             currentDescription.Width!=description.Width||currentDescription.Height!=description.Height||
             currentDescription.Format!=description.Format)release(screenDropletCapture);
     }
-    if(SUCCEEDED(result)&&!screenDropletCapture)
+    if(!lightweight&&SUCCEEDED(result)&&!screenDropletCapture)
         result=device->CreateTexture(description.Width,description.Height,1,D3DUSAGE_RENDERTARGET,
             description.Format,D3DPOOL_DEFAULT,&screenDropletCapture,nullptr);
-    if(SUCCEEDED(result))result=screenDropletCapture->GetSurfaceLevel(0,&target);
-    if(SUCCEEDED(result)) {
+    if(!lightweight&&SUCCEEDED(result))result=screenDropletCapture->GetSurfaceLevel(0,&target);
+    if(!lightweight&&SUCCEEDED(result)) {
         endScene();
         result=device->StretchRect(source,nullptr,target,nullptr,D3DTEXF_NONE);
     }
@@ -756,8 +874,9 @@ void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial
         device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);
         device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
         device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
-        device->SetTexture(0,screenDropletMask);device->SetTexture(1,screenDropletCapture);
-        for(DWORD stage=0;stage<2;++stage) {
+        device->SetTexture(0,screenDropletMask);
+        device->SetTexture(1,lightweight?nullptr:screenDropletCapture);
+        for(DWORD stage=0;stage<(lightweight?1u:2u);++stage) {
             device->SetSamplerState(stage,D3DSAMP_MINFILTER,stage?D3DTEXF_LINEAR:D3DTEXF_POINT);
             device->SetSamplerState(stage,D3DSAMP_MAGFILTER,stage?D3DTEXF_LINEAR:D3DTEXF_POINT);
             device->SetSamplerState(stage,D3DSAMP_MIPFILTER,D3DTEXF_NONE);
@@ -772,25 +891,50 @@ void drawScreenDroplets(bool enabled,float gameSeconds,std::uint32_t waterSerial
             device->SetTextureStageState(stage,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);
             device->SetTextureStageState(stage,D3DTSS_ALPHAARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE);
         }
-        device->SetTextureStageState(2,D3DTSS_COLOROP,D3DTOP_DISABLE);
-        device->SetTextureStageState(2,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
+        const DWORD disabledStage=lightweight?1u:2u;
+        device->SetTextureStageState(disabledStage,D3DTSS_COLOROP,D3DTOP_DISABLE);
+        device->SetTextureStageState(disabledStage,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
         struct DropVertex {float x,y,z,rhw;DWORD tint;float maskU,maskV,sceneU,sceneV;};
-        std::vector<DropVertex> draws;draws.reserve(simulation.count()*6);
+        std::vector<DropVertex> draws,opticalDraws;
+        draws.reserve(simulation.count()*6);
+        if(ultra)opticalDraws.reserve(simulation.count()*6);
         constexpr int order[6]={0,1,2,2,3,0};
         for(const auto& drop:simulation.droplets())if(drop.active&&drop.color[3]) {
             const auto quad=storylandScreenDropletQuad(drop,width,height);
-            const DWORD tint=D3DCOLOR_ARGB(drop.color[3],drop.color[0],drop.color[1],drop.color[2]);
+            const auto color=storylandScreenDropletOverlayColor(drop);
+            const DWORD tint=lightweight?D3DCOLOR_COLORVALUE(color[0],color[1],color[2],color[3]):
+                D3DCOLOR_ARGB(drop.color[3],drop.color[0],drop.color[1],drop.color[2]);
+            const bool optical=ultra&&!drop.blood;
+            auto& batch=optical?opticalDraws:draws;
+            const auto append=[&](const StorylandScreenDropletVertex& vertex,DWORD vertexTint,
+                bool viewportSample) {
+                const float sampleU=viewportSample?vertex.x/float(width):vertex.sceneU;
+                const float sampleV=viewportSample?1.0f-vertex.y/float(height):vertex.sceneV;
+                batch.push_back({float(left)+vertex.x-.5f,float(top)+vertex.y-.5f,0,1,vertexTint,
+                    vertex.maskU,vertex.maskV,
+                    (float(left)+sampleU*width)/float(description.Width),
+                    (float(top)+(1.0f-sampleV)*height)/float(description.Height)});
+            };
+            std::array<StorylandScreenDropletVertex,4> trail{};
+            if(optical&&storylandUltraDropletTrailQuad(drop,width,height,trail)) {
+                const DWORD trailTint=D3DCOLOR_ARGB(unsigned(drop.color[3]*.48f),255,255,255);
+                for(int index:order)append(trail[std::size_t(index)],trailTint,true);
+            }
             for(int index:order) {
                 const auto& vertex=quad[std::size_t(index)];
-                draws.push_back({float(left)+vertex.x-.5f,float(top)+vertex.y-.5f,0,1,tint,
-                    vertex.maskU,vertex.maskV,
-                    (float(left)+vertex.sceneU*width)/float(description.Width),
-                    (float(top)+(1.0f-vertex.sceneV)*height)/float(description.Height)});
+                append(vertex,tint,optical);
             }
+        }
+        if(!opticalDraws.empty()) {
+            device->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX2);
+            result=device->SetPixelShader(screenDropletUltraShader);
+            if(SUCCEEDED(result))result=device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
+                UINT(opticalDraws.size()/3),opticalDraws.data(),sizeof(DropVertex));
+            device->SetPixelShader(nullptr);
         }
         if(!draws.empty()) {
             device->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX2);
-            result=device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(draws.size()/3),draws.data(),sizeof(DropVertex));
+            if(SUCCEEDED(result))result=device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(draws.size()/3),draws.data(),sizeof(DropVertex));
         }
         previous->Apply();
     }
@@ -840,27 +984,36 @@ bool captureFrame(std::vector<uint8_t>& rgba, int& width, int& height, std::stri
 bool beginSurface(bool vcs,StorylandShaderKind kind,bool texture,int mode,int prelight,
     const float* ambient,const float* directional,const float* fog,const float* sunDirectionValue,float start,float end,
     int consoleProfile,const float* cameraView,const float* consoleAmbient,
-    const float* consoleEmissive,float textureScale,float environmentStrength) {
+    const float* consoleEmissive,float textureScale,float environmentStrength,bool aeroUltra) {
     surface=nullptr;
     if(!device)return false;
     std::array<float,3> underwaterFog{};
-    if(vcs&&underwaterFrame.enabled&&underwaterFrame.immersion>0&&!environmentCaptureActive) {
+    if(underwaterFrame.enabled&&underwaterFrame.immersion>0&&!environmentCaptureActive) {
         const float amount=underwaterFrame.immersion;
-        start+=(std::min(start,5.0f)-start)*amount;
-        end+=(std::min(end,90.0f)-end)*amount;
+        start+=(std::min(start,underwaterFrame.fogStart)-start)*amount;
+        end+=(std::min(end,underwaterFrame.fogEnd)-end)*amount;
         for(unsigned axis=0;axis<3;++axis)underwaterFog[axis]=fog[axis]+(underwaterFrame.fogColor[axis]-fog[axis])*amount;
         fog=underwaterFog.data();
     }
     const bool ps2=consoleProfile==0||consoleProfile==2;
-    Shader& s=consoleProfile==3?pspShaders[size_t(kind)]:
+    Shader& s=consoleProfile==1?lcsPspShaders[size_t(kind)]:
+        consoleProfile==3?pspShaders[size_t(kind)]:
         ps2?ps2Shaders[(consoleProfile==2?5:0)+size_t(kind)]:shaders[(vcs?5:0)+size_t(kind)];
-    if(!compileSurface(s,vcs,kind,consoleProfile))throw std::runtime_error(diagnostic);
-    surface=&s;surfaceUsesTexture=texture;
+    const bool ultraSurface=aeroUltra&&consoleProfile<0&&
+        (kind==StorylandShaderKind::World||kind==StorylandShaderKind::Pedestrian)&&compileAeroUltraHigh();
+    if(!ultraSurface&&!compileSurface(s,vcs,kind,consoleProfile))throw std::runtime_error(diagnostic);
+    surface=ultraSurface?&aeroUltraHighShader:&s;surfaceUsesTexture=texture;
     surfaceDualTexture=0;constants[56]=0.0f;
+    constants[138]=0.0f;
     std::copy_n(ambient,3,constants.begin()+32);std::copy_n(directional,3,constants.begin()+36);std::copy_n(fog,3,constants.begin()+40);
     constants[44]=start;constants[45]=end;constants[46]=texture?1.f:0.f;constants[47]=float(mode);constants[48]=float(prelight);
     constants[49]=1.0f;
-    std::copy_n(sunDirectionValue,3,constants.begin()+52);constants[55]=0.0f;
+    if(ultraSurface&&cameraView) {
+        for(int axis=0;axis<3;++axis)
+            constants[52+axis]=cameraView[axis]*sunDirectionValue[0]+cameraView[4+axis]*sunDirectionValue[1]+
+                cameraView[8+axis]*sunDirectionValue[2];
+    } else std::copy_n(sunDirectionValue,3,constants.begin()+52);
+    constants[55]=0.0f;
     if(s.psp) {
         std::fill(constants.begin()+76,constants.end(),0.0f);
         std::copy_n(consoleAmbient?consoleAmbient:ambient,3,constants.begin()+80);
@@ -877,6 +1030,9 @@ bool beginSurface(bool vcs,StorylandShaderKind kind,bool texture,int mode,int pr
         const auto fogParameters=storylandPspFogParameters(end,start);
         constants[45]=fogParameters.farClip;
         constants[118]=fogParameters.slope;
+    } else if(s.lcsPsp) {
+        std::copy_n(consoleAmbient?consoleAmbient:ambient,3,constants.begin()+80);
+        std::copy_n(consoleEmissive?consoleEmissive:ambient,3,constants.begin()+84);
     } else if(s.ps2) {
         std::fill(constants.begin()+76,constants.end(),0.0f);
         std::fill(constants.begin()+76,constants.begin()+80,1.0f);
@@ -894,9 +1050,69 @@ bool beginSurface(bool vcs,StorylandShaderKind kind,bool texture,int mode,int pr
         constants[133]=1.0f;
         constants[134]=1.0f;
     }
+    if(ultraSurface) {
+        constants[132]=kind==StorylandShaderKind::Pedestrian?1.0f:0.0f;
+        constants[133]=0.0f;
+    }
     return true;
 }
 void endSurface(){surface=nullptr;surfaceDualTexture=0;}
+
+bool compilePs2CloudShader() {
+    if(ps2CloudShader.attempted)return ps2CloudShader.vertex&&ps2CloudShader.pixel;
+    ps2CloudShader.attempted=true;
+    ID3DBlob* vertex=nullptr;
+    ID3DBlob* fragment=nullptr;
+    ID3DBlob* errors=nullptr;
+    const auto size=std::strlen(StorylandVcsPs2CloudHlsl);
+    HRESULT hr=storylandD3DCompile(StorylandVcsPs2CloudHlsl,size,"Native PS2 clouds",nullptr,nullptr,
+        "VSMain","vs_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vertex,&errors);
+    if(FAILED(hr)) {
+        diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):
+            "Native PS2 cloud Direct3D vertex compilation failed";
+        release(errors);release(vertex);return false;
+    }
+    release(errors);
+    hr=storylandD3DCompile(StorylandVcsPs2CloudHlsl,size,"Native PS2 clouds",nullptr,nullptr,
+        "PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&fragment,&errors);
+    if(FAILED(hr)) {
+        diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):
+            "Native PS2 cloud Direct3D pixel compilation failed";
+        release(errors);release(vertex);release(fragment);return false;
+    }
+    release(errors);
+    hr=device->CreateVertexShader(static_cast<const DWORD*>(vertex->GetBufferPointer()),&ps2CloudShader.vertex);
+    if(SUCCEEDED(hr))hr=device->CreatePixelShader(static_cast<const DWORD*>(fragment->GetBufferPointer()),&ps2CloudShader.pixel);
+    release(vertex);release(fragment);
+    if(FAILED(hr)) {
+        diagnostic="Native PS2 cloud Direct3D shader creation failed";
+        release(ps2CloudShader.vertex);release(ps2CloudShader.pixel);return false;
+    }
+    return true;
+}
+
+bool beginPs2Clouds() {
+    if(!device||ps2CloudActive||!compilePs2CloudShader())return false;
+    ps2CloudPreviousSurface=surface;
+    ps2CloudPreviousUsesTexture=surfaceUsesTexture;
+    ps2CloudPreviousDualTexture=surfaceDualTexture;
+    surface=&ps2CloudShader;
+    surfaceUsesTexture=true;
+    surfaceDualTexture=0;
+    ps2CloudActive=true;
+    return true;
+}
+
+void endPs2Clouds() {
+    if(!ps2CloudActive)return;
+    surface=ps2CloudPreviousSurface;
+    surfaceUsesTexture=ps2CloudPreviousUsesTexture;
+    surfaceDualTexture=ps2CloudPreviousDualTexture;
+    ps2CloudPreviousSurface=nullptr;
+    ps2CloudPreviousUsesTexture=false;
+    ps2CloudPreviousDualTexture=0;
+    ps2CloudActive=false;
+}
 
 bool compileWaterShader() {
     if(aeroWaterShader.attempted)return aeroWaterShader.vertex&&aeroWaterShader.pixel;
@@ -905,7 +1121,7 @@ bool compileWaterShader() {
     ID3DBlob* fragment=nullptr;
     ID3DBlob* errors=nullptr;
     const auto size=std::strlen(StorylandAeroWaterHlsl);
-    HRESULT hr=D3DCompile(StorylandAeroWaterHlsl,size,"Aero water",nullptr,nullptr,
+    HRESULT hr=storylandD3DCompile(StorylandAeroWaterHlsl,size,"Aero water",nullptr,nullptr,
         "VSMain","vs_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vertex,&errors);
     if(FAILED(hr)) {
         diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):
@@ -913,7 +1129,7 @@ bool compileWaterShader() {
         release(errors);release(vertex);return false;
     }
     release(errors);
-    hr=D3DCompile(StorylandAeroWaterHlsl,size,"Aero water",nullptr,nullptr,
+    hr=storylandD3DCompile(StorylandAeroWaterHlsl,size,"Aero water",nullptr,nullptr,
         "PSMain","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&fragment,&errors);
     if(FAILED(hr)) {
         diagnostic=errors?std::string(static_cast<const char*>(errors->GetBufferPointer()),errors->GetBufferSize()):
@@ -971,10 +1187,13 @@ bool beginWater(const WaterSettings& settings) {
     aeroWaterConstants[32]=settings.reactionOriginX;
     aeroWaterConstants[33]=settings.reactionOriginY;
     aeroWaterConstants[34]=reactions?1.0f/std::max(.01f,settings.reactionExtent):0.0f;
-    aeroWaterConstants[35]=0;
+    aeroWaterConstants[35]=settings.ultraHigh?1.0f:0.0f;
     aeroWaterConstants[36]=settings.reactionWidth?1.0f/settings.reactionWidth:0;
     aeroWaterConstants[37]=settings.reactionHeight?1.0f/settings.reactionHeight:0;
-    aeroWaterConstants[38]=aeroWaterConstants[39]=0;
+    aeroWaterConstants[38]=settings.lava?1.0f:0.0f;
+    aeroWaterConstants[39]=settings.lavaUltra?1.0f:0.0f;
+    copyColor(10,settings.moonDirection,settings.moonVisibility);
+    copyColor(11,settings.moonColor,0);
     surface=&aeroWaterShader;
     surfaceUsesTexture=settings.textured;
     return true;
@@ -1089,6 +1308,9 @@ void setDualTexture(GLuint texture,int mode,float strength,const float* cameraVi
 void setSecondaryUv(float u,float v) {state.vertex.u1=u;state.vertex.v1=v;}
 
 void setMaterialEffect(float strength){constants[55]=std::isfinite(strength)?std::clamp(strength,0.f,1.f):0.f;}
+void setAeroCharacterMaterial(int material) {
+    if(surface==&aeroUltraHighShader)constants[133]=float(std::clamp(material,0,5));
+}
 void setPrelightScale(float scale) {
     constants[49]=std::isfinite(scale)&&scale>=0.0f?scale:1.0f;
 }
@@ -1100,6 +1322,13 @@ void setPspStripState(int lodMode,float lodSlope,float depthOffset) {
 }
 void setPspPrelitModel(bool prelit) {
     if(surface&&surface->psp)constants[87]=prelit?1.0f:0.0f;
+}
+void setPspChristmasGround(bool enabled) {
+    if(surface&&surface->psp)constants[119]=enabled?1.0f:0.0f;
+}
+void setChristmasSnowNeutralAmount(float amount) {
+    if(surface&&!surface->psp)
+        constants[138]=std::isfinite(amount)?std::clamp(amount,0.0f,1.0f):0.0f;
 }
 void setPspLocalLight(unsigned index,const float* eyeDirection,const float* color) {
     if(!surface||!surface->psp||index>=2)return;
@@ -1166,14 +1395,32 @@ void glDisable(GLenum cap){state.enabled.erase(cap);}
 void glEnableClientState(GLenum cap){client.enabled.insert(cap);}
 void glDisableClientState(GLenum cap){client.enabled.erase(cap);}
 void glClearColor(GLfloat r,GLfloat g,GLfloat b,GLfloat a){state.clear={r,g,b,a};}
+void glClearStencil(GLint value){state.stencilClear=value;}
+void glColorMask(GLboolean r,GLboolean g,GLboolean b,GLboolean a){
+    state.colorWrite={r!=GL_FALSE,g!=GL_FALSE,b!=GL_FALSE,a!=GL_FALSE};
+}
+void glStencilFunc(GLenum func,GLint reference,GLuint mask){
+    if(func<GL_NEVER||func>GL_ALWAYS){lastError=GL_INVALID_ENUM;return;}
+    state.stencilFunc=func;state.stencilReference=reference;state.stencilReadMask=mask;
+}
+void glStencilMask(GLuint mask){state.stencilWriteMask=mask;}
+void glStencilOp(GLenum fail,GLenum depthFail,GLenum depthPass){
+    if(!validStencilOperation(fail)||!validStencilOperation(depthFail)||!validStencilOperation(depthPass)){
+        lastError=GL_INVALID_ENUM;return;
+    }
+    state.stencilFail=fail;state.stencilDepthFail=depthFail;state.stencilDepthPass=depthPass;
+}
 void glClear(GLbitfield mask) {
     if(!ready())return;
     applyState();
     DWORD flags=0;
     if(mask&GL_COLOR_BUFFER_BIT)flags|=D3DCLEAR_TARGET;
     if(mask&GL_DEPTH_BUFFER_BIT)flags|=D3DCLEAR_ZBUFFER;
-    if((mask&GL_STENCIL_BUFFER_BIT)&&currentDepthHasStencil())
-        flags|=D3DCLEAR_STENCIL;
+    if((mask&GL_STENCIL_BUFFER_BIT)&&currentDepthHasStencil()) {
+        const GLuint writeMask=state.stencilWriteMask&0xffu;
+        if(writeMask==0xffu) flags|=D3DCLEAR_STENCIL;
+        else if(writeMask!=0) lastError=GL_INVALID_OPERATION;
+    }
     if(!flags)return;
     D3DRECT rect{};
     DWORD count=0;
@@ -1188,7 +1435,7 @@ void glClear(GLbitfield mask) {
         count=1;
     }
     check(device->Clear(count,count?&rect:nullptr,flags,
-        color(state.clear[0],state.clear[1],state.clear[2],state.clear[3]),1,0),
+        color(state.clear[0],state.clear[1],state.clear[2],state.clear[3]),1,DWORD(state.stencilClear)&0xffu),
         "Direct3D clear");
 }
 void glViewport(GLint x,GLint y,GLsizei w,GLsizei h){state.viewport={x,y,w,h};}

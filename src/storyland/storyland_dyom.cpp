@@ -1,6 +1,6 @@
 #include "src/storyland/storyland_dyom.h"
 #include "src/storyland/storyland_mission_vm.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_character_handles.h"
+#include "src/re/reVCS/peds/CharacterHandles.h"
 #include "src/storyland/storyland_atomic_io.h"
 #include "vendors/nlohmann/json.hpp"
 
@@ -178,7 +178,7 @@ struct NativeWriter {
         for (const auto& fixup : fixups) {
             const size_t destination = labels.at(fixup.label);
             if (destination == 0 || destination >= bytes.size() || destination > size_t(INT32_MAX))
-                throw std::runtime_error("Compiler produced an invalid native mission label.");
+                throw std::runtime_error("The mission could not be compiled because a script destination is invalid.");
             const uint32_t encoded = uint32_t(-int32_t(destination));
             for (unsigned index = 0; index < 4; ++index) bytes.at(fixup.offset + index) = uint8_t(encoded >> (index * 8));
         }
@@ -290,7 +290,7 @@ std::vector<StorylandDyomIssue> storylandValidateDyomProject(const StorylandDyom
         real(value.z, -10000, 10000, field + ".z");
         real(value.heading, -360000, 360000, field + ".heading");
     };
-    if (project.version != 1) issue("version", "Only project schema version 1 is supported.");
+    if (project.version != 1) issue("version", "Only project format version 1 is supported.");
     if (project.game != "VCS") issue("game", "DYOM supports VCS only.");
     text(project.title, 128, "title");
     if (project.title.empty()) issue("title", "A mission title is required to play.", true);
@@ -308,30 +308,30 @@ std::vector<StorylandDyomIssue> storylandValidateDyomProject(const StorylandDyom
     integer(project.weather, 0, 7, "weather");
     integer(project.reward, 0, 1000000, "reward");
     real(project.timeLimitSeconds, 0, 86400, "timeLimitSeconds");
-    if (project.entities.size() > maximumEntities) issue("entities", "At most 64 entities can be authored in one mission.");
-    if (project.objectives.size() > maximumObjectives) issue("objectives", "At most 256 objectives can be authored in one mission.");
+    if (project.entities.size() > maximumEntities) issue("entities", "A mission can contain up to 64 placed items.");
+    if (project.objectives.size() > maximumObjectives) issue("objectives", "A mission can contain up to 256 objectives.");
     if (project.objectives.empty()) issue("objectives", "Add at least one objective to play the mission.", true);
     std::map<std::string, const StorylandDyomEntity*> entities;
     size_t actorCount = 0, vehicleCount = 0;
     for (size_t index = 0; index < project.entities.size(); ++index) {
         const auto& entity = project.entities[index];
         const auto field = "entities[" + std::to_string(index) + "]";
-        if (!validIdentifier(entity.id)) issue(field + ".id", "Use 1..48 ASCII letters, digits, underscores or hyphens.");
-        if (!entities.emplace(entity.id, &entity).second) issue(field + ".id", "Entity IDs must be unique.");
+        if (!validIdentifier(entity.id)) issue(field + ".id", "Use 1 to 48 characters: A-Z, a-z, 0-9, underscores or hyphens.");
+        if (!entities.emplace(entity.id, &entity).second) issue(field + ".id", "Each placed item needs a different ID.");
         text(entity.name, 128, field + ".name");
-        if (std::string(storylandDyomEntityKindName(entity.kind)) == "unknown") issue(field + ".kind", "Unknown entity kind.");
+        if (std::string(storylandDyomEntityKindName(entity.kind)) == "unknown") issue(field + ".kind", "This item type is not supported.");
         if (entity.model < 0 || entity.model > 65535) issue(field + ".model", "Model IDs must be in 1..65535.");
-        else if (entity.model == 0) issue(field + ".model", "Choose a native model before playing.", true);
+        else if (entity.model == 0) issue(field + ".model", "Choose a game model before playing.", true);
         position(entity.position, field + ".position");
         integer(entity.health, 1, entity.kind == StorylandDyomEntityKind::Vehicle ? 10000 : 1000, field + ".health");
         integer(entity.weapon, 0, 255, field + ".weapon");
         integer(entity.ammunition, 0, 9999, field + ".ammunition");
         integer(entity.pedestrianType, 1, 21, field + ".pedestrianType");
-        if (std::string(storylandDyomActorBehaviorName(entity.behavior)) == "unknown") issue(field + ".behavior", "Unknown actor behavior.");
+        if (std::string(storylandDyomActorBehaviorName(entity.behavior)) == "unknown") issue(field + ".behavior", "This character behavior is not supported.");
         integer(entity.primaryColor, -1, 255, field + ".primaryColor");
         integer(entity.secondaryColor, -1, 255, field + ".secondaryColor");
         if ((entity.primaryColor < 0) != (entity.secondaryColor < 0))
-            issue(field, "Set both vehicle colors, or leave both at -1 for the native colors.");
+            issue(field, "Set both vehicle colors, or leave both at -1 for the game's default colors.");
         integer(entity.pickupType, 1, 23, field + ".pickupType");
         if (entity.kind == StorylandDyomEntityKind::Pickup && entity.pickupType != 2 && entity.pickupType != 3 &&
             entity.pickupType != 4 && entity.pickupType != 5 && entity.pickupType != 8 && entity.pickupType != 11)
@@ -339,15 +339,15 @@ std::vector<StorylandDyomIssue> storylandValidateDyomProject(const StorylandDyom
         if (entity.kind == StorylandDyomEntityKind::Actor) ++actorCount;
         if (entity.kind == StorylandDyomEntityKind::Vehicle) ++vehicleCount;
         if (entity.mustSurvive && entity.kind != StorylandDyomEntityKind::Actor && entity.kind != StorylandDyomEntityKind::Vehicle)
-            issue(field + ".mustSurvive", "Only actors and vehicles can be protected mission targets.");
+            issue(field + ".mustSurvive", "Only characters and vehicles can be required to survive.");
     }
-    if (actorCount > maximumActors) issue("entities", "At most 24 authored actors are supported.");
-    if (vehicleCount > maximumVehicles) issue("entities", "At most 16 authored vehicles are supported.");
+    if (actorCount > maximumActors) issue("entities", "A mission can contain up to 24 characters.");
+    if (vehicleCount > maximumVehicles) issue("entities", "A mission can contain up to 16 vehicles.");
     std::set<std::string> objectiveIds;
     for (size_t index = 0; index < project.objectives.size(); ++index) {
         const auto& objective = project.objectives[index];
         const auto field = "objectives[" + std::to_string(index) + "]";
-        if (!validIdentifier(objective.id)) issue(field + ".id", "Use 1..48 ASCII letters, digits, underscores or hyphens.");
+        if (!validIdentifier(objective.id)) issue(field + ".id", "Use 1 to 48 characters: A-Z, a-z, 0-9, underscores or hyphens.");
         if (!objectiveIds.insert(objective.id).second) issue(field + ".id", "Objective IDs must be unique.");
         text(objective.text, 2048, field + ".text");
         if (objective.text.empty()) issue(field + ".text", "Provide instructions for the player.", true);
@@ -361,19 +361,19 @@ std::vector<StorylandDyomIssue> storylandValidateDyomProject(const StorylandDyom
         if (timedObjective(objective.kind) && objective.timeLimitSeconds > 0 && objective.timeLimitSeconds < objective.durationSeconds)
             issue(field + ".timeLimitSeconds", "The time limit cannot expire before the required duration.");
         const bool allowsTarget = targetedObjective(objective.kind) || objective.kind == StorylandDyomObjectiveKind::ReachPointInVehicle;
-        if (!allowsTarget && !objective.target.empty()) issue(field + ".target", "This objective kind does not use an entity target.");
+        if (!allowsTarget && !objective.target.empty()) issue(field + ".target", "This type of objective does not need a target item.");
         if (targetedObjective(objective.kind) && objective.target.empty()) {
-            issue(field + ".target", "Choose the target entity before playing.", true);
+            issue(field + ".target", "Choose a target item before playing.", true);
             continue;
         }
         if (objective.target.empty()) continue;
         const auto target = entities.find(objective.target);
-        if (target == entities.end()) { issue(field + ".target", "The referenced entity does not exist.", true); continue; }
+        if (target == entities.end()) { issue(field + ".target", "The target item could not be found.", true); continue; }
         const auto expected = objective.kind == StorylandDyomObjectiveKind::DefeatActor ? StorylandDyomEntityKind::Actor :
             objective.kind == StorylandDyomObjectiveKind::CollectPickup ? StorylandDyomEntityKind::Pickup : StorylandDyomEntityKind::Vehicle;
         if (target->second->kind != expected) issue(field + ".target", "This objective requires a " + std::string(storylandDyomEntityKindName(expected)) + " target.", true);
         if (target->second->mustSurvive && (objective.kind == StorylandDyomObjectiveKind::DefeatActor || objective.kind == StorylandDyomObjectiveKind::DestroyVehicle))
-            issue(field + ".target", "A protected target cannot also be an elimination objective.", true);
+            issue(field + ".target", "An item required to survive cannot also be a target you must defeat or destroy.", true);
     }
     return issues;
 }
@@ -717,14 +717,14 @@ bool storylandStartDyomVcs(const StorylandDyomCompiled& compiled, StorylandMissi
     if (!std::isfinite(environment.hour) || environment.forcedWeather < -1 || environment.forcedWeather > 7 ||
         environment.nextMissionCharacterHandle <= 0 || environment.nextMissionVehicleHandle <= 0 ||
         environment.nextObjectHandle <= 0 || environment.nextPickupHandle <= 0) {
-        error = "DYOM requires an initialized native VCS play-test environment.";
+        error = "Open VCS and choose Play > Test before running this mission.";
         return false;
     }
     std::array<size_t, 4> counts{};
     for (const auto& binding : compiled.entities) {
         const size_t kind = size_t(binding.kind);
         if (kind >= counts.size() || binding.local < 1 || binding.local > maximumEntities) {
-            error = "DYOM compiled entity bindings are invalid.";
+            error = "The mission could not prepare its characters, vehicles and objects.";
             return false;
         }
         ++counts[kind];
@@ -736,7 +736,7 @@ bool storylandStartDyomVcs(const StorylandDyomCompiled& compiled, StorylandMissi
         int64_t(environment.nextMissionVehicleHandle) + int64_t(counts[1]) >= INT32_MAX ||
         int64_t(environment.nextObjectHandle) + int64_t(counts[2]) >= INT32_MAX ||
         int64_t(environment.nextPickupHandle) + int64_t(counts[3]) >= INT32_MAX) {
-        error = "The native entity pools do not have enough free slots for this DYOM mission.";
+        error = "The game has reached its limit for characters, vehicles or objects. Remove some before starting this mission.";
         return false;
     }
     for (const auto weapon : compiled.requiredWeapons) {
@@ -762,7 +762,7 @@ bool storylandAbortDyomVcs(const StorylandDyomCompiled& compiled, StorylandMissi
     error.clear();
     if (!mission.environment || !mission.vcs || mission.scriptBytes() != compiled.bytecode ||
         compiled.failureOffset >= compiled.bytecode.size() || compiled.cleanupOffset >= compiled.bytecode.size()) {
-        error = "This VM is not running the selected compiled DYOM mission.";
+        error = "The selected custom mission is not running.";
         return false;
     }
     if (mission.state == StorylandMissionState::Finished || mission.state == StorylandMissionState::Idle) return true;

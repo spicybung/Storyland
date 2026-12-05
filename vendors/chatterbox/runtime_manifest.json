@@ -17,32 +17,8 @@
         "renamed_paths": {
           ".gitignore": ".gitignore.upstream"
         },
-        "file_count": 66,
+        "file_count": 52,
         "files": [
-          {
-            "path": ".github/workflows/install_check.yml",
-            "bytes": 382,
-            "sha256": "68a0a1cb9836b962e2c56889696553800ed7f68cd107d42656b5766c18dfaa26",
-            "mode": 436
-          },
-          {
-            "path": ".gitignore.upstream",
-            "bytes": 623,
-            "sha256": "1b1f6f206c843d070c83ed01c2d2c8111faeb95c43de832087bfb3a1f0d47d30",
-            "mode": 436
-          },
-          {
-            "path": "Chatterbox-Multilingual.png",
-            "bytes": 724392,
-            "sha256": "cb7501958899a59986922ae399d5a9c92fffc16e6059ad7bd5046b76f5f85af2",
-            "mode": 436
-          },
-          {
-            "path": "Chatterbox-Turbo.jpg",
-            "bytes": 781306,
-            "sha256": "5d953d46b7d811dcc7f6ce6b67092db41c8a5e69c35fba9cb8e4cb657ddb19e1",
-            "mode": 436
-          },
           {
             "path": "LICENSE",
             "bytes": 1067,
@@ -50,70 +26,14 @@
             "mode": 436
           },
           {
-            "path": "README.md",
-            "bytes": 15885,
-            "sha256": "8e94dfd0a943d95dc2d24db51c71a6da2e3401563637409f26782e36a266b4ae",
-            "mode": 436
-          },
-          {
-            "path": "example_for_mac.py",
-            "bytes": 1011,
-            "sha256": "bd41e3fa1011555af14500f2970589a993bdf8ae07bfffe6593051f3b45dd35c",
-            "mode": 436
-          },
-          {
-            "path": "example_tts.py",
-            "bytes": 1391,
-            "sha256": "d0736f855d99c173977020fd9e5130d054465ae2117deaffaffde4de1aadcb4f",
-            "mode": 436
-          },
-          {
-            "path": "example_tts_nano.py",
-            "bytes": 754,
-            "sha256": "ae99bf2c4f8cd0275aaff6326831da26ba13b54ae198943d642bda33d49f76de",
-            "mode": 436
-          },
-          {
-            "path": "example_tts_turbo.py",
-            "bytes": 664,
-            "sha256": "4e2062e56140bd8113e22073026678e32572e2bd27b821491a0e7b8435a0a1b9",
-            "mode": 436
-          },
-          {
-            "path": "example_vc.py",
-            "bytes": 531,
-            "sha256": "bfd8aab938279acd86565cd792ed3133021c7637a9e4252a8f4cc627730b3b11",
-            "mode": 436
-          },
-          {
-            "path": "gradio_tts_app.py",
-            "bytes": 3216,
-            "sha256": "0176a9f4a2279f26947fc83719414f6b9a8e001bc34d70f9bec9534b64bb4422",
-            "mode": 436
-          },
-          {
-            "path": "gradio_tts_turbo_app.py",
-            "bytes": 5697,
-            "sha256": "e38e33e363783c1b43ed392d1470afc34d631f7f98e1a378b6671b80c5b515bd",
-            "mode": 436
-          },
-          {
-            "path": "gradio_vc_app.py",
-            "bytes": 702,
-            "sha256": "48a1d5c82017156b69b69a004ade78e74735a86ff18f253a9918deb53db85e48",
-            "mode": 436
-          },
-          {
-            "path": "multilingual_app.py",
-            "bytes": 14194,
-            "sha256": "b3ac8593363909f68d71a9cfe198094ce2e39a813f4733186413e46346aed0b3",
-            "mode": 436
-          },
-          {
             "path": "pyproject.toml",
             "bytes": 1328,
             "sha256": "e1aab210e1eb6023a694a05e92ae4cbb08efa9510d295401303e90eec41d594f",
-            "mode": 436
+            "mode": 436,
+            "bundled_override": {
+              "bytes": 1307,
+              "sha256": "b5f8f2d957ad333df6db7a7708434e438ef58beb12930bcee86eb41351038526"
+            }
           },
           {
             "path": "src/chatterbox/__init__.py",
@@ -415,7 +335,24 @@
             "sha256": "4093a7edf32b1174999b00a74b5b83de193763c65249b0d5288d5f45f3ac2d71",
             "mode": 436
           }
-        ]
+        ],
+        "upstream_inventory_file_count": 66,
+        "excluded_ancillary_files": [
+          ".github/workflows/install_check.yml",
+          ".gitignore.upstream",
+          "Chatterbox-Multilingual.png",
+          "Chatterbox-Turbo.jpg",
+          "example_for_mac.py",
+          "example_tts.py",
+          "example_tts_nano.py",
+          "example_tts_turbo.py",
+          "example_vc.py",
+          "gradio_tts_app.py",
+          "gradio_tts_turbo_app.py",
+          "gradio_vc_app.py",
+          "multilingual_app.py"
+        ],
+        "selection": "Runtime Python source, package metadata, local checkpoints and licenses included in Storyland."
       }
     },
     "perth": {
@@ -431,66 +368,12 @@
         "renamed_paths": {
           ".gitignore": ".gitignore.upstream"
         },
-        "file_count": 37,
+        "file_count": 26,
         "files": [
-          {
-            "path": ".github/workflows/perth.yaml",
-            "bytes": 2141,
-            "sha256": "4b470f454551a63282fbb0ed10145995fd4b1e6ad6b0e3a80366e8a0dfd2748f",
-            "mode": 436
-          },
-          {
-            "path": ".gitignore.upstream",
-            "bytes": 1449,
-            "sha256": "1e0a294f0e0a48f0dce5ab1b268d9b2276132de78988c9fa6a87823eee0a9e8a",
-            "mode": 436
-          },
-          {
-            "path": ".pre-commit-config.yaml",
-            "bytes": 254,
-            "sha256": "9d8dda198ff1fe1914b376732b949cb31cab316da936b490f028573447e450de",
-            "mode": 436
-          },
-          {
-            "path": ".python-version",
-            "bytes": 5,
-            "sha256": "7a41a41354ab8049091ef1a00253ca00567f5a1d3f9aef5502c0b4b5ce9ae707",
-            "mode": 436
-          },
           {
             "path": "LICENSE",
             "bytes": 1068,
             "sha256": "4543f6777abede354f09bc2ba6580bd475c364e7d6f39315bf9d315d033b48f4",
-            "mode": 436
-          },
-          {
-            "path": "README.md",
-            "bytes": 3613,
-            "sha256": "9a744dcb3f99f75e0e291b29845d6e9df1d462ccee59f1e71b3ce4f19a44f8c9",
-            "mode": 436
-          },
-          {
-            "path": "docs/api_reference.md",
-            "bytes": 5037,
-            "sha256": "994e421ebdc0c86458a4943fc5c9f126b84321c6bfde2be8c84b83da125e9627",
-            "mode": 436
-          },
-          {
-            "path": "docs/getting_started.md",
-            "bytes": 2011,
-            "sha256": "57a177138fcce37ab455826052949a6e0bb790ff1f915c978a7f1f3df648a415",
-            "mode": 436
-          },
-          {
-            "path": "examples/advanced/robustness_test.py",
-            "bytes": 7223,
-            "sha256": "c4d30f7d87cbb0e1df5d3dadb2f8dba147aac530b38af83f03d8f9ac9acf7427",
-            "mode": 436
-          },
-          {
-            "path": "examples/basic/watermark_audio.py",
-            "bytes": 2336,
-            "sha256": "3ec1c059e2bba1c13d7ee98ab03c23c7764296a8c207093a0ca1e58b2c05270f",
             "mode": 436
           },
           {
@@ -503,7 +386,11 @@
             "path": "pyproject.toml",
             "bytes": 2106,
             "sha256": "09655d2deecc8e8257e440640e7062169158be804121737608754e0cb1723ac1",
-            "mode": 436
+            "mode": 436,
+            "bundled_override": {
+              "bytes": 2042,
+              "sha256": "2a0857f60ac71c7042f6477f5b10ea3fc92f6ab00cb7d1e040870d46e09ed720"
+            }
           },
           {
             "path": "src/perth/__init__.py",
@@ -638,24 +525,26 @@
             "mode": 436
           },
           {
-            "path": "tests/pytest.ini",
-            "bytes": 113,
-            "sha256": "f30e64fc8941132b1a53668db27fc469be43d4dcd28bea2a7cd7cb660cb51c21",
-            "mode": 436
-          },
-          {
-            "path": "tests/test_basic.py",
-            "bytes": 3033,
-            "sha256": "acc3fa79f060375288afcd4778d59098abd15150d9dc772e9d69502b22a05eb7",
-            "mode": 436
-          },
-          {
             "path": "uv.lock",
             "bytes": 560151,
             "sha256": "493b145c2de5c13c923b8cef8922f521854f477cf6d022318ea8b1cf83ad3357",
             "mode": 436
           }
-        ]
+        ],
+        "upstream_inventory_file_count": 37,
+        "excluded_ancillary_files": [
+          ".github/workflows/perth.yaml",
+          ".gitignore.upstream",
+          ".pre-commit-config.yaml",
+          ".python-version",
+          "docs/api_reference.md",
+          "docs/getting_started.md",
+          "examples/advanced/robustness_test.py",
+          "examples/basic/watermark_audio.py",
+          "tests/pytest.ini",
+          "tests/test_basic.py"
+        ],
+        "selection": "Runtime Python source, package metadata, local checkpoints and licenses included in Storyland."
       }
     }
   },

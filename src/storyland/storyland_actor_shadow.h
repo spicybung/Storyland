@@ -1,5 +1,6 @@
 #pragma once
 #include "src/storyland/storyland_play_test_runtime.h"
+#include "src/storyland/storyland_cheat_visuals.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include <algorithm>
 #include <array>
@@ -18,6 +19,10 @@ struct StorylandActorShadowVertex {
     std::array<float,3> position{};
     std::array<float,2> uv{};
 };
+
+inline constexpr bool storylandActorShadowSpriteVisible(bool aeroUltra,bool pedestrian) {
+    return !aeroUltra||!pedestrian;
+}
 
 inline bool storylandActorShadowAxes(const StorylandActorShadow& shadow,
     std::array<float,2>& front,std::array<float,2>& side) {
@@ -82,6 +87,7 @@ void storylandVisitVehicleActorShadows(const StorylandPlayTestRuntime& runtime,
     const size_t count=std::min(runtime.vehicles.size(),actors.size());
     for(size_t i=0;i<count;++i) {
         const auto& vehicle=runtime.vehicles[i];const auto& actor=actors[i];
+        if(storylandCheatHideVehicle(runtime,vehicle,i))continue;
         if(!vehicle.visible||!vehicle.clumpVisible||!vehicle.renderAlpha||actor.water||vehicle.model>=assetCount)continue;
         if(vehicle.scriptHandle>=0) {
             const auto script=world.missionVehicles.find(vehicle.scriptHandle);

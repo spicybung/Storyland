@@ -38,9 +38,9 @@ struct StorylandPortableDtzEditor {
             return;
         }
         ImGui::TextUnformatted(session.vcs() ? "Vice City Stories - GAME.DTZ" : "Liberty City Stories - GAME.DTZ");
-        ImGui::TextWrapped("The numbers below are the original game handling and pedestrian stat values. Changes are saved into a new GAME.DTZ file.");
+        ImGui::TextWrapped("Edit vehicle handling and pedestrian stats below, then save a new GAME.DTZ file.");
         if (session.active()) ImGui::TextColored(ImVec4(1.0f, .7f, .3f, 1.0f),
-            "Stop Play Game / Play Test before editing or saving GAME.DTZ.");
+            "Stop the game before editing. You can save a copy while Test is running.");
         const char* categories[] = {"Car handling", "Pedestrian stats"};
         if (ImGui::Combo("Category", &category, categories, 2)) {
             selectedRecord = UINT32_MAX;
@@ -61,7 +61,7 @@ struct StorylandPortableDtzEditor {
             selectedRecord = records.begin()->first;
             selectedField = UINT32_MAX;
         }
-        if (ImGui::BeginCombo("Model / stat profile", records.at(selectedRecord).c_str())) {
+        if (ImGui::BeginCombo("Vehicle or pedestrian profile", records.at(selectedRecord).c_str())) {
             for (const auto& record : records) {
                 if (ImGui::Selectable(record.second.c_str(), selectedRecord == record.first)) {
                     selectedRecord = record.first;
@@ -70,7 +70,7 @@ struct StorylandPortableDtzEditor {
             }
             ImGui::EndCombo();
         }
-        ImGui::TextUnformatted("Field                                    Native value");
+        ImGui::TextUnformatted("Setting                                  Stored value");
         ImGui::BeginChild("##game-data-fields", ImVec2(0, 240), true);
         for (const auto& field : fields) {
             if (field.blockName != expected || field.rowIndex != selectedRecord) continue;
@@ -101,10 +101,10 @@ struct StorylandPortableDtzEditor {
                 ImGui::TextDisabled("Allowed: %.6g to %.6g", field.minimum, field.maximum);
             ImGui::BeginDisabled(session.active() || !field.editable);
             ImGui::InputText("Value", value.data(), value.size());
-            if (ImGui::Button("Apply field")) {
+            if (ImGui::Button("Apply change")) {
                 std::string report, error;
                 if (session.archive.patchDataField(editIndex, value.data(), report, error)) {
-                    status = "Applied to memory. Save GAME.DTZ to keep the change.";
+                    status = "Change applied. Save GAME.DTZ to keep it.";
                     selectedField = UINT32_MAX;
                     revision = session.archive.contentRevision();
                 } else status = error;
@@ -116,12 +116,18 @@ struct StorylandPortableDtzEditor {
             std::snprintf(outputPath.data(), outputPath.size(), "%s", filename.u8string().c_str());
         }
         ImGui::Separator();
-        ImGui::InputText("Output DTZ", outputPath.data(), outputPath.size());
-        ImGui::BeginDisabled(session.active() || outputPath[0] == 0);
+        ImGui::InputText("Save file", outputPath.data(), outputPath.size());
+        ImGui::BeginDisabled((session.active() && session.isPlayingGame()) || outputPath[0] == 0);
         if (ImGui::Button("Save GAME.DTZ As...")) {
             std::string error;
             const auto target = std::filesystem::u8path(outputPath.data());
-            if (session.archive.saveToFile(target.wstring(), true, error))
+            std::error_code pathError;
+            const auto source=std::filesystem::weakly_canonical(session.archive.sourcePath(),pathError);
+            pathError.clear();
+            const auto output=std::filesystem::weakly_canonical(target,pathError);
+            if(session.active()&&!pathError&&source==output)
+                status="Choose a different file name while Test is running.";
+            else if (session.archive.saveToFile(target.wstring(), true, error))
                 status = "Saved: " + target.u8string();
             else status = "GAME.DTZ save failed: " + error;
         }

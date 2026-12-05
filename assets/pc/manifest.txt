@@ -6,6 +6,16 @@ frontend/fronten_pc.xtx
 hud/blips.xtx
 hud/overlays.xtx
 hud/weapons.xtx
+lcs/hd_fonts.txd
+lcs/hd_hud.txd
+lcs/hd_world_signs.txd
+lcs/loading/loadsc0.txd
+lcs/loading/loadsc1.txd
+lcs/loading/loadsc2.txd
+lcs/loading/loadsc3.txd
+lcs/loading/splash1.txd
+lcs/loading/splash2.txd
+lcs/loading/splash3.txd
 particle.xtx
 pcbtns.xtx
 ps3btns.xtx

@@ -1,3 +1,5 @@
+#include "src/storyland/storyland_zombie_audio.h"
+
 static void clearStorylandPendingCharacterSpeech() {
     for(auto& state:gPlayTestSpeechStates) {
         state.queue.pending=StorylandNoCharacterSpeech;state.pendingAudioSample=-1;
@@ -5,6 +7,7 @@ static void clearStorylandPendingCharacterSpeech() {
     }
     for(auto& entry:gPlayTestMissionSpeechStates) {
         entry.second.queue.pending=StorylandNoCharacterSpeech;entry.second.pendingAudioSample=-1;
+        entry.second.lcsQueue.pending=StorylandLcsNoSpeechEvent;
     }
 }
 
@@ -27,13 +30,6 @@ static void ensureStorylandCharacterSpeechStorage() {
     }
     if(identities==gPlayTestSpeechIdentities&&missionIdentities==gPlayTestMissionSpeechIdentities&&
         gPlayTestSpeechStates.size()==required&&gPlayTestSpeechTickets.size()==required)return;
-    const auto conversationIdentity=[&](int index) {
-        return index>=0&&size_t(index)+1<gPlayTestSpeechIdentities.size()?
-            gPlayTestSpeechIdentities[size_t(index)+1]:uint64_t(0);
-    };
-    const uint64_t conversationA=conversationIdentity(gPlayTestConversationA);
-    const uint64_t conversationB=conversationIdentity(gPlayTestConversationB);
-    const uint64_t conversationSpeaker=conversationIdentity(gPlayTestConversationSpeaker);
     struct StoredSpeech {
         StorylandCharacterSpeechState state;
         std::shared_ptr<StorylandGameAudioTicket> ticket;
@@ -80,17 +76,27 @@ static void ensureStorylandCharacterSpeechStorage() {
     for(auto& entry:retained)if(entry.second.ticket)entry.second.ticket->cancelled=true;
     gPlayTestSpeechIdentities=std::move(identities);
     gPlayTestMissionSpeechIdentities=std::move(missionIdentities);
-    const auto conversationSlot=[&](uint64_t identity) {
-        if(!identity)return -1;
-        const auto found=std::find(gPlayTestSpeechIdentities.begin()+1,gPlayTestSpeechIdentities.end(),identity);
-        return found==gPlayTestSpeechIdentities.end()?-1:int(found-gPlayTestSpeechIdentities.begin())-1;
-    };
-    gPlayTestConversationA=conversationSlot(conversationA);
-    gPlayTestConversationB=conversationSlot(conversationB);
-    gPlayTestConversationSpeaker=conversationSlot(conversationSpeaker);
-    if(gPlayTestConversationA<0||gPlayTestConversationB<0||gPlayTestConversationSpeaker<0) {
-        gPlayTestConversationA=gPlayTestConversationB=gPlayTestConversationSpeaker=-1;
-        if(conversationA||conversationB)gPlayTestNextConversation=gPlayTestRuntime.elapsed+15;
+
+}
+
+static void interruptStorylandCharacterSpeech(uint64_t identity) {
+    if(!identity||identity==UINT64_MAX)return;
+    for(size_t index=0;index<gPlayTestSpeechIdentities.size();++index) {
+        if(gPlayTestSpeechIdentities[index]!=identity)continue;
+        if(index<gPlayTestSpeechStates.size())gPlayTestSpeechStates[index]={};
+        if(index<gPlayTestSpeechTickets.size()&&gPlayTestSpeechTickets[index]) {
+            gPlayTestSpeechTickets[index]->cancelled=true;
+            gPlayTestSpeechTickets[index].reset();
+        }
+    }
+    for(const auto& entry:gPlayTestMissionSpeechIdentities) {
+        if(entry.second!=identity)continue;
+        gPlayTestMissionSpeechStates.erase(entry.first);
+        const auto ticket=gPlayTestMissionSpeechTickets.find(entry.first);
+        if(ticket!=gPlayTestMissionSpeechTickets.end()) {
+            if(ticket->second)ticket->second->cancelled=true;
+            gPlayTestMissionSpeechTickets.erase(ticket);
+        }
     }
 }
 
@@ -102,10 +108,15 @@ static bool playStorylandNativeSpeech(int speaker,uint16_t event,uint64_t expect
     const auto actor=storylandResolveCharacterSpeechActor(gPlayTestRuntime,gPlayTestMissionEnvironment,
         gNativePedestrians,{gPlayerWorldX,gPlayerWorldY,gPlayerWorldZ},speaker,expectedIdentity);
     if(!actor.valid)return false;
+    if(storylandHalloweenZombieSpeaker(gPlayTestRuntime,actor.speaker))return false;
+    if(storylandCarjackSpeechEvent(gPlayTestMissionVm.vcs,event)&&(!actor.alive||
+        !gPlayTestMissionEnvironment.audioSubsystemEnabled||
+        (gPlayTestMissionVm.vcs&&gPlayTestMissionEnvironment.vcsAudioServiceSuppressed)))return false;
     auto& state=actor.mission?gPlayTestMissionSpeechStates[actor.handle]:
         gPlayTestSpeechStates[actor.player?0:size_t(actor.speaker)+1];
     if(!gPlayTestMissionVm.vcs) {
-        if(!actor.player)return false;
+        if((!actor.player&&!storylandLcsCarjackSpeechEvent(event))||
+            (storylandLcsCarjackSpeechEvent(event)&&gDtzArchive.isPsp()))return false;
         return storylandQueueLcsPlayerSpeech(state.lcsQueue,event,
             gPlayTestMissionEnvironment.gameMilliseconds,actor.position.z,gPlayTestCamera.eye.z,
             gPlayTestCharacterSpeechCamera.averageDisplacement,
@@ -129,7 +140,15 @@ static void serviceStorylandCharacterSpeech() {
         const auto actor=storylandResolveCharacterSpeechActor(gPlayTestRuntime,gPlayTestMissionEnvironment,
             gNativePedestrians,{gPlayerWorldX,gPlayerWorldY,gPlayerWorldZ},speaker);
         if(!actor.valid)return;
-        if(!gPlayTestMissionVm.vcs&&!actor.player)return;
+        if(storylandHalloweenZombieSpeaker(gPlayTestRuntime,speaker)) {
+            const size_t slot=size_t(speaker)+1;
+            if(slot<gPlayTestSpeechStates.size())gPlayTestSpeechStates[slot]={};
+            if(slot<gPlayTestSpeechTickets.size()&&gPlayTestSpeechTickets[slot]) {
+                gPlayTestSpeechTickets[slot]->cancelled=true;
+                gPlayTestSpeechTickets[slot].reset();
+            }
+            return;
+        }
         const bool burning=storylandCharacterHasActiveFire(gPlayTestRuntime,gPlayTestMissionEnvironment,
             gDtzArchive.nativeWorld(),actor);
         if(actor.mission&&!burning&&!gPlayTestMissionSpeechStates.count(actor.handle))return;
@@ -137,6 +156,15 @@ static void serviceStorylandCharacterSpeech() {
             gPlayTestSpeechStates[actor.player?0:size_t(speaker)+1];
         auto& ticket=actor.mission?gPlayTestMissionSpeechTickets[actor.handle]:
             gPlayTestSpeechTickets[actor.player?0:size_t(speaker)+1];
+        const uint16_t pendingEvent=state.pendingAudioSample>=0?state.pendingAudioEvent:
+            gPlayTestMissionVm.vcs?state.queue.pending:state.lcsQueue.pending;
+        if(!actor.alive&&storylandCarjackSpeechEvent(gPlayTestMissionVm.vcs,pendingEvent)) {
+            if(ticket)ticket->cancelled=true;
+            state.pendingAudioSample=-1;
+            state.queue.pending=StorylandNoCharacterSpeech;
+            state.lcsQueue.pending=StorylandLcsNoSpeechEvent;
+            return;
+        }
         if(state.pendingAudioSample>=0) {
             if(!ticket||ticket->failed||ticket->cancelled)state.pendingAudioSample=-1;
             else if(ticket->loaded&&!gPlayTestMissionEnvironment.vcsAudioServiceSuppressed) {
@@ -167,7 +195,8 @@ static void serviceStorylandCharacterSpeech() {
         if(admitted<0)return;
         if(!actor.enabled)return;
         const auto* range=gPlayTestMissionVm.vcs?storylandCharacterSpeechRange(actor,uint16_t(admitted)):
-            storylandLcsPlayerSpeechRange(uint16_t(admitted));
+            actor.player?storylandLcsPlayerSpeechRange(uint16_t(admitted)):
+                storylandLcsCarjackSpeechRange(actor.model,uint16_t(admitted));
         if(!range||!range->count)return;
         if(gPlayTestMissionVm.vcs&&actor.player&&!state.playerGate(uint16_t(admitted)))return;
         const float gain=actor.player?1.0f:std::clamp(1-std::hypot(actor.position.x-gPlayerWorldX,
@@ -193,9 +222,8 @@ static void serviceStorylandCharacterSpeech() {
         service(int(gPlayTestRuntime.pedestrians.size())+entry.first);
 }
 
-static void updateStorylandSpeechConversations() {
+static void updateStorylandSpeechTickets() {
     if(!gPlayTestMissionVm.vcs||!gPlayTestSpeechBank.empty())ensureStorylandCharacterSpeechStorage();
-    const float now=gPlayTestRuntime.elapsed;
     const bool paused=gPlayTestRuntime.paused||gPlayTestRuntime.pauseMenu||gPlayTestDebugMenuOpen;
     for(auto& ticket:gPlayTestSpeechTickets)if(ticket) {
         ticket->paused=paused;
@@ -207,17 +235,7 @@ static void updateStorylandSpeechConversations() {
     }
     if(!gPlayTestSpeechTickets.empty()&&gPlayTestSpeechTickets[0])
         gPlayTestSpeechTickets[0]->gain=gStorylandSfxVolume;
-    const auto calm=[&](int index) {
-        if(index<0||size_t(index)>=gNativePedestrians.size()||size_t(index)>=gPlayTestRuntime.pedestrians.size())return false;
-        const auto& ped=gPlayTestRuntime.pedestrians[size_t(index)];
-        return ped.health>0&&!ped.hostile&&!ped.water.active&&
-            (ped.state==StorylandPedState::Walk||ped.state==StorylandPedState::Idle);
-    };
     const auto separation=[](const auto& a,const auto& b) {return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);};
-    const auto finish=[&]() {
-        gPlayTestConversationA=gPlayTestConversationB=gPlayTestConversationSpeaker=-1;
-        gPlayTestNextConversation=now+15;
-    };
     for(size_t index=1;index<gPlayTestSpeechTickets.size();++index) {
         if(!gPlayTestSpeechTickets[index]||gPlayTestSpeechTickets[index]->finished||index-1>=gNativePedestrians.size())continue;
         const auto& position=gNativePedestrians[index-1].position;
@@ -238,41 +256,5 @@ static void updateStorylandSpeechConversations() {
         }
         ++it;
     }
-    if(!gPlayTestMissionVm.vcs||paused||gPlayTestCutsceneActive||
-        gPlayTestMissionEnvironment.cutscene.playing||gPlayTestSpeechBank.empty())return;
-    if(gPlayTestConversationA>=0) {
-        const int a=gPlayTestConversationA,b=gPlayTestConversationB;
-        if(!calm(a)||!calm(b)||now>gPlayTestConversationDeadline||
-            separation(gNativePedestrians[size_t(a)].position,gNativePedestrians[size_t(b)].position)>5) {finish();return;}
-        for(int index:{a,b}) {
-            auto& ped=gPlayTestRuntime.pedestrians[size_t(index)];ped.state=StorylandPedState::Idle;ped.timer=.4f;
-            auto& actor=gNativePedestrians[size_t(index)];
-            const auto& other=gNativePedestrians[size_t(index==a?b:a)].position;
-            actor.yaw=std::atan2(other.y-actor.position.y,other.x-actor.position.x)*57.2957795131f;
-        }
-        const auto& ticket=gPlayTestSpeechTickets[size_t(gPlayTestConversationSpeaker)+1];
-        if(ticket&&!ticket->finished)return;
-        if(gPlayTestConversationTurn>=3) {finish();return;}
-        const int reply=gPlayTestConversationSpeaker==a?b:a;
-        if(playStorylandNativeSpeech(reply,uint16_t(StorylandSpeechEvent::Chat))) {
-            gPlayTestConversationSpeaker=reply;++gPlayTestConversationTurn;
-        }
-        return;
-    }
-    if(now<gPlayTestNextConversation)return;
-    gPlayTestNextConversation=now+2;
-    for(size_t a=0;a<gNativePedestrians.size();++a)for(size_t b=a+1;b<gNativePedestrians.size();++b) {
-        if(!calm(int(a))||!calm(int(b)))continue;
-        const auto& first=gNativePedestrians[a].position;
-        const auto& second=gNativePedestrians[b].position;
-        const float gap=separation(first,second);
-        if(gap<1||gap>3.5f||separation(first,StorylandNativePoint{gPlayerWorldX,gPlayerWorldY,gPlayerWorldZ})>40)continue;
-        const auto* reply=storylandVcsSpeechRange(uint16_t(gPlayTestRuntime.pedestrians[b].stats.modelId),uint16_t(StorylandSpeechEvent::Chat),unsigned(b)%5);
-        if(!reply||!reply->count)continue;
-        auto origin=first,target=second;origin.z+=1.3f;target.z+=1.3f;
-        if(storylandTraceNativeSegment(gDtzArchive.nativeWorld(),origin,target)<.995f)continue;
-        if(!playStorylandNativeSpeech(int(a),uint16_t(StorylandSpeechEvent::Chat)))continue;
-        gPlayTestConversationA=int(a);gPlayTestConversationB=int(b);gPlayTestConversationSpeaker=int(a);
-        gPlayTestConversationTurn=1;gPlayTestConversationDeadline=now+15;return;
-    }
+
 }

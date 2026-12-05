@@ -1,6 +1,6 @@
 #include "src/storyland/storyland_save.h"
 #include "src/storyland/storyland_save_weapon_table.h"
-#include "src/re/reVCS/services/storyland_army_tolerance.h"
+#include "src/re/reVCS/services/ArmyTolerance.h"
 
 bool StorylandLinuxSession::captureCheckpoint(storyland_save::State& state, std::string& error) {
     if (!running || !playingGame || !program.active() || mission.scriptBytes().empty()) {
@@ -80,6 +80,8 @@ bool StorylandLinuxSession::restoreCheckpoint(storyland_save::State state, std::
         return false;
     }
     StorylandMissionVm source = mission;
+    source.vcsOpcodePlatform = archive.isPsp() ? StorylandVcsOpcodePlatform::Psp :
+        StorylandVcsOpcodePlatform::Ps2;
     if (source.scriptBytes().empty())
         source.startRetail(script.rawBytes(), script.header().mainScriptOffset, vcs());
     source.environment = &environment;
@@ -118,6 +120,10 @@ bool StorylandLinuxSession::restoreCheckpoint(storyland_save::State state, std::
         if(!definition||!vehicle.validVcsPlaneControlsFor(*definition)||
             !vehicle.validVcsJetSkiAxesFor(*definition)) {
             error="Saved VCS vehicle controls do not match the loaded vehicle model.";
+            return false;
+        }
+        if(!vehicle.validComponentsFor(*definition)) {
+            error="Saved vehicle components do not match the loaded vehicle model.";
             return false;
         }
     }
@@ -212,6 +218,8 @@ bool StorylandLinuxSession::restoreCheckpoint(storyland_save::State state, std::
     runtime.bloodSplatSequence = 0;
     runtime.tyreBloodContacts.clear();
     runtime.roadSkids.clear();
+    runtime.roadSkidTrails.clear();
+    runtime.snowFootprints.clear();runtime.playerSnowFootsteps={};
     for(auto& entry:runtime.missionCombat) {
         entry.second.corpseBlood={};entry.second.bulletReaction={};entry.second.vehicleContact={};
     }
@@ -271,6 +279,7 @@ bool StorylandLinuxSession::restoreCheckpoint(storyland_save::State state, std::
     runtime.crime = {};
     runtime.crime.vcs = vcs();
     runtime.targetedPed = -1;
+    runtime.targetedDriverIdentity = 0;
     runtime.shotTraces.clear();
     runtime.projectiles.clear();
     runtime.vcsSniperBullets={};
@@ -343,6 +352,7 @@ bool StorylandLinuxSession::restoreCheckpoint(storyland_save::State state, std::
     millisecondRemainder = 0;
     bindEnvironment();
     running = playingGame = true;
+    gameSceneReady = false;
     paused = false;
     statusMessage = "Game loaded.";
     error.clear();
@@ -358,6 +368,8 @@ bool StorylandLinuxSession::saveCheckpoint(const std::filesystem::path& path, st
 bool StorylandLinuxSession::loadCheckpoint(const std::filesystem::path& path, std::string& error) {
     storyland_save::State state;
     StorylandMissionVm source = mission;
+    source.vcsOpcodePlatform = archive.isPsp() ? StorylandVcsOpcodePlatform::Psp :
+        StorylandVcsOpcodePlatform::Ps2;
     if (source.scriptBytes().empty())
         source.startRetail(script.rawBytes(), script.header().mainScriptOffset, vcs());
     source.environment = &environment;

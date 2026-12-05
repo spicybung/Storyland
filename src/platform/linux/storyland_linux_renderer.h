@@ -27,6 +27,7 @@ public:
     void prepareCameraVisibility(StorylandLinuxSession& session, int width, int height);
     void draw(StorylandLinuxSession& session, int width, int height);
     void drawEnvironmentControls(StorylandLinuxSession& session);
+    void drawWeatherMenu(StorylandLinuxSession& session);
     bool loadScene(StorylandLinuxSession& session,
         const std::array<float, 3>& point, std::string& error);
     bool prepareCredits(StorylandLinuxSession& session,int32_t group,
@@ -44,6 +45,8 @@ public:
     StorylandGraphicsQualitySettings graphicsQuality;
     StorylandRenderPerformance performance;
     bool trails=true;
+    bool showWater=true;
+    unsigned geometryAoTargetFps=60;
     StorylandMeshEffects meshEffects;
     StorylandVehicleEnvironmentState vehicleEnvironment;
     StorylandAspectRatio aspectRatio = StorylandAspectRatio::Auto;

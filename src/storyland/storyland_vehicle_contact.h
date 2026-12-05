@@ -2,6 +2,7 @@
 
 #include "src/leeds/leeds_native_world.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace StorylandVehicleContact {
@@ -24,7 +25,7 @@ inline Point cross(Point a, Point b) {
 }
 inline Point unit(Point a) {
     const float length=std::sqrt(dot(a,a));
-    return length>1e-6f?scale(a,1/length):Point{};
+    return std::isfinite(length)&&length>1e-6f?scale(a,1/length):Point{};
 }
 
 inline Point angularVelocityFromEulerRates(Point rates,float headingRadians,float pitchRadians) {
@@ -79,9 +80,11 @@ struct Body {
     float inverseMass=0, inverseTurnMass=0;
     // VCS PS2 constructors: automobile 0x133F34, motorcycle 0x335610.
     float elasticity=.05f;
+    Point originArm{};
+    bool useOriginArm=false;
 
     Point pointVelocity() const {
-        return add(velocity,cross(angularVelocity,arm));
+        return add(velocity,cross(angularVelocity,useOriginArm?originArm:arm));
     }
 
     float inverseContactMass(Point direction) const {
@@ -93,6 +96,8 @@ struct Body {
 struct Impact {
     float impulse=0;
     float closingSpeed=0;
+    Point normal{};
+    Point point{};
 };
 
 inline Point contactAxisAwayFromSecond(Point axis, float projectedDisplacement) {
@@ -114,13 +119,120 @@ inline Point orientedPairNormal(Point firstPosition, Point secondPosition, Point
 inline Impact impact(const Body& first, const Body& second, Point normal) {
     // Contact mass and mean elasticity: LCS 0x2C0974, VCS 0x34C734.
     // The static branch uses only the moving body's elasticity (LCS 0x2BF33C).
+    normal=unit(normal);
+    if(dot(normal,normal)<.5f)return {};
     const float closing=dot(subtract(second.pointVelocity(),first.pointVelocity()),normal);
     const float inverseMass=first.inverseContactMass(normal)+second.inverseContactMass(normal);
-    if(!(closing>0&&inverseMass>0))return {};
+    if(!(closing>0&&inverseMass>0)||!std::isfinite(closing)||!std::isfinite(inverseMass))return {};
     const float elasticity=second.inverseMass==0?first.elasticity:
         first.inverseMass==0?second.elasticity:(first.elasticity+second.elasticity)*.5f;
-    return {(1+elasticity)*closing/inverseMass,closing};
+    const float impulse=(1+elasticity)*closing/inverseMass;
+    if(!std::isfinite(impulse)||impulse<=0)return {};
+    return {impulse,closing,normal};
 }
+
+// Both bodies are finite moving road vehicles. Native ApplyCollision computes
+// each body's restitution independently, then applies vehicle-specific force
+// and origin-arm changes. LCS Physical.cpp and VCS PS2 0x34D144-0x34D3CC.
+struct DynamicRoadResponse {
+    float firstImpulse=0,secondImpulse=0,closingSpeed=0;
+    Point firstForce{},secondForce{},firstArm{},secondArm{};
+};
+
+inline DynamicRoadResponse dynamicRoadResponse(const Body& first,const Body& second,
+    Point normal,bool firstHitWall,bool secondHitWall,bool firstPlayer,bool secondPlayer) {
+    DynamicRoadResponse result;
+    normal=unit(normal);
+    if(dot(normal,normal)<.5f||first.inverseMass<=0||second.inverseMass<=0)return result;
+    const float inverseMass=first.inverseContactMass(normal)+second.inverseContactMass(normal);
+    const float closing=dot(subtract(second.pointVelocity(),first.pointVelocity()),normal);
+    if(!(closing>0&&inverseMass>0)||!std::isfinite(closing)||!std::isfinite(inverseMass))return result;
+    const float base=closing/inverseMass;
+    const float elasticity=(first.elasticity+second.elasticity)*.5f;
+    result.closingSpeed=closing;
+    result.firstImpulse=base*(firstHitWall?1.0f:1.0f+elasticity);
+    result.secondImpulse=base*(secondHitWall?1.0f:1.0f+elasticity);
+    result.firstForce=scale(normal,result.firstImpulse);
+    result.secondForce=scale(normal,-result.secondImpulse);
+    result.firstArm=first.arm;result.secondArm=second.arm;
+    if(!firstHitWall) {
+        if(normal.z<.7f)result.firstForce.z*=.3f;
+        if(firstPlayer)result.firstArm=subtract(first.arm,scale(first.originArm,.2f));
+    }
+    if(!secondHitWall) {
+        if(-normal.z<.7f)result.secondForce.z*=.3f;
+        if(secondPlayer)result.secondArm=subtract(second.arm,scale(second.originArm,.2f));
+    }
+    return result;
+}
+
+struct StaticRoadImpactParameters {
+    float seconds=0,upZ=1;
+    bool twoWheels=false,abandonedOrWrecked=false,inWater=false;
+    bool hasHitWall=false,staticBuildingOrInfinite=true;
+};
+
+struct StaticRoadImpact {
+    Impact hit;
+    Point linear{},turn{};
+};
+
+inline StaticRoadImpact staticRoadImpact(const Body& body,Point normal,
+    const StaticRoadImpactParameters& parameters) {
+    StaticRoadImpact result;
+    if(!std::isfinite(parameters.seconds)||parameters.seconds<0||
+        !std::isfinite(parameters.upZ)||!std::isfinite(body.elasticity)||body.elasticity<0)return result;
+    normal=unit(normal);
+    if(dot(normal,normal)<.5f)return result;
+    result.hit=impact(body,{},normal);
+    if(!std::isfinite(result.hit.impulse)||result.hit.impulse<=0)return {};
+    // Static scene contacts use ApplyCollisionAlt, VCS 0x34D670.
+    // The native caller averages successful contacts; this is one response.
+    constexpr float nativeRate=50.0f;
+    float minimumSpeed=.008f*parameters.seconds*nativeRate*nativeRate;
+    float settlingFactor=0;
+    if(!parameters.inWater) {
+        if(parameters.twoWheels&&parameters.abandonedOrWrecked) {
+            minimumSpeed*=1.3f;
+            settlingFactor=.8f;
+        } else if(parameters.upZ<-.3f) {
+            minimumSpeed*=1.1f;
+            settlingFactor=.92f;
+        }
+    }
+    if(settlingFactor>0&&std::fabs(body.velocity.x)<minimumSpeed&&
+        std::fabs(body.velocity.y)<minimumSpeed&&std::fabs(body.velocity.z)<minimumSpeed*2)
+        result.hit.impulse=settlingFactor*result.hit.closingSpeed/body.inverseContactMass(normal);
+    const bool reducedMove=parameters.hasHitWall&&
+        (dot(body.velocity,body.velocity)>.1f*nativeRate*nativeRate||
+            !parameters.staticBuildingOrInfinite);
+    result.linear=scale(normal,result.hit.impulse*(reducedMove?1.0f:1.2f));
+    result.turn=scale(normal,result.hit.impulse*.8f);
+    return result;
+}
+
+struct RoadImpactAccumulator {
+    Point linearVelocity{}, angularVelocity{};
+    Impact strongest{};
+    Point strongestNormal{};
+    unsigned successful=0;
+
+    void addContact(const Body& body, Point normal, const StaticRoadImpact& response) {
+        if(response.hit.impulse<=0)return;
+        linearVelocity=add(linearVelocity,scale(response.linear,body.inverseMass));
+        angularVelocity=add(angularVelocity,scale(cross(body.arm,response.turn),body.inverseTurnMass));
+        ++successful;
+        if(response.hit.impulse>strongest.impulse) {
+            strongest=response.hit;strongestNormal=normal;
+        }
+    }
+    Point averageLinear() const {
+        return successful?scale(linearVelocity,1.0f/float(successful)):Point{};
+    }
+    Point averageAngular() const {
+        return successful?scale(angularVelocity,1.0f/float(successful)):Point{};
+    }
+};
 
 enum class TyreState : uint8_t { Rolling, Spinning, Sliding, Locked };
 
@@ -130,7 +242,7 @@ struct TyreForce {
 };
 
 inline TyreForce tyre(float forwardSpeed,float lateralSpeed,float thrust,float brake,
-    float adhesion,float tractionLoss,unsigned wheelCount,TyreState previous) {
+    float adhesion,float tractionLoss,unsigned wheelCount,TyreState previous,float lateralDisturbance=0) {
     // Common ProcessBikeWheel force calculation: LCS 0x3286BC, VCS 0x3E7750.
     // Speeds and velocity changes here are scaled from the native 50 Hz units.
     TyreForce result;
@@ -138,7 +250,7 @@ inline TyreForce tyre(float forwardSpeed,float lateralSpeed,float thrust,float b
     const bool driving=brake<=0&&thrust!=0;
     const bool wasSlipping=previous!=TyreState::Rolling;
     if(wasSlipping)adhesion*=tractionLoss;
-    result.lateral=-lateralSpeed/float(wheelCount);
+    result.lateral=-lateralSpeed/float(wheelCount)+lateralDisturbance;
     if(driving) {
         result.forward=thrust;
         result.lateral=std::clamp(result.lateral,-adhesion,adhesion);
@@ -164,6 +276,7 @@ struct RetailTyreParameters {
     bool playerControlled=false;
     float throttle=0;
     int32_t modelId=-1;
+    float lateralDisturbance=0;
 };
 
 inline TyreForce retailTyre(float forwardSpeed,float lateralSpeed,float thrust,float brake,
@@ -182,7 +295,7 @@ inline TyreForce retailTyre(float forwardSpeed,float lateralSpeed,float thrust,f
         if(parameters.automobile&&parameters.playerControlled&&previous==TyreState::Spinning)
             adhesion*=spinGrip;
     }
-    result.lateral=-lateralSpeed/float(wheelCount);
+    result.lateral=-lateralSpeed/float(wheelCount)+parameters.lateralDisturbance;
     if(driving) {
         result.forward=thrust;
         result.lateral=std::clamp(result.lateral,-adhesion,adhesion);
@@ -224,6 +337,27 @@ inline bool retailHandbrakeActive(float forwardSpeed,bool bike,unsigned padMode=
     return (bike&&(padMode==2||padMode==3))||std::fabs(forwardSpeed)>.01f*50;
 }
 
+// Host stationary-contact tolerance, not a new retail handbrake rule.
+// The 0.01 native speed boundary is the existing retail handbrake cutoff.
+inline bool parkedRoadAngularRest(Point angularVelocity,float springPitch,float springRoll,float radius) {
+    constexpr float stopSpeed=.01f*50.0f;
+    if(!std::isfinite(radius)||radius<=0||!std::isfinite(angularVelocity.x)||
+        !std::isfinite(angularVelocity.y)||!std::isfinite(angularVelocity.z)||
+        !std::isfinite(springPitch)||!std::isfinite(springRoll))return false;
+    const float residual=std::hypot(angularVelocity.x,angularVelocity.y,angularVelocity.z)*radius;
+    const float spring=std::hypot(springPitch,springRoll)*radius;
+    return std::isfinite(residual)&&residual<stopSpeed&&std::isfinite(spring)&&spring<stopSpeed;
+}
+
+inline bool parkedRoadRest(Point velocity,float yawEdgeSpeed,float impactDeltaSpeed,
+    bool currentAxleSupport,bool gentleSupport) {
+    constexpr float stopSpeed=.01f*50.0f;
+    return currentAxleSupport&&gentleSupport&&
+        std::hypot(velocity.x,velocity.y)<stopSpeed&&
+        std::fabs(velocity.z)<stopSpeed&&std::fabs(yawEdgeSpeed)<stopSpeed&&
+        impactDeltaSpeed>=0&&impactDeltaSpeed<.1f;
+}
+
 inline float retailCoastingBrake(float mass,bool bike) {
     if(!(mass>0)||!std::isfinite(mass))return 0;
     return bike?.54f/(mass+200):(mass<500?.09f:.9f)/mass;
@@ -243,10 +377,93 @@ inline unsigned adhesionGroup(uint8_t surface) {
     return surface<sizeof(group)?group[surface]:2;
 }
 
+struct BodyFriction {
+    Point impulse{};
+    Point sparkVelocity{};
+    float tangentialSpeed=0;
+    unsigned sparkCount=0;
+};
+
+inline float roadBodyAdhesiveLimit(const std::array<float,36>& coefficients,
+    uint8_t surfaceA,uint8_t surfaceB,float upZ,bool wrecked,float normalImpulse,
+    bool smallRemoteCar=false) {
+    const float coefficient=coefficients[adhesionGroup(surfaceB)*6+adhesionGroup(surfaceA)];
+    if(!std::isfinite(coefficient)||coefficient<0||!std::isfinite(upZ)||
+        !std::isfinite(normalImpulse)||normalImpulse<0)return 0;
+    // Static road-body collision branch: VCS 0x351B08..0x351B7C.
+    if(smallRemoteCar)return coefficient*.2f;
+    if(wrecked)return coefficient*3;
+    if(upZ>.3f)return 0;
+    return coefficient*std::min(5.0f,.03f*(normalImpulse/50.0f)+1);
+}
+
+inline BodyFriction staticBodyFriction(const Body& body,Point normal,float nativeAdhesiveLimit,
+    float seconds,uint8_t surfaceA,uint8_t surfaceB) {
+    BodyFriction result;
+    if(!std::isfinite(body.inverseMass)||body.inverseMass<=0||
+        !std::isfinite(nativeAdhesiveLimit)||nativeAdhesiveLimit<0||
+        !std::isfinite(seconds)||seconds<=0)return result;
+    normal=unit(normal);
+    if(dot(normal,normal)<.5f)return result;
+    const auto velocity=body.pointVelocity();
+    const auto tangent=subtract(velocity,scale(normal,dot(velocity,normal)));
+    const float speed=std::sqrt(dot(tangent,tangent));
+    if(!std::isfinite(speed)||speed<=0)return result;
+    // Static ApplyFriction: reLCS Physical.cpp; VCS SLUS 0x34E770.
+    constexpr float nativeRate=50.0f;
+    const float nativeStep=seconds*nativeRate;
+    const float limit=nativeAdhesiveLimit*nativeStep*1.5f*nativeRate;
+    const float impulse=std::min(speed/body.inverseMass,limit);
+    result.impulse=scale(tangent,-impulse/speed);
+    result.tangentialSpeed=speed;
+    if(speed>.1f*nativeRate&&surfaceB!=2&&surfaceB!=4&&adhesionGroup(surfaceA)==1) {
+        result.sparkVelocity=scale(tangent,.25f);
+        result.sparkCount=4;
+    }
+    return result;
+}
+
+struct DynamicBodyFriction {
+    Point firstImpulse{},secondImpulse{};
+    bool contacted=false;
+};
+
+inline DynamicBodyFriction dynamicBodyFriction(const Body& first,const Body& second,
+    Point normal,float nativeAdhesiveLimit,float seconds) {
+    DynamicBodyFriction result;
+    if(!(first.inverseMass>0&&second.inverseMass>0&&nativeAdhesiveLimit>=0&&seconds>0)||
+        !std::isfinite(nativeAdhesiveLimit)||!std::isfinite(seconds))return result;
+    normal=unit(normal);
+    if(dot(normal,normal)<.5f)return result;
+    const auto speedA=first.pointVelocity(),speedB=second.pointVelocity();
+    const auto tangentA=subtract(speedA,scale(normal,dot(speedA,normal)));
+    const auto tangentB=subtract(speedB,scale(normal,dot(speedB,normal)));
+    const float magnitudeA=std::sqrt(dot(tangentA,tangentA)),magnitudeB=std::sqrt(dot(tangentB,tangentB));
+    if(!(magnitudeA>0)||!std::isfinite(magnitudeA)||!std::isfinite(magnitudeB))return result;
+    const auto direction=scale(tangentA,1/magnitudeA);
+    const auto leverA=cross(first.useOriginArm?first.originArm:first.arm,direction);
+    const auto leverB=cross(second.useOriginArm?second.originArm:second.arm,direction);
+    const float massA=1/(first.inverseMass+dot(leverA,leverA)*first.inverseTurnMass);
+    const float massB=1/(second.inverseMass+dot(leverB,leverB)*second.inverseTurnMass);
+    const float mean=(massB*magnitudeB+massA*magnitudeA)/(massB+massA);
+    if(!(magnitudeA>mean))return result;
+    // Native CPhysical::ApplyFriction(CPhysical*,float,CColPoint&): no 1.5 multiplier.
+    const float limit=nativeAdhesiveLimit*(seconds*50.0f)*50.0f;
+    result.firstImpulse=scale(direction,std::max(-limit,(mean-magnitudeA)*massA));
+    result.secondImpulse=scale(direction,std::min(limit,(mean-magnitudeB)*massB));
+    result.contacted=true;
+    return result;
+}
+
 inline float wetGrip(uint8_t surface,float wetRoads) {
     // The wet-road switch tables in LCS 0x3B5720 and VCS 0x4B8E60.
     constexpr int8_t tenths[]={-2,-2,-3,0,-2,-2,-3,-3,-2,-3,-3,-3,-3,-3,-3,-3,-3,-3,5,0,
         -2,-2,-2,-3,-3,-2,-3,-3,-3,-3,-2,-2,-3,5,-2};
     return 1+(surface<sizeof(tenths)?tenths[surface]*.1f*wetRoads:0);
+}
+
+inline float christmasRoadGrip(uint8_t surface,bool christmas) {
+    // Native surface 1 is tarmac. Keep sidewalks and every other material unchanged.
+    return christmas&&surface==1?0.92f:1.0f;
 }
 }

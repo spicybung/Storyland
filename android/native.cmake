@@ -17,12 +17,22 @@ add_library(main SHARED
 target_include_directories(main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     src/audio src/platform/android src/platform/linux src/storyland src/leeds src/graphics src/shaders src/validation)
-target_compile_definitions(main PRIVATE STORYLAND_VERSION="${PROJECT_VERSION}" STORYLAND_USE_AV_HMAC STORYLAND_HAS_COMPRESSED_AUDIO)
+target_compile_definitions(main PRIVATE STORYLAND_VERSION="${STORYLAND_APPLICATION_VERSION}" STORYLAND_USE_AV_HMAC STORYLAND_HAS_COMPRESSED_AUDIO)
 target_link_libraries(main PRIVATE storyland_imgui storyland_subdivision_bridge storyland_lua SDL2::SDL2 GLESv3 android log z ${CMAKE_DL_LIBS})
+target_compile_definitions(main PRIVATE STORYLAND_PSP_AUDIO_SDL STORYLAND_PSP_AV_FFMPEG)
 target_link_options(main PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 target_link_options(SDL2 PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 if(NOT DEFINED STORYLAND_ANDROID_FFMPEG)
     set(STORYLAND_ANDROID_FFMPEG "${STORYLAND_FFMPEG_ANDROID_ROOT}/${ANDROID_ABI}")
+endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/android/ffmpeg_movie_codecs.py"
+            "${STORYLAND_ANDROID_FFMPEG}" "${CMAKE_NM}"
+    RESULT_VARIABLE movie_codec_status ERROR_VARIABLE movie_codec_error)
+if(NOT movie_codec_status STREQUAL "0")
+    message(FATAL_ERROR "${movie_codec_error} Build Android FFmpeg with android/build_ffmpeg.py "
+        "and set STORYLAND_ANDROID_FFMPEG to the resulting installation directory, or use android/build_apk.py.")
 endif()
 foreach(component avformat avcodec swscale avutil)
     if(NOT EXISTS "${STORYLAND_ANDROID_FFMPEG}/lib/lib${component}.a")

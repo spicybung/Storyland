@@ -28,10 +28,15 @@ inline const char* storylandAudioModeName(StorylandAudioMode mode) {
     return "PS2";
 }
 
-// These are output profiles. They never change original audio assets, decoded
-// playback duration, script timing, sound identifiers, or the underlying samples.
-// Native PSP source banks are used when available; this profile cannot create
-// missing retail PSP recordings from PS2 samples.
+inline bool storylandPreferPspMissionAudio(StorylandAudioMode mode, bool gamePsp) {
+    if (mode == StorylandAudioMode::Psp) return true;
+    if (mode == StorylandAudioMode::Ps2) return false;
+    return gamePsp;
+}
+
+// These output profiles do not change decoded duration, script timing or sound
+// identifiers. Mission dialogue also prefers the selected retail platform when
+// both recordings are available; PC Enhanced follows the game platform.
 class StorylandAudioProcessor {
 public:
     explicit StorylandAudioProcessor(unsigned sampleRate)

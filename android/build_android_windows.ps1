@@ -12,6 +12,21 @@ $ExitCode = 0
 $TranscriptStarted = $false
 
 try {
+    for ($Index = 0; $Index -lt $BuildArguments.Count; $Index++) {
+        $Argument = $BuildArguments[$Index]
+        if ($Argument -eq "--output" -and $Index + 1 -lt $BuildArguments.Count) {
+            $OutputDirectory = $BuildArguments[$Index + 1]
+            $Index++
+        }
+        elseif ($Argument.StartsWith("--output=")) {
+            $OutputDirectory = $Argument.Substring("--output=".Length)
+        }
+    }
+    if (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) {
+        $OutputDirectory = Join-Path (Get-Location).Path $OutputDirectory
+    }
+    $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+    $LogPath = Join-Path $OutputDirectory "build_android.log"
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     Start-Transcript -Path $LogPath -Force | Out-Null
     $TranscriptStarted = $true
@@ -71,17 +86,14 @@ try {
     }
 
     Write-Host ""
-    Write-Host "APK BUILT SUCCESSFULLY" -ForegroundColor Green
-    Get-ChildItem -Path $OutputDirectory -Filter "*.apk" -File | ForEach-Object {
-        Write-Host $_.FullName -ForegroundColor Green
-    }
+    Write-Host "Storyland for Android was built successfully." -ForegroundColor Green
 }
 catch {
     $ExitCode = 1
     Write-Host ""
-    Write-Host "APK BUILD FAILED" -ForegroundColor Red
+    Write-Host "The Android build failed." -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
-    Write-Host "Build log: $LogPath"
+    if ($TranscriptStarted) { Write-Host "Build log: $LogPath" }
 }
 finally {
     if ($TranscriptStarted) {

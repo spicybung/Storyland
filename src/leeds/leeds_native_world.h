@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include "src/leeds/leeds_water_grid.h"
+#include "src/re/reVCS/world/WaterSurface.h"
 #include "src/storyland/storyland_road_control.h"
 #include <cstddef>
 #include <cstdint>
@@ -128,9 +130,7 @@ struct StorylandNativeCollisionInstance {
     std::array<float, 16> matrix{};
     std::array<float, 16> originalMatrix{};
 };
-struct StorylandNativeWater {
-    float west=0, east=0, south=0, north=0, height=0;
-};
+using StorylandNativeCollisionSector = std::array<std::vector<uint32_t>,14>;
 struct StorylandNativeCollisionBank {
     uint8_t slot=0;
     std::string name;
@@ -143,12 +143,21 @@ struct StorylandNativeCollisionBank {
 struct StorylandMissionEnvironment;
 struct StorylandNativeWorld {
     const StorylandMissionEnvironment* scriptEnvironment = nullptr;
+    // The archive owns this transient source-platform property; it is not a
+    // mission/save value. Some native effects differ between PS2 and PSP.
+    bool nativePsp = false;
+    std::array<float,36> nativeSurfaceAdhesion{};
+    bool nativeSurfaceAdhesionValid = false;
     StorylandNativeZones zones;
     std::vector<StorylandNativeWater> water;
+    StorylandNativeWaterGrid waterGrid;
+    StorylandVcsPspWaterSurface pspWaterSurface;
+    bool waterEnabled = true;
 
     StorylandNativePaths paths;
     std::map<uint32_t, StorylandNativeCollisionModel> collisionModels;
     std::vector<StorylandNativeCollisionInstance> instances;
+    std::vector<StorylandNativeCollisionSector> nativeCollisionSectors;
     std::map<uint64_t,std::array<float,16>> originalScriptInstanceMatrices;
     std::map<uint8_t, uint64_t> surfaces;
     std::string collisionStatus;
@@ -219,13 +228,20 @@ bool storylandDecodeNativeCollisionModel(const std::vector<uint8_t>& data, uint3
 bool storylandDecodeNativeCol2(const std::vector<uint8_t>& data, bool vcs,
     std::map<uint32_t, StorylandNativeCollisionModel>& models, std::string& error);
 void storylandDecodeNativeInstances(const std::vector<uint8_t>& data, bool vcs,
-    std::vector<StorylandNativeCollisionInstance>& instances);
+    std::vector<StorylandNativeCollisionInstance>& instances,
+    std::vector<StorylandNativeCollisionSector>* collisionSectors=nullptr);
+std::vector<uint32_t> storylandOrderNativeSectorCandidates(const StorylandNativeWorld& world,
+    float minX,float minY,float maxX,float maxY,const std::vector<uint32_t>& candidates);
 std::array<float, 3> storylandCollisionSurfaceColor(uint8_t surface);
 std::vector<StorylandNativeTrafficActor> storylandCreateNativeTraffic(
     const StorylandNativePaths& paths, const StorylandNativePoint& origin, bool vehicle, size_t maximum,
     float minimumDistance = 10.0f, float maximumDistance = 250.0f, bool water = false);
 void storylandAdvanceNativeTraffic(const StorylandNativePaths& paths,
     StorylandNativeTrafficActor& actor, float seconds,
+    const StorylandNativeZones* zones=nullptr, bool avoidLevelTransitions=false,
+    bool fastLane=false, bool ignoreDisabledRoads=false);
+void storylandAdvanceNativeTrafficRoute(const StorylandNativePaths& paths,
+    StorylandNativeTrafficActor& actor, float distance,
     const StorylandNativeZones* zones=nullptr, bool avoidLevelTransitions=false,
     bool fastLane=false, bool ignoreDisabledRoads=false);
 bool storylandNativeTrafficRoutePosition(const StorylandNativePaths& paths,
@@ -247,6 +263,8 @@ std::vector<StorylandEmbeddedCollision> storylandDecodeEmbeddedMdlCollision(cons
 
 void storylandPrepareNativeWater(const std::vector<uint8_t>& data,bool vcs,StorylandNativeWorld& world);
 bool storylandNativeWaterHeight(const StorylandNativeWorld& world,float x,float y,float& height);
+bool storylandNativeWaterHeightNoWaves(const StorylandNativeWorld& world,float x,float y,float& height);
+std::array<float,3> storylandNativeWaterNormal(const StorylandNativeWorld& world,float x,float y);
 bool storylandNativeWaterSegment(const StorylandNativeWorld& world,
     const StorylandNativePoint& from,const StorylandNativePoint& to);
 

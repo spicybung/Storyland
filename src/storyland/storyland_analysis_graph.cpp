@@ -4,6 +4,7 @@
 #include "src/leeds/leeds_anim.h"
 #include "src/leeds/leeds_model.h"
 #include "src/leeds/leeds_native_world.h"
+#include "src/storyland/storyland_renderware.h"
 
 #include <algorithm>
 #include <cctype>
@@ -94,11 +95,8 @@ bool rwContainer(uint32_t type) {
 }
 
 bool plausibleRwVersion(uint32_t version) {
-    if (version == 0x1003FFFFu || version == 0x00000310u) return true;
-    // Other RenderWare 3.x libraries encode a build stamp here. Do not accept
-    // arbitrary high-entropy words because raw payloads can look like chunks.
-    return (version & 0xFFFF0000u) == 0x10030000u ||
-           (version & 0xFFFF0000u) == 0x18030000u;
+    const uint32_t libraryVersion = storylandRwVersion(version);
+    return libraryVersion >= 0x30000u && libraryVersion < 0x40000u;
 }
 
 std::string fixedAscii(const std::vector<uint8_t>& data, uint64_t offset, size_t maximum) {
@@ -187,10 +185,26 @@ bool StorylandAnalysisGraph::buildRenderWare(
     const uint32_t rootType = readU32(bytes, 0u);
     const uint32_t rootSize = readU32(bytes, 4u);
     const uint32_t rootVersion = readU32(bytes, 8u);
-    if ((rootType != 0x10u && rootType != 0x16u) ||
+    if ((rootType != 0x10u && rootType != 0x16u && rootType != 0x2Bu) ||
         uint64_t(rootSize) + 12ull > bytes.size() ||
         !plausibleRwVersion(rootVersion)) {
-        errorMessage = "DFF/TXD does not begin with a valid RenderWare Clump or Texture Dictionary.";
+        errorMessage = "DFF/TXD does not begin with a valid RenderWare Clump, Texture Dictionary, or UV Animation Dictionary.";
+        return false;
+    }
+
+    uint64_t topLevelEnd = uint64_t(rootSize) + 12ull;
+    bool foundClump = rootType == 0x10u;
+    while (topLevelEnd + 12ull <= bytes.size()) {
+        const uint32_t type = readU32(bytes, topLevelEnd);
+        const uint32_t size = readU32(bytes, topLevelEnd + 4u);
+        const uint32_t version = readU32(bytes, topLevelEnd + 8u);
+        if ((type != 0x10u && type != 0x16u && type != 0x2Bu) ||
+            !plausibleRwVersion(version) || uint64_t(size) + 12ull > bytes.size() - topLevelEnd) break;
+        foundClump = foundClump || type == 0x10u;
+        topLevelEnd += uint64_t(size) + 12ull;
+    }
+    if (rootType == 0x2Bu && !foundClump) {
+        errorMessage = "RenderWare UV Animation Dictionary is not followed by a complete Clump.";
         return false;
     }
 
@@ -271,7 +285,7 @@ bool StorylandAnalysisGraph::buildRenderWare(
         }
     };
 
-    parseRange(-1, 0u, uint64_t(rootSize) + 12ull, 0u);
+    parseRange(-1, 0u, topLevelEnd, 0u);
 
     if (graphNodes.empty()) {
         errorMessage = "No RenderWare chunks could be decoded.";

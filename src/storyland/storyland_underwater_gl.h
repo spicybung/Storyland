@@ -17,7 +17,7 @@ uniform sampler2D sceneTexture,depthTexture;
 uniform mat4 inverseViewProjection;
 uniform vec3 cameraPosition,fogColor,extinction;
 uniform vec4 waterColorGain,parameters;
-uniform int volumeCount;
+uniform int volumeCount,maskPass,halloweenSeabedGlow,lavaMode;
 uniform vec4 waterRectangle[16];
 uniform vec2 waterHeight[16];
 varying vec2 uv;
@@ -44,21 +44,175 @@ float waterDistance(vec3 endpoint) {
 }
 void main() {
  float depth=texture2D(depthTexture,uv).r;
- float distance=waterDistance(worldPosition(uv,depth));
+ // A clear depth sample above water is sky, not a distant submerged object.
+ // The transparent surface has no depth write, so treating it as seafloor
+ // applies a second, opaque water tint to the whole horizon.
+ if(depth>=.999999&&parameters.y<=0.0) {
+  if(maskPass!=0)discard;
+  gl_FragColor=texture2D(sceneTexture,uv);
+  return;
+ }
+ vec3 endpoint=worldPosition(uv,depth);
+ float distance=waterDistance(endpoint);
+ if(maskPass!=0) {
+  if(distance<=.00001)discard;
+  gl_FragColor=vec4(0.0);
+  return;
+ }
  float wet=1.0-exp(-distance*.16);
  // SA 0x7039C0: interpolate sine displacement at each 24-pixel reference strip.
  float rasterY=(1.0-uv.y)*448.0,strip=floor(rasterY/24.0)*24.0;
  float wave=mix(sin(strip*.04+parameters.x*1.5),sin((strip+24.0)*.04+parameters.x*1.5),fract(rasterY/24.0));
- vec2 shifted=clamp(uv+vec2(wave*(4.0/640.0)*parameters.y*wet,0.0),parameters.zw*.5,vec2(1.0)-parameters.zw*.5);
+ vec2 displacement=vec2(wave*(4.0/640.0),0.0);
+ float moltenFlow=0.0;
+ if(lavaMode!=0) {
+  // Slow, viscous motion rather than the short water ripple strips.
+  float t=parameters.x;
+  vec2 flow=uv*vec2(7.0,5.0);
+  float first=sin(flow.x+1.2*sin(flow.y*.8-t*.24)+t*.18);
+  float second=cos(flow.y+sin(flow.x*.65+t*.16)-t*.21);
+  moltenFlow=.5+.5*first*second;
+  displacement=vec2(first*.0035,second*.0025);
+ }
+ vec2 shifted=clamp(uv+displacement*parameters.y*wet,parameters.zw*.5,vec2(1.0)-parameters.zw*.5);
  vec4 source=texture2D(sceneTexture,shifted);
  float shiftedDistance=waterDistance(worldPosition(shifted,texture2D(depthTexture,shifted).r));
  if(abs(shiftedDistance-distance)>max(1.0,distance*.2))source=texture2D(sceneTexture,uv);
  vec3 transmission=exp(-extinction*distance);
  vec3 color=source.rgb*mix(vec3(1.0),waterColorGain.rgb,wet)*mix(1.0,waterColorGain.w,parameters.y);
- gl_FragColor=vec4(color*transmission+fogColor*(1.0-transmission),source.a);
+ vec3 result=color*transmission+fogColor*(1.0-transmission);
+ if(lavaMode!=0)result+=vec3(.10,.017,.0015)*moltenFlow*parameters.y*wet;
+ if(halloweenSeabedGlow!=0&&lavaMode==0&&depth<.999999&&distance>.01) {
+  float submerged=0.0;
+  for(int volume=0;volume<16;++volume) {
+   if(volume>=volumeCount)break;
+   vec4 rectangle=waterRectangle[volume];
+   if(endpoint.x>=rectangle.x&&endpoint.x<=rectangle.y&&endpoint.y>=rectangle.z&&endpoint.y<=rectangle.w &&
+      endpoint.z<waterHeight[volume].x-.3&&endpoint.z>=waterHeight[volume].y)
+    submerged=1.0;
+  }
+  vec2 right=min(uv+vec2(parameters.z,0.0),vec2(1.0));
+  vec2 above=min(uv+vec2(0.0,parameters.w),vec2(1.0));
+  vec3 dx=worldPosition(right,texture2D(depthTexture,right).r)-endpoint;
+  vec3 dy=worldPosition(above,texture2D(depthTexture,above).r)-endpoint;
+  vec3 surfaceNormal=cross(dx,dy);
+  float normalLength=length(surfaceNormal);
+  float horizontal=normalLength>.000001?abs(surfaceNormal.z)/normalLength:0.0;
+  float glow=submerged*smoothstep(.65,.93,horizontal)*(1.0-exp(-distance*.3));
+  result+=vec3(.018,.065,.010)*glow;
+ }
+ gl_FragColor=vec4(result,source.a);
 }
 )GLSL";
 
+template<class SelectPass,class Draw>
+void storylandDrawUnderwaterStencil(const StorylandUnderwaterFrame& frame,
+    SelectPass selectPass,Draw draw) {
+    selectPass(false);
+    GLint bits=0;
+    glGetIntegerv(GL_STENCIL_BITS,&bits);
+    if(frame.immersion>.535f&&bits>=2) {
+        const GLuint bit=GLuint(1u)<<unsigned(bits>8?6:bits-2);
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(bit);glClearStencil(0);glClear(GL_STENCIL_BUFFER_BIT);
+        glStencilFunc(GL_ALWAYS,GLint(bit),bit);
+        glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
+        glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+        selectPass(true);draw();selectPass(false);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glStencilMask(0);glStencilFunc(GL_EQUAL,GLint(bit),bit);
+        glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+    }
+    draw();
+}
+
+#ifdef __ANDROID__
+#include "src/graphics/storyland_aero_depth_capture_gles.h"
+
+class StorylandUnderwaterGl {
+public:
+    std::string diagnostic;
+    template<class GetProc>
+    bool draw(const StorylandUnderwaterFrame& frame,const void* context,GetProc) {
+        if(!frame.enabled||!context)return false;
+        if(context!=currentContext) {currentContext=context;program=sceneTexture=0;width=height=0;}
+        if(!program)program=makeProgram();
+        if(!program||!depth.capture(context))return false;
+        GLint viewport[4]{},oldProgram=0,oldActive=0,oldTextures[2]{},unpack=0;
+        glGetIntegerv(GL_VIEWPORT,viewport);
+        if(viewport[2]<=0||viewport[3]<=0)return false;
+        glGetIntegerv(GL_CURRENT_PROGRAM,&oldProgram);glGetIntegerv(GL_ACTIVE_TEXTURE,&oldActive);
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&unpack);
+        const GLboolean dither=glIsEnabled(GL_DITHER);
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        for(unsigned unit=0;unit<2;++unit){glActiveTexture(GL_TEXTURE0+unit);glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldTextures[unit]);}
+        glActiveTexture(GL_TEXTURE0);if(!sceneTexture)glGenTextures(1,&sceneTexture);glBindTexture(GL_TEXTURE_2D,sceneTexture);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+        if(width!=viewport[2]||height!=viewport[3]) {
+            width=viewport[2];height=viewport[3];
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        }
+        glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,viewport[0],viewport[1],width,height);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,GLuint(unpack));
+        glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,depth.depthTexture());
+        glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glDisable(GL_ALPHA_TEST);glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);glDisable(GL_LIGHTING);glDisable(GL_FOG);glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);glDisable(GL_DITHER);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program,"sceneTexture"),0);glUniform1i(glGetUniformLocation(program,"depthTexture"),1);
+        glUniform1i(glGetUniformLocation(program,"volumeCount"),GLint(frame.volumeCount));
+        glUniform1i(glGetUniformLocation(program,"halloweenSeabedGlow"),frame.halloweenSeabedGlow?1:0);
+        glUniform1i(glGetUniformLocation(program,"lavaMode"),frame.lava?1:0);
+        glUniform3fv(glGetUniformLocation(program,"cameraPosition"),1,frame.camera.data());
+        glUniform3fv(glGetUniformLocation(program,"fogColor"),1,frame.fogColor.data());
+        glUniform3fv(glGetUniformLocation(program,"extinction"),1,frame.extinction.data());
+        glUniform4f(glGetUniformLocation(program,"waterColorGain"),frame.colorGain[0],frame.colorGain[1],frame.colorGain[2],std::max(.04f,1.0f-frame.cameraDepth/90.0f));
+        glUniformMatrix4fv(glGetUniformLocation(program,"inverseViewProjection"),1,GL_FALSE,frame.inverseViewProjection.data());
+        glUniform4f(glGetUniformLocation(program,"parameters"),frame.gameSeconds,std::clamp((frame.immersion-.535f)/.465f,0.0f,1.0f),1.0f/width,1.0f/height);
+        std::array<float,64> rectangles{};std::array<float,32> heights{};
+        for(unsigned index=0;index<frame.volumeCount&&index<frame.MaximumVolumes;++index) {
+            const auto& volume=frame.volumes[index];rectangles[index*4]=volume.west;rectangles[index*4+1]=volume.east;
+            rectangles[index*4+2]=volume.south;rectangles[index*4+3]=volume.north;
+            heights[index*2]=volume.surface;heights[index*2+1]=volume.bottom;
+        }
+        glUniform4fv(glGetUniformLocation(program,"waterRectangle[0]"),GLsizei(std::min<size_t>(frame.volumeCount,frame.MaximumVolumes)),rectangles.data());
+        glUniform2fv(glGetUniformLocation(program,"waterHeight[0]"),GLsizei(std::min<size_t>(frame.volumeCount,frame.MaximumVolumes)),heights.data());
+        storylandDrawUnderwaterStencil(frame,[&](bool mask) {
+            glUniform1i(glGetUniformLocation(program,"maskPass"),mask?1:0);
+        },[] {
+            glBegin(GL_QUADS);glTexCoord2f(0,0);glVertex2f(-1,-1);glTexCoord2f(1,0);glVertex2f(1,-1);
+            glTexCoord2f(1,1);glVertex2f(1,1);glTexCoord2f(0,1);glVertex2f(-1,1);glEnd();
+        });
+        glUseProgram(GLuint(oldProgram));glPopAttrib();
+        if(dither)glEnable(GL_DITHER);else glDisable(GL_DITHER);
+        for(unsigned unit=0;unit<2;++unit){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,GLuint(oldTextures[unit]));}
+        glActiveTexture(GLenum(oldActive));return true;
+    }
+    void release(const void* context) {
+        if(context&&context==currentContext){if(program)glDeleteProgram(program);if(sceneTexture)glDeleteTextures(1,&sceneTexture);}
+        depth.release(context);currentContext=nullptr;program=sceneTexture=0;width=height=0;
+    }
+private:
+    const void* currentContext=nullptr;
+    GLuint program=0,sceneTexture=0;
+    int width=0,height=0;
+    StorylandAeroDepthCaptureGles depth;
+    static GLuint compile(GLenum type,const char* source) {
+        const std::string text=storylandAndroidShader(source,type==GL_VERTEX_SHADER);const char* p=text.c_str();
+        const GLuint shader=glCreateShader(type);glShaderSource(shader,1,&p,nullptr);glCompileShader(shader);
+        GLint ok=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(shader);return 0;}return shader;
+    }
+    GLuint makeProgram() {
+        const GLuint vertex=compile(GL_VERTEX_SHADER,StorylandUnderwaterVertexGl),fragment=compile(GL_FRAGMENT_SHADER,StorylandUnderwaterFragmentGl);
+        if(!vertex||!fragment){if(vertex)glDeleteShader(vertex);if(fragment)glDeleteShader(fragment);diagnostic="Underwater GLES shader compilation failed";return 0;}
+        const GLuint p=glCreateProgram();glAttachShader(p,vertex);glAttachShader(p,fragment);glLinkProgram(p);
+        glDeleteShader(vertex);glDeleteShader(fragment);GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);
+        if(!ok){glDeleteProgram(p);diagnostic="Underwater GLES shader link failed";return 0;}diagnostic.clear();return p;
+    }
+};
+#else
 class StorylandUnderwaterGl {
 public:
     std::string diagnostic;
@@ -109,6 +263,8 @@ public:
         useProgram(program);
         uniform1i(location("sceneTexture"),0);uniform1i(location("depthTexture"),1);
         uniform1i(location("volumeCount"),GLint(frame.volumeCount));
+        uniform1i(location("halloweenSeabedGlow"),frame.halloweenSeabedGlow?1:0);
+        uniform1i(location("lavaMode"),frame.lava?1:0);
         uniform3fv(location("cameraPosition"),1,frame.camera.data());
         uniform3fv(location("fogColor"),1,frame.fogColor.data());
         uniform3fv(location("extinction"),1,frame.extinction.data());
@@ -125,10 +281,14 @@ public:
         }
         uniform4fv(location("waterRectangle[0]"),GLsizei(frame.volumeCount),rectangles.data());
         uniform2fv(location("waterHeight[0]"),GLsizei(frame.volumeCount),heights.data());
-        glBegin(GL_QUADS);
-        glTexCoord2f(0,0);glVertex2f(-1,-1);glTexCoord2f(1,0);glVertex2f(1,-1);
-        glTexCoord2f(1,1);glVertex2f(1,1);glTexCoord2f(0,1);glVertex2f(-1,1);
-        glEnd();
+        storylandDrawUnderwaterStencil(frame,[&](bool mask) {
+            uniform1i(location("maskPass"),mask?1:0);
+        },[] {
+            glBegin(GL_QUADS);
+            glTexCoord2f(0,0);glVertex2f(-1,-1);glTexCoord2f(1,0);glVertex2f(1,-1);
+            glTexCoord2f(1,1);glVertex2f(1,1);glTexCoord2f(0,1);glVertex2f(-1,1);
+            glEnd();
+        });
         useProgram(GLuint(oldProgram));glPopAttrib();
         for(unsigned unit=0;unit<2;++unit) {
             activeTexture(0x84C0+unit);glBindTexture(GL_TEXTURE_2D,GLuint(oldTextures[unit]));
@@ -218,3 +378,4 @@ private:
         return program!=0;
     }
 };
+#endif

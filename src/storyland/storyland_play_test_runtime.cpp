@@ -1,42 +1,55 @@
+#include "src/re/shared/peds/DismembermentRender.h"
 #include "src/storyland/storyland_rubbish_runtime.h"
+#include "src/storyland/storyland_winter_pedestrian.h"
+#include "src/storyland/storyland_vcs_world_cheats.h"
 #include "src/storyland/storyland_blood_effects.h"
-#include "src/re/reVCS/camera/storyland_vcs_camera_fov.h"
-#include "src/re/reVCS/runtime/storyland_vcs_039a.h"
+#include "src/storyland/storyland_screen_droplets.h"
+#include "src/re/reVCS/camera/CameraFOV.h"
+#include "src/re/reVCS/runtime/Opcode039A.h"
 #include "src/storyland/storyland_vehicle_route.h"
 #include "src/storyland/storyland_vehicle_road_follow.h"
+#include "src/storyland/storyland_road_traffic_controls.h"
+#include "src/storyland/storyland_traffic_signals.h"
+#include "src/storyland/storyland_debug_road_probes.h"
 #include "src/storyland/storyland_vehicle_lamp_clock.h"
-#include "src/re/reVCS/runtime/storyland_vcs_retail_quirks.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_steering.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_intercept.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_scripted_helicopter_rotor.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_coordinates.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_hovercraft_water.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_water_occupants.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_exit.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_entry_height.h"
-#include "src/re/reVCS/runtime/storyland_vcs_pad.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_taxi_boost.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_knockoff.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_placement.h"
+#include "src/re/reVCS/runtime/RetailQuirks.h"
+#include "src/re/reVCS/vehicles/VehicleSteering.h"
+#include "src/re/reVCS/vehicles/VehicleIntercept.h"
+#include "src/re/reVCS/vehicles/Helicopter.h"
+#include "src/re/reVCS/vehicles/ScriptedHelicopterRotor.h"
+#include "src/re/reVCS/vehicles/HelicopterCoordinates.h"
+#include "src/re/reVCS/vehicles/HovercraftWater.h"
+#include "src/re/reVCS/vehicles/VehicleWaterOccupants.h"
+#include "src/re/reVCS/vehicles/HelicopterExit.h"
+#include "src/re/reVCS/vehicles/HelicopterEntryHeight.h"
+#include "src/re/reVCS/runtime/Pad.h"
+#include "src/re/reVCS/vehicles/TaxiBoost.h"
+#include "src/re/reVCS/vehicles/JetskiKnockoff.h"
+#include "src/re/reVCS/vehicles/JetskiPlacement.h"
 #include "src/storyland/storyland_mission_vm.h"
 #include "src/storyland/storyland_service_vehicle.h"
-#include "src/re/reVCS/services/storyland_vcs_vice_crew.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_wait_state.h"
+#include "src/re/reVCS/services/ViceCrew.h"
+#include "src/storyland/storyland_police_crew.h"
+#include "src/re/reVCS/peds/WaitState.h"
 #include "src/storyland/storyland_play_test_runtime.h"
+#include "src/storyland/storyland_ambient_routines.h"
+#include "src/storyland/storyland_infected_behavior.h"
 #include "src/storyland/storyland_extended_sprint_jump.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_contact_timers.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_traffic_support.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_exhaust.h"
+#include "src/re/reVCS/vehicles/VehicleContactTimers.h"
+#include "src/re/reVCS/vehicles/TrafficSupport.h"
+#include "src/re/reVCS/vehicles/VehicleExhaust.h"
 #include "src/storyland/storyland_retail_ground_effects.h"
+#include "src/storyland/storyland_weather_wet_roads.h"
 #include "src/storyland/storyland_swimming_runtime.h"
+#include "src/storyland/storyland_ped_water_motion.h"
 #include "src/storyland/storyland_character_sound_events.h"
-#include "src/re/reVCS/runtime/storyland_vcs_seek_radius.h"
+#include "src/re/reVCS/runtime/SeekRadius.h"
 #include "src/storyland/storyland_play_test_script.h"
 #include "src/storyland/storyland_time.h"
 #include "src/storyland/storyland_mission_marker_priority.h"
-#include "src/re/reVCS/services/storyland_military_population.h"
-#include "src/re/reVCS/services/storyland_army_tolerance.h"
+#include "src/storyland/storyland_mission_gps.h"
+#include "src/re/reVCS/services/MilitaryPopulation.h"
+#include "src/re/reVCS/services/ArmyTolerance.h"
 #include "src/storyland/storyland_gang_response.h"
 #include "src/storyland/storyland_weapon_animation_policy.h"
 #include "src/storyland/storyland_play_test_weapons.h"
@@ -47,25 +60,32 @@
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include "src/storyland/storyland_vehicle_forklift.h"
 #include "src/storyland/storyland_vehicle_entry.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_population.h"
+#include "src/storyland/storyland_vehicle_entry_audio_events.h"
+#include "src/storyland/storyland_carjack_impact_audio.h"
+#include "src/re/reLCS2/peds/Population.h"
 #include "src/storyland/storyland_population.h"
+#include "src/storyland/storyland_population_variation.h"
+#include "src/storyland/storyland_ped_navigation.h"
+#include "src/storyland/storyland_pedestrian_route.h"
 #include "src/storyland/storyland_population_lifecycle.h"
-#include "src/re/reVCS/services/storyland_vcs_emergency_medic.h"
-#include "src/re/reVCS/services/storyland_vcs_service_crew.h"
-#include "src/re/reVCS/services/storyland_vcs_firefighter_response.h"
-#include "src/re/reVCS/services/storyland_vcs_firetruck_handoff.h"
-#include "src/re/reVCS/services/storyland_vcs_ambulance_handoff.h"
+#include "src/re/reVCS/services/EmergencyMedic.h"
+#include "src/re/reVCS/services/ServiceCrew.h"
+#include "src/re/reVCS/services/FirefighterResponse.h"
+#include "src/re/reVCS/services/FiretruckHandoff.h"
+#include "src/re/reVCS/services/AmbulanceHandoff.h"
 #include "src/storyland/storyland_water_cannon_math.h"
-#include "src/re/reVCS/runtime/storyland_vcs_ambient_selection.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_vehicle_access.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_vehicle_damage.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_boat.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_boat_water.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_boat_propulsion.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_boat_entry.h"
-#include "src/re/reVCS/world/storyland_vcs_water_depth.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_damage_contact.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_motion_runtime.h"
+#include "src/re/reVCS/runtime/AmbientSelection.h"
+#include "src/re/reLCS2/vehicles/VehicleAccess.h"
+#include "src/re/reLCS2/vehicles/QuickJack.h"
+#include "src/re/reLCS2/vehicles/CarjackReaction.h"
+#include "src/re/reLCS2/vehicles/VehicleDamage.h"
+#include "src/re/reLCS2/vehicles/Boat.h"
+#include "src/re/reVCS/vehicles/BoatWater.h"
+#include "src/re/reVCS/vehicles/BoatPropulsion.h"
+#include "src/re/reVCS/vehicles/BoatEntry.h"
+#include "src/re/reVCS/world/WaterDepth.h"
+#include "src/re/reVCS/peds/PedDamageContact.h"
+#include "src/re/reVCS/peds/PedMotionRuntime.h"
 #include "src/storyland/storyland_script_object.h"
 #include "src/storyland/storyland_script_vehicle_capacity.h"
 #include "src/storyland/storyland_vehicle_systems.h"
@@ -77,11 +97,12 @@
 #include "src/storyland/storyland_vehicle_population.h"
 #include "src/storyland/storyland_traffic_population.h"
 #include "src/storyland/storyland_police.h"
-#include "src/re/reLCS2/services/storyland_lcs_police_response.h"
-#include "src/re/reVCS/services/storyland_vcs_police_response.h"
+#include "src/re/reLCS2/peds/PoliceResponse.h"
+#include "src/re/reVCS/services/PoliceResponse.h"
 #include "src/storyland/storyland_falling_safety.h"
 #include "src/storyland/storyland_sa_crouch_motion.h"
 #include "src/storyland/storyland_native_body.h"
+#include "src/storyland/storyland_pumpkin_player_contact.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -89,6 +110,7 @@
 #include <cfloat>
 
 static constexpr int32_t StorylandVcsPoliceHelicopterHandle = -261;
+static constexpr int32_t StorylandVcsAmbientHelicopterHandle = -1000261;
 
 void storylandResetPlayerSprint(StorylandPlayTestRuntime& runtime) {
     runtime.playerSprint = {};
@@ -118,6 +140,12 @@ static bool storylandIsAdditionalFortBaxterPatrol(const StorylandRuntimePed& ped
     // Only the additional Play Test spawner assigns a patrol anchor.
     const auto& anchor=pedestrian.militaryPatrolAnchor;
     return pedestrian.fortBaxterSoldier&&(anchor.x!=0||anchor.y!=0||anchor.z!=0);
+}
+
+static bool storylandIsLivingArmyPedestrian(const StorylandRuntimePed& pedestrian,bool vcs) {
+    const auto& stats=pedestrian.zombie.active?pedestrian.zombie.originalStats:pedestrian.stats;
+    return pedestrian.health>0&&(pedestrian.fortBaxterSoldier||
+        pedestrian.serviceRole==StorylandServiceRole::Army||(vcs&&stats.valid&&stats.pedType==10));
 }
 
 void storylandUpdateMilitaryResponse(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld* world,
@@ -151,7 +179,7 @@ void storylandUpdateMilitaryResponse(StorylandPlayTestRuntime& runtime,const Sto
     runtime.fortBaxterAlarm=runtime.fortBaxterScriptStateObserved?runtime.militaryScriptHostile:
         StorylandFortBaxterRetailResponse::alarmFromMissionHeat(runtime.fortBaxterHeat);
     for(auto& pedestrian:runtime.pedestrians) {
-        if(pedestrian.scriptHandle>=0||pedestrian.health<=0)continue;
+        if(pedestrian.scriptHandle>=0||pedestrian.health<=0||pedestrian.zombie.active)continue;
         const bool protectedPlayer=storylandGangPlayerProtected(runtime,pedestrian.stats.pedType);
         if(protectedPlayer) {
             pedestrian.hostile=false;
@@ -300,6 +328,10 @@ void storylandBindAmbientCharacterCallbacks(StorylandPlayTestRuntime& runtime,
         for (int32_t slot : slots) {
             auto& ambient = runtime.pedestrians[size_t(slot)];
             storylandRestoreZombiePedestrian(ambient);
+            storylandClearHalloweenDefense(ambient);
+            ambient.halloweenPopulationSpawn=false;
+            ambient.halloweenBaxterCivilian=false;
+            ambient.halloweenViolenceUntil=0;
             const auto& actor = pedestrians[size_t(slot)];
             StorylandMissionEnvironment::Character ped;
             if(!ambient.speechIdentity)ambient.speechIdentity=storylandNewCharacterSpeechIdentity();
@@ -414,6 +446,19 @@ void storylandBindAmbientCharacterCallbacks(StorylandPlayTestRuntime& runtime,
     world.characterInControl = [&runtime](int32_t handle) {
         if (!runtime.missionEnvironment) return false;
         const auto& world = *runtime.missionEnvironment;
+        if (handle == 0) {
+            // Native IsPedInControl tests ped state, airborne/landing flags and
+            // health. SET_PLAYER_CONTROL and position freezing are independent.
+            const bool supported = runtime.playerWater.active?
+                runtime.crime.vcs&&!runtime.playerWater.drowning:runtime.grounded;
+            return runtime.health > 0 && world.health > 0 && !runtime.wastedActive &&
+                !runtime.busted && runtime.occupiedVehicle < 0 && !world.inVehicle &&
+                runtime.vehicleAction == StorylandVehicleAction::None &&
+                !runtime.vehicleExitPose.active && !runtime.playerJetSkiFallActive &&
+                !runtime.playerBulletReaction.knockdown &&
+                runtime.playerReaction.action != StorylandPlayerReaction::EvadeDive &&
+                supported && !runtime.jumpLaunching && runtime.landingTime <= 0;
+        }
         const auto found = world.missionCharacters.find(handle);
         if (found == world.missionCharacters.end()) return false;
         const auto& character = found->second;
@@ -611,7 +656,8 @@ float storylandVehicleTyreGrip(const StorylandRuntimeVehicle& vehicle) {
     const size_t count = vehicle.nativeDefinition.twoWheels() ? 2 : 4;
     float grip = 0;
     for (size_t wheel = 0; wheel < count; ++wheel) {
-        grip += vehicle.tyreStatus[wheel] == 0 ? 1.0f : 0.5f;
+        grip += StorylandVehicleTyres::grip(vehicle.nativeDefinition.vcsModelLayout,
+            vehicle.nativeDefinition.twoWheels(),vehicle.tyreStatus[wheel]);
     }
     return grip / float(count);
 }
@@ -730,7 +776,25 @@ void storylandApplyMissionVehicleOverrides(StorylandRuntimeVehicle& vehicle,
     vehicle.visiblyDamaged = scripted.visiblyDamaged;
     vehicle.boatAnchored = scripted.boatAnchored;
     vehicle.tractionMultiplier = scripted.tractionMultiplier;
-    vehicle.tyreStatus = scripted.tyreStatus;
+    if(scripted.tyresChangedByScript||scripted.spawnedSlot<0) {
+        for(size_t wheel=0;wheel<vehicle.tyreStatus.size();++wheel) {
+            const uint8_t bit=uint8_t(1u<<wheel);
+            if(scripted.tyreStatus[wheel]==StorylandVehicleTyres::Burst&&
+                vehicle.tyreStatus[wheel]==StorylandVehicleTyres::Healthy&&
+                scripted.tyresChangedByScript) {
+                vehicle.tyres.pendingBursts|=bit;
+                vehicle.tyres.pendingForces|=scripted.burstTyreForcesMask&bit;
+            } else if(scripted.tyreStatus[wheel]!=StorylandVehicleTyres::Burst) {
+                vehicle.tyres.pendingBursts&=uint8_t(~bit);
+                vehicle.tyres.pendingForces&=uint8_t(~bit);
+            }
+        }
+        vehicle.tyreStatus=scripted.tyreStatus;
+        vehicle.tyres.suspensionInitialized=vehicle.tyres.lateralInitialized=false;
+        vehicle.nativeRest={};
+        scripted.tyresChangedByScript=false;
+        scripted.burstTyreForcesMask=0;
+    }
     vehicle.traction = std::max(0.0f, vehicle.nativeDefinition.traction * vehicle.tractionMultiplier) *
         storylandVehicleTyreGrip(vehicle);
     vehicle.colorSet = scripted.colorSet;
@@ -777,9 +841,7 @@ void storylandCaptureMissionVehicleOverrides(const StorylandRuntimeVehicle& vehi
     scripted.colorSet = vehicle.colorSet;
     scripted.scriptColorSet = vehicle.scriptColorSet;
     scripted.clumpVisible = vehicle.clumpVisible;
-    for (size_t wheel = 0; wheel < scripted.tyreStatus.size(); ++wheel) {
-        scripted.tyreStatus[wheel] = std::max(scripted.tyreStatus[wheel], vehicle.tyreStatus[wheel]);
-    }
+    if(!scripted.tyresChangedByScript)scripted.tyreStatus=vehicle.tyreStatus;
     if (!scripted.rotationChangedByScript) {
         scripted.rotation = {vehicle.bodyRoll - vehicle.roadRoll,
             vehicle.bodyPitch + vehicle.roadPitch, actor.yaw - 90.0f};
@@ -788,6 +850,8 @@ void storylandCaptureMissionVehicleOverrides(const StorylandRuntimeVehicle& vehi
 
 namespace {
 StorylandVehicleAccessState vehicleAccessState(const StorylandRuntimeVehicle& vehicle);
+std::array<float,3> vehicleCenterOfMass(const StorylandRuntimeVehicle& vehicle);
+
 bool vcs039aTurnForce(StorylandPlayTestRuntime& runtime,
     std::vector<StorylandNativeTrafficActor>& actors,int32_t car,int32_t character,uint32_t random);
 bool vcsHelicopterHeightAboveSurface(const StorylandNativeWorld& world,
@@ -1004,6 +1068,30 @@ void storylandBindVehicleAutopilotCallbacks(StorylandPlayTestRuntime& runtime,
     };
 }
 
+void storylandInitializeVcsVehicleComponents(StorylandRuntimeVehicle& vehicle,
+    StorylandMissionEnvironment& world) {
+    const auto& definition = vehicle.nativeDefinition;
+    if (vehicle.explicitComponents || !definition.vcsModelLayout || !definition.pspCollision ||
+        definition.extraComponentCount <= 0) return;
+
+    if (definition.skipExtraComponentSelection) {
+        vehicle.explicitComponents = true;
+        vehicle.components = {-1, -1};
+        return;
+    }
+
+    std::array<int8_t, 2> requested{-2, -2};
+    const auto pending = world.vehicleModelComponents.find(-1);
+    if (pending != world.vehicleModelComponents.end()) {
+        requested = {int8_t(pending->second[0]), int8_t(pending->second[1])};
+        world.vehicleModelComponents.erase(pending);
+    }
+    vehicle.components = storylandChooseLcsVehicleComponents(definition.extraComponentCount,
+        definition.extraComponentRules, requested, world.weatherState.previous,
+        world.weatherState.current, [&world] { return world.nextNativeRandom(); });
+    vehicle.explicitComponents = true;
+}
+
 void storylandStepVehicleScriptPhysics(StorylandRuntimeVehicle& vehicle,
     StorylandNativeTrafficActor& actor, float seconds) {
     if (!std::isfinite(seconds) || seconds <= 0 || vehicle.positionFrozen) {
@@ -1063,9 +1151,7 @@ int32_t storylandFindAmbientVehicleNoSave(StorylandPlayTestRuntime& runtime,
         const size_t slot = count - 1;
         auto& vehicle = runtime.vehicles[slot];
         const auto& actor = actors[slot];
-        const uint32_t flags = vehicle.nativeDefinition.modelFlags;
-        const int handlingClass = flags & 0x01000000u ? 2 : flags & 0x02000000u ? 3 :
-            flags & 0x04000000u ? 5 : flags & 0x08000000u ? 4 : 1;
+        const int handlingClass = vehicle.nativeDefinition.appearanceClass();
         if (!vehicle.nativeDefinition.hasNativeHandling || (handlingClass != 1 && handlingClass != 2) ||
             (aliveOnly && vehicle.health == 0) || (model >= 0 && uint32_t(model) != vehicle.nativeDefinition.modelId)) {
             continue;
@@ -1127,9 +1213,44 @@ bool storylandMissionDriverProtected(const StorylandPlayTestRuntime& runtime,
     if (car == world.missionVehicles.end()) {
         return false;
     }
-    const auto driver = world.missionCharacters.find(car->second.driver);
+    auto driver = world.missionCharacters.find(car->second.driver);
+    if (driver == world.missionCharacters.end())
+        driver = std::find_if(world.missionCharacters.begin(), world.missionCharacters.end(),
+            [&](const auto& entry) {
+                return entry.second.vehicle == vehicle.scriptHandle && entry.second.passengerSideCarjack;
+            });
     return driver != world.missionCharacters.end() &&
         (driver->second.cannotBeDraggedOut || driver->second.cantBeDraggedOut);
+}
+
+int32_t storylandEnsureCarjackDriver(StorylandPlayTestRuntime& runtime,
+    StorylandRuntimeVehicle& vehicle, const StorylandNativeTrafficActor& actor,
+    const StorylandNativePoint& position) {
+    if (!runtime.missionEnvironment || vehicle.coopControlled) return -1;
+    auto& environment = *runtime.missionEnvironment;
+    auto car = environment.missionVehicles.find(vehicle.scriptHandle);
+    if (car != environment.missionVehicles.end()) {
+        if (car->second.deleted || !car->second.alive ||
+            car->second.model != int32_t(vehicle.nativeDefinition.modelId) ||
+            car->second.spawnedSlot != int32_t(&vehicle - runtime.vehicles.data())) return -1;
+        const auto driver = environment.missionCharacters.find(car->second.driver);
+        if (driver != environment.missionCharacters.end() && driver->second.vehicle == vehicle.scriptHandle)
+            return driver->first;
+        for (const auto& entry : environment.missionCharacters)
+            if (entry.second.vehicle == vehicle.scriptHandle && entry.second.passengerSideCarjack)
+                return entry.first;
+    } else if (vehicle.scriptHandle >= 0) return -1;
+    if (!vehicle.hasDriver || vehicle.missionDriver ||
+        (vehicle.nativeDefinition.nativeType != 0 && !vehicle.nativeDefinition.motorcycle())) return -1;
+    const size_t slot = size_t(&vehicle - runtime.vehicles.data());
+    const int32_t handle = storylandPromoteCarjackDriver(runtime, slot, actor,
+        {position.x, position.y, position.z});
+    car = environment.missionVehicles.find(vehicle.scriptHandle);
+    if (handle < 0 || car == environment.missionVehicles.end()) return -1;
+    car->second.driver = handle;
+    vehicle.hasDriver = false;
+    vehicle.missionDriver = true;
+    return handle;
 }
 void storylandShiftPassengerSideCarjackDriver(StorylandPlayTestRuntime& runtime,
     const StorylandRuntimeVehicle& vehicle) {
@@ -1169,15 +1290,16 @@ void storylandCancelPassengerSideCarjack(StorylandPlayTestRuntime& runtime,
         }
     }
 }
-void storylandDisplaceScriptDriver(StorylandPlayTestRuntime& runtime,
-    const StorylandRuntimeVehicle& vehicle, const StorylandNativePoint& position) {
+bool storylandDisplaceScriptDriver(StorylandPlayTestRuntime& runtime,
+    const StorylandRuntimeVehicle& vehicle, const StorylandNativeTrafficActor& actor,
+    const StorylandNativePoint& position) {
     if (!runtime.missionEnvironment || vehicle.scriptHandle < 0) {
-        return;
+        return true;
     }
     auto& world = *runtime.missionEnvironment;
     const auto car = world.missionVehicles.find(vehicle.scriptHandle);
     if (car == world.missionVehicles.end()) {
-        return;
+        return true;
     }
     auto driver = world.missionCharacters.find(car->second.driver);
     if (driver == world.missionCharacters.end()) {
@@ -1188,24 +1310,72 @@ void storylandDisplaceScriptDriver(StorylandPlayTestRuntime& runtime,
     }
     if (driver != world.missionCharacters.end()) {
         auto& character = driver->second;
+        const float elapsed = std::max(0.0f, runtime.vehicleActionTime -
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Approach)] -
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Align)] -
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Open)]);
+        StorylandVcsPedFallState recovery;
+        const bool alive = character.alive && character.health > 0;
+        const bool automobile = vehicle.nativeDefinition.nativeType == 0;
+        const bool motorcycle = vehicle.nativeDefinition.motorcycle();
+        if (alive && automobile && !storylandPrepareCarjackedRecovery(world, vehicle.scriptHandle,
+            vehicle.nativeDefinition.lowVehicle(), runtime.vehicleExitRight,
+            vehicle.nativeDefinition.vcsModelLayout, elapsed, recovery,
+            runtime.vehicleEntryVariant == StorylandVehicleEntryVariant::QuickJack)) return false;
+        if (!character.nativePedRandomSeedInitialized) {
+            character.nativePedRandomSeed = uint8_t(world.nextNativeRandom());
+            character.nativePedRandomSeedInitialized = true;
+        }
+        if (alive && motorcycle) {
+            const float cosine = std::cos(actor.yaw * radians), sine = std::sin(actor.yaw * radians);
+            const std::array<float,3> velocity{cosine * vehicle.speed - sine * vehicle.lateralSpeed,
+                sine * vehicle.speed + cosine * vehicle.lateralSpeed, vehicle.verticalSpeed};
+            const float hitDuration = vehicle.nativeDefinition.carjackVictimHitSeconds;
+            if (!std::isfinite(hitDuration) || hitDuration <= 0 ||
+                !storylandCarjackBikeFall(world,
+                    character.nativePedRandomSeed, velocity, vehicle.scriptHandle,
+                    std::max(0.0f, elapsed - hitDuration), recovery)) return false;
+        }
         character.x = position.x;
         character.y = position.y;
         character.z = position.z;
+        character.heading = actor.yaw - 90;
         character.vehicle = -1;
         character.passengerSeat = -1;
         character.passengerSideCarjack = false;
-        character.objective = runtime.crime.vcs ? 0x00E0 : 0x0470;
-        character.objectiveTarget = runtime.crime.vcs ? 0 : vehicle.scriptHandle;
-        character.objectiveCompleted = false;
-        if(runtime.crime.vcs&&vehicle.nativeDefinition.nativeType==0)
-            storylandBeginVcsCarjackedGetUp(world,driver->first,vehicle.scriptHandle,
-                vehicle.nativeDefinition.lowVehicle(),runtime.vehicleExitRight,
-                std::max(0.0f,runtime.vehicleActionTime-runtime.vehicleTiming.seconds[0]-
-                    runtime.vehicleTiming.seconds[1]-runtime.vehicleTiming.seconds[2]));
+        character.attached = false;
+        character.attachment = {};
+        character.animationId = -1;
+        character.movementSpeed = 0;
+        character.walkingToTarget = false;
+        character.seekRoute.clear();
+        character.seekRouteCursor = 0;
+        world.characterVehicleTasks.erase(driver->first);
+        world.scriptedCharacterAnimations.erase(driver->first);
+        world.characterWanderTasks.erase(driver->first);
+        world.characterTargets.erase(driver->first);
+        world.pedAnimationRequests.erase(driver->first);
+        world.pedWaitStateMilliseconds.erase(driver->first);
+        world.lcsWaitAnimations.erase(driver->first);
+        storylandClearCrouch(character.crouch, world.gameMilliseconds);
+        if (runtime.crime.vcs) {
+            character.objective = 0x00E0;
+            character.objectiveTarget = 0;
+            character.objectiveCompleted = false;
+        }
+        if (alive && (automobile || motorcycle)) {
+            world.vcsPedFalls[driver->first] = recovery;
+            auto& combat = runtime.missionCombat[driver->first];
+            combat.contact.clear();
+            combat.melee = {};
+            combat.crouchPose = {};
+            combat.verticalSpeed = recovery.velocity[2];
+            combat.grounded = recovery.grounded;
+            combat.gravityPositionValid = false;
+            combat.airborneTime = combat.landingTime = 0;
+        }
         if (!runtime.crime.vcs) {
-            StorylandLcsEntityExtensionState::Task task;
-            task.objective = 41; task.target = vehicle.scriptHandle;
-            world.lcsEntityExtension.tasks[driver->first] = task;
+            storylandApplyLcsOrdinaryCarjackReaction(world, driver->first, vehicle.scriptHandle, true, elapsed);
         }
     }
     car->second.driver = -1;
@@ -1228,6 +1398,7 @@ void storylandDisplaceScriptDriver(StorylandPlayTestRuntime& runtime,
             }
         }
     }
+    return true;
 }
 unsigned pedestrianPathDirection(float x,float y) {
     constexpr float pi=3.14159265358979323846f;
@@ -1256,7 +1427,9 @@ StorylandNativePoint pedestrianFleeDestination(StorylandRuntimePed& ped,
         const unsigned difference=(toward+8-direction)&7u;
         if(std::hypot(target.x-actor.position.x,target.y-actor.position.y)<.5f||
             (ped.fleeRouteTime==0&&difference>2&&difference<6)) {
-            ped.fleeLastNode=ped.fleeNextNode;ped.fleeNextNode=UINT32_MAX;
+            ped.fleeLastNode=ped.fleeNextNode;
+            ped.fleeNextNode=UINT32_MAX;
+            ped.fleeRouteTime=0.0f;
         }
     }
     if(ped.fleeNextNode>=paths.nodes.size()&&ped.fleeRouteTime==0) {
@@ -1304,7 +1477,7 @@ StorylandNativePoint pedestrianFleeDestination(StorylandRuntimePed& ped,
         actor.position.y+(length>.0001f?awayY/length:desiredY)*10,actor.position.z};
 }
 bool scriptVehicleFrozen(const StorylandPlayTestRuntime& runtime,const StorylandRuntimeVehicle& vehicle) {
-    return vehicle.coopControlled||vehicle.coopSeatReserved||vehicle.positionFrozen||vehicle.craneCarried||storylandLcsVehiclePositionFrozen(runtime.missionEnvironment,vehicle.scriptHandle);
+    return vehicle.psychicControlled||vehicle.coopControlled||vehicle.coopSeatReserved||vehicle.positionFrozen||vehicle.craneCarried||storylandLcsVehiclePositionFrozen(runtime.missionEnvironment,vehicle.scriptHandle);
 }
 bool craneOwnsVehicle(const StorylandPlayTestRuntime& runtime,const StorylandRuntimeVehicle& vehicle) {
     if(vehicle.craneCarried)return true;
@@ -1330,6 +1503,7 @@ void stopFrozenVehicle(StorylandRuntimeVehicle& vehicle) {
     // CPhysical::ApplyMoveSpeed/ApplyTurnSpeed zero all velocity on a frozen body.
     vehicle.speed=0;vehicle.lateralSpeed=0;vehicle.verticalSpeed=0;vehicle.yawVelocity=0;
     vehicle.suspensionVelocity=0;vehicle.springPitchVelocity=0;vehicle.springRollVelocity=0;
+    vehicle.nativeVerticalDrift=0;
 }
 bool scriptVehicleHasDriver(const StorylandPlayTestRuntime& runtime,const StorylandRuntimeVehicle& vehicle) {
     if(vehicle.coopControlled||vehicle.hasDriver||vehicle.missionDriver)return true;
@@ -1373,6 +1547,7 @@ bool scriptVehicleAccessBlocked(const StorylandPlayTestRuntime& runtime,const St
     const auto& world=*runtime.missionEnvironment;
     const auto car=world.missionVehicles.find(vehicle.scriptHandle);
     if(car==world.missionVehicles.end())return false;
+    if(!exiting&&(car->second.deleted||!car->second.alive))return true;
     if(!exiting&&!storylandRetailVehicleLocksOpen(vehicle.nativeDefinition.vcsModelLayout,car->second.doorLock))return true;
     return exiting?car->second.doorLock==4:
         !vehicle.nativeDefinition.vcsModelLayout&&storylandLcsVehicleEntryBlocked(world,vehicle.scriptHandle,-1,1);
@@ -1385,37 +1560,11 @@ bool displaceScriptVehicleDriver(StorylandPlayTestRuntime& runtime,StorylandRunt
         vehicle.hasDriver = vehicle.missionDriver = false;
         return true;
     }
-    if(vehicle.hasDriver&&!vehicle.missionDriver&&runtime.crime.vcs&&
-        vehicle.nativeDefinition.nativeType==0&&runtime.missionEnvironment) {
-        const size_t slot=size_t(&vehicle-runtime.vehicles.data());
-        const int32_t handle=storylandPromoteCarjackDriver(runtime,slot,actor,{door.x,door.y,door.z});
-        const auto car=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
-        if(handle>=0&&car!=runtime.missionEnvironment->missionVehicles.end()) {
-            car->second.driver=handle;vehicle.hasDriver=false;vehicle.missionDriver=true;
-        }
-    }
+    if (vehicle.hasDriver && !vehicle.missionDriver && runtime.missionEnvironment &&
+        (vehicle.nativeDefinition.nativeType == 0 || vehicle.nativeDefinition.motorcycle()) &&
+        storylandEnsureCarjackDriver(runtime, vehicle, actor, door) < 0) return false;
     if(vehicle.hasDriver&&!vehicle.missionDriver) {vehicle.displacedDriverTime=4;vehicle.displacedDriverPosition=door;}
-    if(vehicle.nativeDefinition.vcsModelLayout) {
-        storylandDisplaceScriptDriver(runtime,vehicle,door);
-        vehicle.hasDriver=false;vehicle.missionDriver=false;
-        return true;
-    }
-    if(runtime.missionEnvironment) {
-        auto& world=*runtime.missionEnvironment;
-        const auto car=world.missionVehicles.find(vehicle.scriptHandle);
-        if(car!=world.missionVehicles.end()) {
-            const int32_t handle=car->second.driver;
-            const auto found=world.missionCharacters.find(handle);
-            if(found!=world.missionCharacters.end()) {
-                auto& ped=found->second;ped.vehicle=-1;ped.passengerSeat=-1;
-                ped.x=door.x;ped.y=door.y;ped.z=door.z;ped.walkingToTarget=false;
-                ped.objective=0;ped.objectiveTarget=-1;ped.objectiveCompleted=false;ped.animationId=-1;
-                world.characterVehicleTasks.erase(handle);world.pedAnimationRequests.erase(handle);
-                world.pedWaitStateMilliseconds.erase(handle);world.lcsWaitAnimations.erase(handle);
-            }
-            car->second.driver=-1;
-        }
-    }
+    if (!storylandDisplaceScriptDriver(runtime, vehicle, actor, door)) return false;
     vehicle.hasDriver=false;vehicle.missionDriver=false;
     return true;
 }
@@ -1426,7 +1575,13 @@ void releaseVehicleDriverInput(StorylandRuntimeVehicle& vehicle) {
     vehicle.bikeLeanInput=0;
 }
 void scriptPlayerLeavesVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntimeVehicle& vehicle) {
-    if(runtime.playerVehicleSeat<0)releaseVehicleDriverInput(vehicle);
+    if(runtime.playerVehicleSeat<0) {
+        vehicle.nativeRest={};
+        releaseVehicleDriverInput(vehicle);
+        vehicle.hasDriver=false;
+        vehicle.missionDriver=false;
+        vehicle.vcsTrafficRail.active=false;
+    }
     const bool boat=!vehicle.nativeDefinition.vcsModelLayout&&vehicle.nativeDefinition.nativeType==1;
     if(boat)vehicle.parked=true;
     if(!runtime.missionEnvironment)return;
@@ -1452,7 +1607,12 @@ void scriptPlayerLeavesVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntim
     runtime.missionEnvironment->playerPassengerSeat=-1;
 }
 void scriptPlayerEntersVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntimeVehicle& vehicle) {
-    if(runtime.playerVehicleSeat<0)vehicle.vcsTrafficRail.active=false;
+    vehicle.nativeVerticalDrift=0;
+    if(runtime.playerVehicleSeat<0) {
+        vehicle.vcsTrafficRail.active=false;
+        vehicle.nativeRest={};
+        vehicle.abandonedBody=false;
+    }
     vehicle.engineOn=true;
     if(vehicle.alarmMilliseconds==UINT16_MAX)vehicle.alarmMilliseconds=15000;
     if(vehicle.nativeDefinition.vcsModelLayout) {
@@ -1504,7 +1664,7 @@ bool deepCharacterWater(const StorylandNativeWorld& world,const StorylandNativeP
 }
 bool applyVehicleWater(StorylandRuntimeVehicle& vehicle,StorylandNativePoint& position,
     const StorylandNativeWorld& world,float seconds,float gravity,bool boat,float yaw,
-    bool preserveHorizontal=false) {
+    bool preserveHorizontal=false,float integratedVerticalDistance=0,bool honorCollisionDisabled=false) {
     float height=0;
     const bool water=storylandNativeWaterHeight(world,position.x,position.y,height)&&
         (!world.paths.vcs||boat||storylandVcsWaterDepthAllowsContact(position.z,height));
@@ -1513,11 +1673,13 @@ bool applyVehicleWater(StorylandRuntimeVehicle& vehicle,StorylandNativePoint& po
     if(!storylandStepWaterVehicle(vehicle.water,position.z,vehicle.verticalSpeed,
         preserveHorizontal?unusedSpeed:vehicle.speed,preserveHorizontal?unusedLateral:vehicle.lateralSpeed,
         vehicle.bodyHeight,height,water,boat,vehicle.health<=0,gravity,seconds,
-        !boat||!vehicle.nativeDefinition.vcsModelLayout))return false;
-    const StorylandNativeBody body{vehicle.halfLength,vehicle.halfWidth,.2f,vehicle.bodyHeight,yaw};
-    const auto movement=storylandMoveNativeBody(world,previous,position,body);
-    position=movement.clear?movement.position:previous;
-    if(movement.blocked)vehicle.verticalSpeed=0;
+        !boat||!vehicle.nativeDefinition.vcsModelLayout,integratedVerticalDistance))return false;
+    if(!honorCollisionDisabled||vehicle.collisionEnabled) {
+        const StorylandNativeBody body{vehicle.halfLength,vehicle.halfWidth,.2f,vehicle.bodyHeight,yaw};
+        const auto movement=storylandMoveNativeBody(world,previous,position,body);
+        position=movement.clear?movement.position:previous;
+        if(movement.blocked)vehicle.verticalSpeed=0;
+    }
     vehicle.grounded=false;vehicle.burning=false;vehicle.engineFireSpent=true;
     if(vehicle.water.engineFlooded)vehicle.throttle=0;
     return true;
@@ -1528,6 +1690,7 @@ bool vehicleGroundHeight(const StorylandNativeWorld& world,float x,float y,float
     const StorylandNativePoint bottom{x,y,reference-5.0f};
     uint8_t surface=0;
     const float fraction=storylandTraceNativeGround(world,top,bottom,surface,normal);
+    storylandDebugRoadProbes().record(top,bottom,fraction);
     if(fraction>=1.0f)return false;
     height=top.z+(bottom.z-top.z)*fraction;
     return std::isfinite(height);
@@ -1544,6 +1707,13 @@ float& vehicleVerticalVelocity(StorylandRuntimeVehicle& vehicle) {
         vehicle.suspensionVelocity:vehicle.verticalSpeed;
 }
 
+float roadVehicleForwardSpeed(const StorylandRuntimeVehicle& vehicle) {
+    // Both PS2 games project linear velocity onto the chassis forward axis.
+    // Heading already defines vehicle.speed, and local roll leaves forward unchanged.
+    const float pitch=(vehicle.bodyPitch+vehicle.roadPitch)*radians;
+    return vehicle.speed*std::cos(pitch)+vehicleVerticalVelocity(vehicle)*std::sin(pitch);
+}
+
 StorylandNativePoint vehicleAngularVelocity(const StorylandRuntimeVehicle& vehicle,float yaw) {
     const auto physical=VehicleContact::angularVelocityFromEulerRates(
         {vehicle.springPitchVelocity,vehicle.springRollVelocity,vehicle.yawVelocity*radians},
@@ -1553,11 +1723,28 @@ StorylandNativePoint vehicleAngularVelocity(const StorylandRuntimeVehicle& vehic
 }
 
 void applyVehicleAngularDelta(StorylandRuntimeVehicle& vehicle,float yaw,StorylandNativePoint delta) {
+    if(vehicle.nativeRest.sleeping&&(delta.x!=0||delta.y!=0||delta.z!=0))vehicle.nativeRest={};
     const auto rates=VehicleContact::eulerRatesFromAngularVelocity(delta,
         yaw*radians,(vehicle.bodyPitch+vehicle.roadPitch)*radians);
     vehicle.springPitchVelocity+=rates.x;
     vehicle.springRollVelocity+=rates.y;
     vehicle.yawVelocity+=rates.z/radians;
+}
+
+void rebaseVehicleMotionHeading(StorylandRuntimeVehicle& vehicle,float oldYaw,float newYaw) {
+    const float rotation=(oldYaw-newYaw)*radians;
+    const float c=std::cos(rotation),s=std::sin(rotation);
+    const float speed=vehicle.speed,lateral=vehicle.lateralSpeed;
+    vehicle.speed=c*speed-s*lateral;
+    vehicle.lateralSpeed=s*speed+c*lateral;
+    const float pitch=(vehicle.bodyPitch+vehicle.roadPitch)*radians;
+    const auto angular=VehicleContact::angularVelocityFromEulerRates(
+        {vehicle.springPitchVelocity,vehicle.springRollVelocity,vehicle.yawVelocity*radians},
+        oldYaw*radians,pitch);
+    const auto rates=VehicleContact::eulerRatesFromAngularVelocity(angular,newYaw*radians,pitch);
+    vehicle.springPitchVelocity=rates.x;
+    vehicle.springRollVelocity=rates.y;
+    vehicle.yawVelocity=rates.z/radians;
 }
 
 bool vcs039aTurnForce(StorylandPlayTestRuntime& runtime,
@@ -1590,50 +1777,110 @@ bool vcs039aTurnForce(StorylandPlayTestRuntime& runtime,
     const float turnMass=vehicle.nativeDefinition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f);
     const bool playerCharacter=runtime.crime.vcs?character==0:character==1;
     const float characterMass=playerCharacter?runtime.playerMass:StorylandNativePedMass;
-    if(!storylandVcs039aTurnVelocity(vehicleMatrix,vehicle.nativeDefinition.centerOfMass,
+    if(!storylandVcs039aTurnVelocity(vehicleMatrix,vehicleCenterOfMass(vehicle),
         {characterMatrix[12],characterMatrix[13],characterMatrix[14]},characterMass,turnMass,random,angular))return false;
     applyVehicleAngularDelta(vehicle,actor.yaw,{(angular[0]-before[0])*StorylandNativePhysicsRate,
         (angular[1]-before[1])*StorylandNativePhysicsRate,(angular[2]-before[2])*StorylandNativePhysicsRate});
     return true;
 }
 
+std::array<float,3> vehicleCenterOfMass(const StorylandRuntimeVehicle& vehicle) {
+    const bool unbalanced=vehicle.abandonedBody&&!vehicle.hasDriver&&!vehicle.missionDriver&&
+        !vehicle.bikeStandingOverride&&!vehicle.bikeBeingPickedUp;
+    return StorylandBikeDynamics::centerOfMass(vehicle.nativeDefinition,vehicle.bikeLeanInput,unbalanced);
+}
+
 VehicleContact::Body vehicleContactBody(const StorylandRuntimeVehicle& vehicle,
-    const StorylandNativeTrafficActor& actor,StorylandNativePoint point,bool fixed=false) {
+    const StorylandNativeTrafficActor& actor,StorylandNativePoint point,bool fixed=false,
+    bool originRelativeSpeed=false) {
     if(fixed)return {};
     const auto& definition=vehicle.nativeDefinition;
     const auto frame=storylandVehicleMeshFrame(definition,{actor.position.x,actor.position.y,actor.position.z},
         actor.yaw,definition.previewMinimumZ,vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,
         vehicle.bodyPitch+vehicle.roadPitch,actor.water);
-    const auto center=storylandVehicleTransformPoint(frame,{
-        definition.previewRoot[12]+definition.centerOfMass[0],
-        definition.previewRoot[13]+definition.centerOfMass[1]+
-            StorylandBikeDynamics::centerOfMassShift(definition,vehicle.bikeLeanInput),
-        definition.previewRoot[14]+definition.centerOfMass[2]});
+    const auto nativeFrame=storylandVehicleMatrixProduct(frame,definition.previewRoot);
+    const auto center=storylandVehicleTransformPoint(nativeFrame,vehicleCenterOfMass(vehicle));
     const float c=std::cos(actor.yaw*radians),s=std::sin(actor.yaw*radians);
-    return {{c*vehicle.speed-s*vehicle.lateralSpeed,s*vehicle.speed+c*vehicle.lateralSpeed,
+    VehicleContact::Body body{{c*vehicle.speed-s*vehicle.lateralSpeed,s*vehicle.speed+c*vehicle.lateralSpeed,
             vehicleVerticalVelocity(vehicle)},vehicleAngularVelocity(vehicle,actor.yaw),
         {point.x-center[0],point.y-center[1],point.z-center[2]},
         1/std::max(1.0f,vehicle.mass),definition.turnMass>0?
             1/std::max(1.0f,definition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f)):0};
+    // Native CPhysical point speed uses the model origin; effective mass and
+    // turn force use the rotated center of mass.
+    body.originArm={point.x-nativeFrame[12],point.y-nativeFrame[13],point.z-nativeFrame[14]};
+    body.useOriginArm=originRelativeSpeed;
+    return body;
+}
+
+void applyVehicleVelocityDelta(StorylandRuntimeVehicle& vehicle,float yaw,
+    StorylandNativePoint linear,StorylandNativePoint angular) {
+    if(vehicle.nativeRest.sleeping&&StorylandVehicleRest::hasMotion(linear,angular))vehicle.nativeRest={};
+    const float c=std::cos(yaw*radians),s=std::sin(yaw*radians);
+    vehicle.speed+=c*linear.x+s*linear.y;
+    vehicle.lateralSpeed+=c*linear.y-s*linear.x;
+    vehicleVerticalVelocity(vehicle)+=linear.z;
+    applyVehicleAngularDelta(vehicle,yaw,angular);
 }
 
 void applyVehicleImpulse(StorylandRuntimeVehicle& vehicle,float yaw,const VehicleContact::Body& body,
     StorylandNativePoint linear,StorylandNativePoint turn) {
-    const float c=std::cos(yaw*radians),s=std::sin(yaw*radians);
-    vehicle.speed+=(c*linear.x+s*linear.y)*body.inverseMass;
-    vehicle.lateralSpeed+=(c*linear.y-s*linear.x)*body.inverseMass;
-    vehicleVerticalVelocity(vehicle)+=linear.z*body.inverseMass;
-    const auto torque=VehicleContact::scale(VehicleContact::cross(body.arm,turn),body.inverseTurnMass);
-    applyVehicleAngularDelta(vehicle,yaw,torque);
+    applyVehicleVelocityDelta(vehicle,yaw,VehicleContact::scale(linear,body.inverseMass),
+        VehicleContact::scale(VehicleContact::cross(body.arm,turn),body.inverseTurnMass));
+}
+
+void flushVehicleTyreBursts(StorylandPlayTestRuntime& runtime,
+    StorylandRuntimeVehicle& vehicle,const StorylandNativeTrafficActor& actor,size_t slot) {
+    const uint8_t pending=vehicle.tyres.pendingBursts;
+    if(!pending)return;
+    const auto& definition=vehicle.nativeDefinition;
+    const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+        {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+        vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,
+        vehicle.bodyPitch+vehicle.roadPitch),definition.previewRoot);
+    const StorylandNativePoint right{frame[0],frame[1],frame[2]};
+    const StorylandNativePoint forward{frame[4],frame[5],frame[6]};
+    const auto center=vehicleCenterOfMass(vehicle);
+    const StorylandNativePoint centerOffset{
+        frame[0]*center[0]+frame[4]*center[1]+frame[8]*center[2],
+        frame[1]*center[0]+frame[5]*center[1]+frame[9]*center[2],
+        frame[2]*center[0]+frame[6]*center[1]+frame[10]*center[2]};
+    const auto arm=VehicleContact::subtract(forward,centerOffset);
+    for(size_t wheel=0;wheel<StorylandVehicleTyres::count(definition);++wheel) {
+        const uint8_t bit=uint8_t(1u<<wheel);
+        if(!(pending&bit)||vehicle.tyreStatus[wheel]!=StorylandVehicleTyres::Burst)continue;
+        if(!definition.twoWheels())runtime.statistics["TyresPopped"]+=1;
+        StorylandPlayTestSoundEvent sound(StorylandPlayTestSound::VehicleTyrePop);
+        sound.vehicle=int(slot);sound.position=actor.position;sound.positioned=true;
+        runtime.soundEvents.push_back(sound);
+        vehicle.nativeRest={};
+        vehicle.vcsTrafficRail.active=false;
+        if(runtime.missionEnvironment) {
+            const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+            if(found!=runtime.missionEnvironment->missionVehicles.end()&&found->second.scriptStatus==2)
+                found->second.scriptStatus=3;
+        }
+        if(vehicle.tyres.pendingForces&bit) {
+            const float multiplier=(definition.twoWheels()?.02f:.03f)*StorylandVehicleStepsPerSecond;
+            const float linear=(2.0f*storylandNativeRandomUnit(vehicle.tyres.random)-1.0f)*multiplier;
+            const float turn=(2.0f*storylandNativeRandomUnit(vehicle.tyres.random)-1.0f)*multiplier;
+            applyVehicleVelocityDelta(vehicle,actor.yaw,VehicleContact::scale(right,linear),
+                VehicleContact::scale(VehicleContact::cross(arm,right),turn));
+        }
+    }
+    vehicle.tyres.pendingBursts=vehicle.tyres.pendingForces=0;
 }
 
 void recordVehicleContactImpulse(StorylandRuntimeVehicle& vehicle,float impulse,
-    const StorylandNativePoint& normal) {
+    const StorylandNativePoint& normal,bool genuine=true) {
+    if(vehicle.nativeRest.sleeping&&std::isfinite(impulse)&&impulse>0)vehicle.nativeRest={};
     const auto& definition=vehicle.nativeDefinition;
+    if(definition.domain==StorylandVehicleDomain::Road&&std::isfinite(impulse)&&impulse>0)
+        vehicle.roadContactDeltaSpeed=std::max(vehicle.roadContactDeltaSpeed,
+            impulse/std::max(1.0f,vehicle.mass));
     if(definition.twoWheels()&&vehicle.canBeDamaged&&
         impulse>20.0f*StorylandNativePhysicsRate)vehicle.bikeStandingOverride=false;
-    const bool riderVehicle=definition.vcsJetSki()||
-        (definition.vcsModelLayout&&definition.twoWheels());
+    const bool riderVehicle=genuine&&(definition.vcsJetSki()||definition.twoWheels());
     if(!riderVehicle||!std::isfinite(impulse)||impulse<=0||
         !std::isfinite(normal.x)||!std::isfinite(normal.y)||!std::isfinite(normal.z))return;
     const float nativeImpulse=impulse/StorylandNativePhysicsRate;
@@ -1643,32 +1890,238 @@ void recordVehicleContactImpulse(StorylandRuntimeVehicle& vehicle,float impulse,
     }
 }
 
-VehicleContact::Impact applyVehicleWorldImpulse(StorylandRuntimeVehicle& vehicle,
+VehicleContact::Body vehicleBodyAtContact(const StorylandRuntimeVehicle& vehicle,
     const StorylandNativeTrafficActor& actor,const StorylandNativeContact& contact) {
+    const auto current=vehicleContactBody(vehicle,actor,contact.point,false,true);
+    if(!contact.bodyPositionValid&&!contact.bodyYawValid)return current;
+    auto contactActor=actor;
+    if(contact.bodyPositionValid)contactActor.position=contact.bodyPosition;
+    if(contact.bodyYawValid)contactActor.yaw=contact.bodyYaw;
+    auto body=vehicleContactBody(vehicle,contactActor,contact.point,false,true);
+    body.velocity=current.velocity;
+    body.angularVelocity=current.angularVelocity;
+    return body;
+}
+
+VehicleContact::Impact applyVehicleWorldImpulse(StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor,const StorylandNativeContact& contact,float seconds=0) {
     if(!contact.valid)return {};
-    const auto body=vehicleContactBody(vehicle,actor,contact.point);
-    const auto hit=VehicleContact::impact(body,{},contact.normal);
-    recordVehicleContactImpulse(vehicle,hit.impulse,contact.normal);
-    const auto impulse=VehicleContact::scale(contact.normal,hit.impulse);
-    applyVehicleImpulse(vehicle,actor.yaw,body,impulse,impulse);
+    const auto normal=VehicleContact::unit(contact.normal);
+    if(VehicleContact::dot(normal,normal)<.5f)return {};
+    auto body=vehicleBodyAtContact(vehicle,actor,contact);
+    if(contact.approximate) {body.arm={};body.originArm={};}
+    const auto& definition=vehicle.nativeDefinition;
+    const float up=std::cos((vehicle.bodyRoll-vehicle.roadRoll)*radians)*
+        std::cos((vehicle.bodyPitch+vehicle.roadPitch)*radians);
+    VehicleContact::Impact hit;
+    if(definition.domain==StorylandVehicleDomain::Road) {
+        VehicleContact::StaticRoadImpactParameters parameters;
+        parameters.seconds=seconds;
+        parameters.upZ=up;
+        parameters.twoWheels=definition.twoWheels();
+        parameters.abandonedOrWrecked=vehicle.abandonedBody||vehicle.wrecked;
+        parameters.inWater=vehicle.water.immersion>0;
+        parameters.staticBuildingOrInfinite=contact.staticBuildingOrInfinite;
+        vehicle.hitStaticWallThisFrame=vehicle.hitStaticWallThisFrame||contact.staticBuildingOrInfinite;
+        parameters.hasHitWall=vehicle.hitStaticWallThisFrame;
+        VehicleContact::RoadImpactAccumulator accumulator;
+        StorylandNativePoint frictionVelocity{},frictionAngular{};
+        const size_t contactCount=std::max<size_t>(1,contact.roadContacts.size());
+        const auto accumulate=[&](const StorylandNativeContactPoint& point) {
+            const auto direction=VehicleContact::unit(point.normal);
+            if(VehicleContact::dot(direction,direction)<.5f)return;
+            auto atPoint=body;
+            const auto offset=VehicleContact::subtract(point.point,contact.point);
+            atPoint.arm=VehicleContact::add(body.arm,offset);
+            atPoint.originArm=VehicleContact::add(body.originArm,offset);
+            auto response=VehicleContact::staticRoadImpact(atPoint,direction,parameters);
+            response.hit.point=point.point;
+            accumulator.addContact(atPoint,direction,response);
+            if(response.hit.impulse<=0)return;
+            const float adhesion=definition.hasNativeSurfaceAdhesion?
+                VehicleContact::roadBodyAdhesiveLimit(definition.surfaceAdhesion,
+                    point.surfaceA,point.surfaceB,up,vehicle.wrecked,response.hit.impulse,
+                    !definition.vcsModelLayout&&definition.modelId==169)/float(contactCount):0.0f;
+            // The normal response is accumulated separately from the friction
+            // response. Later friction contacts see preceding friction deltas.
+            atPoint.velocity=VehicleContact::add(atPoint.velocity,frictionVelocity);
+            atPoint.angularVelocity=VehicleContact::add(atPoint.angularVelocity,frictionAngular);
+            const auto friction=VehicleContact::staticBodyFriction(atPoint,direction,adhesion,
+                seconds,point.surfaceA,point.surfaceB);
+            frictionVelocity=VehicleContact::add(frictionVelocity,
+                VehicleContact::scale(friction.impulse,atPoint.inverseMass));
+            frictionAngular=VehicleContact::add(frictionAngular,VehicleContact::scale(
+                VehicleContact::cross(atPoint.arm,friction.impulse),atPoint.inverseTurnMass));
+            if(friction.sparkCount&&friction.tangentialSpeed>vehicle.bodyScrapeSpeed) {
+                vehicle.bodyScrapeSpeed=friction.tangentialSpeed;
+                vehicle.bodyScrapePosition=point.point;
+                vehicle.bodyScrapeVelocity=friction.sparkVelocity;
+            }
+        };
+        if(contact.roadContacts.empty())accumulate({contact.point,normal,contact.penetration,
+            contact.surfaceA,contact.surfaceB});
+        else for(const auto& point:contact.roadContacts)accumulate(point);
+        hit=accumulator.strongest;
+        applyVehicleVelocityDelta(vehicle,actor.yaw,
+            VehicleContact::add(accumulator.averageLinear(),frictionVelocity),
+            VehicleContact::add(accumulator.averageAngular(),frictionAngular));
+        // Damage/ejection retain the strongest real collision, not a summed
+        // impulse from every overlapping sphere.
+        recordVehicleContactImpulse(vehicle,hit.impulse,accumulator.strongestNormal,!contact.approximate);
+    } else {
+        hit=VehicleContact::impact(body,{},normal);
+        hit.point=contact.point;
+        const auto impulse=VehicleContact::scale(normal,hit.impulse);
+        applyVehicleImpulse(vehicle,actor.yaw,body,impulse,impulse);
+    }
+    if(definition.domain!=StorylandVehicleDomain::Road)
+        recordVehicleContactImpulse(vehicle,hit.impulse,normal,!contact.approximate);
+    vehicle.bodyContact=true;
+    vehicle.pendingBodyImpact=true;
+    return hit;
+}
+
+VehicleContact::Impact applyVehicleNativeObjectImpulse(StorylandPlayTestRuntime& runtime,
+    const StorylandNativeWorld& world,StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor,const StorylandNativeContact& contact,int32_t vehicleSlot,
+    float seconds=0) {
+    if(!runtime.missionEnvironment||world.scriptEnvironment!=runtime.missionEnvironment)
+        return applyVehicleWorldImpulse(vehicle,actor,contact,seconds);
+    if(!contact.valid)return {};
+    const auto normal=VehicleContact::unit(contact.normal);
+    if(VehicleContact::dot(normal,normal)<.5f)return {};
+    const auto first=vehicleBodyAtContact(vehicle,actor,contact);
+    const auto impactIdentity=[&]() -> uint64_t {
+        if(vehicleSlot<0||size_t(vehicleSlot)>=runtime.vehicles.size()||
+            &runtime.vehicles[size_t(vehicleSlot)]!=&vehicle)return 0;
+        auto& sweep=vehicle.pedestrianSweep;
+        if(!sweep.identity||sweep.model!=vehicle.nativeDefinition.modelId) {
+            if(!runtime.nextVehiclePedContactIdentity)++runtime.nextVehiclePedContactIdentity;
+            sweep.identity=runtime.nextVehiclePedContactIdentity++;
+            if(!runtime.nextVehiclePedContactIdentity)++runtime.nextVehiclePedContactIdentity;
+            sweep.model=vehicle.nativeDefinition.modelId;
+        }
+        return sweep.identity;
+    };
+    if(contact.scriptObjectHandle>=0) {
+        auto& objects=runtime.missionEnvironment->objects;
+        const auto found=std::find_if(objects.begin(),objects.end(),[&](const auto& object) {
+            return object.handle==contact.scriptObjectHandle;
+        });
+        if(found!=objects.end()&&found->dynamic&&found->collisionEnabled&&!found->positionFrozen&&
+            !found->damage.disableMoveForce&&found->attachedCharacter<0&&found->attachedVehicle<0&&
+            std::isfinite(found->damage.mass)&&found->damage.mass>0&&
+            std::isfinite(found->damage.turnMass)&&found->damage.turnMass>0&&
+            std::all_of(found->velocity.begin(),found->velocity.end(),[](float value){return std::isfinite(value);})&&
+            std::all_of(found->rotationVelocity.begin(),found->rotationVelocity.end(),[](float value){return std::isfinite(value);})) {
+            VehicleContact::Body second;
+            second.velocity={found->velocity[0],found->velocity[1],found->velocity[2]};
+            second.angularVelocity={found->rotationVelocity[0],found->rotationVelocity[1],found->rotationVelocity[2]};
+            second.arm={contact.point.x-found->x,contact.point.y-found->y,contact.point.z-found->z};
+            second.inverseMass=1.0f/found->damage.mass;
+            second.inverseTurnMass=found->damage.disableTurnForce?0.0f:1.0f/found->damage.turnMass;
+            second.elasticity=std::clamp(found->damage.elasticity,0.0f,1.0f);
+            auto hit=VehicleContact::impact(first,second,normal);
+            hit.point=contact.point;
+            // The prop can still be overlapping while moving away. Let it
+            // separate from this vehicle even when no new impulse is needed.
+            found->nativeImpactVehicleSlot=vehicleSlot;
+            found->nativeImpactVehicleIdentity=impactIdentity();
+            vehicle.bodyContact=true;
+            vehicle.pendingBodyImpact=true;
+            if(found->recordsCollisions) {
+                found->collided=true;
+                if(vehicle.scriptHandle>=0&&found->collidedVehicles.size()<6&&
+                    std::find(found->collidedVehicles.begin(),found->collidedVehicles.end(),vehicle.scriptHandle)==found->collidedVehicles.end())
+                    found->collidedVehicles.push_back(vehicle.scriptHandle);
+            }
+            if(hit.impulse>0&&std::isfinite(hit.impulse)) {
+                const auto impulse=VehicleContact::scale(normal,hit.impulse);
+                applyVehicleImpulse(vehicle,actor.yaw,first,impulse,impulse);
+                const auto linear=VehicleContact::subtract(second.velocity,
+                    VehicleContact::scale(impulse,second.inverseMass));
+                const auto angular=VehicleContact::subtract(second.angularVelocity,
+                    VehicleContact::scale(VehicleContact::cross(second.arm,impulse),second.inverseTurnMass));
+                found->velocity={linear.x,linear.y,linear.z};
+                found->rotationVelocity={angular.x,angular.y,angular.z};
+                recordVehicleContactImpulse(vehicle,hit.impulse,normal,!contact.approximate);
+            }
+            return hit;
+        }
+    }
+    if(contact.nativeInstance>=world.instances.size())return applyVehicleWorldImpulse(vehicle,actor,contact,seconds);
+    const auto staticHit=VehicleContact::impact(first,{},normal);
+    auto* object=storylandUprootNativeObject(*runtime.missionEnvironment,world,contact.nativeInstance,
+        staticHit.impulse/StorylandNativePhysicsRate,vehicleSlot,runtime.cheats.halloween);
+    if(!object)return applyVehicleWorldImpulse(vehicle,actor,contact,seconds);
+    object->nativeImpactVehicleIdentity=impactIdentity();
+    VehicleContact::Body second;
+    second.arm={contact.point.x-object->x,contact.point.y-object->y,contact.point.z-object->z};
+    second.inverseMass=1.0f/object->damage.mass;
+    second.inverseTurnMass=object->damage.disableTurnForce?0.0f:1.0f/object->damage.turnMass;
+    second.elasticity=object->damage.elasticity;
+    auto hit=VehicleContact::impact(first,second,normal);
+    hit.point=contact.point;
+    const auto impulse=VehicleContact::scale(normal,hit.impulse);
+    applyVehicleImpulse(vehicle,actor.yaw,first,impulse,impulse);
+    const auto linear=VehicleContact::scale(impulse,-second.inverseMass);
+    const auto angular=VehicleContact::scale(VehicleContact::cross(second.arm,impulse),-second.inverseTurnMass);
+    object->velocity={linear.x,linear.y,linear.z};
+    object->rotationVelocity={angular.x,angular.y,angular.z};
+    recordVehicleContactImpulse(vehicle,hit.impulse,normal,!contact.approximate);
     return hit;
 }
 
 void resolveVehicleBodyMovement(StorylandRuntimeVehicle& vehicle, StorylandNativeTrafficActor& actor,
-    const StorylandNativePoint& previous, const StorylandNativeMoveResult& movement) {
+    const StorylandNativePoint& previous, const StorylandNativeMoveResult& movement,float seconds=0,
+    StorylandPlayTestRuntime* runtime=nullptr,const StorylandNativeWorld* world=nullptr,int32_t vehicleSlot=-1) {
     actor.position=movement.clear?movement.position:previous;
     if(!movement.contact.valid)return;
-    vehicle.bodyContact=true;
-    vehicle.pendingBodyImpact=true;
-    applyVehicleWorldImpulse(vehicle,actor,movement.contact);
+    if(runtime&&world)
+        applyVehicleNativeObjectImpulse(*runtime,*world,vehicle,actor,movement.contact,vehicleSlot,seconds);
+    else
+        applyVehicleWorldImpulse(vehicle,actor,movement.contact,seconds);
 }
 
 StorylandNativeBody vehicleBody(const StorylandRuntimeVehicle& vehicle,float yaw);
+void settleAbandonedBikeMotion(StorylandRuntimeVehicle& vehicle,const StorylandNativeTrafficActor& actor,
+    const StorylandNativeWorld& world);
 
 bool usesNativeVehicleSuspension(const StorylandVehicleDefinition& definition) {
     return definition.domain==StorylandVehicleDomain::Road&&definition.hasNativeHandling&&
         definition.hasNativeSuspension&&definition.suspensionForce>0&&
         definition.physicalWheels().size()==4;
+}
+
+void advanceVehicleVerticalDrift(StorylandRuntimeVehicle& vehicle,StorylandNativePoint& position,
+    float seconds) {
+    vehicle.nativeVerticalDrift=0;
+    if(vehicle.positionFrozen||!usesNativeVehicleSuspension(vehicle.nativeDefinition)||
+        !(seconds>0)||!std::isfinite(seconds))return;
+    const float distance=vehicleVerticalVelocity(vehicle)*seconds;
+    if(!std::isfinite(distance))return;
+    position.z+=distance;
+    vehicle.nativeVerticalDrift=distance;
+}
+
+void retainVehicleVerticalDrift(StorylandRuntimeVehicle& vehicle,
+    const StorylandNativePoint& previous,const StorylandNativePoint& resolved) {
+    const float drift=vehicle.nativeVerticalDrift;
+    const float travelled=resolved.z-previous.z;
+    if(!std::isfinite(travelled)) {vehicle.nativeVerticalDrift=0;return;}
+    vehicle.nativeVerticalDrift=drift>=0?std::clamp(travelled,0.0f,drift):
+        std::clamp(travelled,drift,0.0f);
+}
+
+bool vehicleHasDrivenWheelContact(const StorylandRuntimeVehicle& vehicle) {
+    const auto& definition=vehicle.nativeDefinition;
+    if(vehicle.contactsValid&&definition.nativeType==0)
+        return StorylandVcsVehicleContactTimers::contactCounts(
+            vehicle.wheelContactTimers,definition.driveType).driven>0;
+    if(vehicle.contactsValid&&definition.twoWheels())
+        return StorylandVcsVehicleContactTimers::bikeRearWheelContact(vehicle.wheelContactTimers);
+    return storylandVehicleDriveGrip(definition,vehicle.wheelContacts,
+        vehicle.grounded,vehicle.contactsValid)>0;
 }
 
 bool vehicleAttachedToRope(const StorylandPlayTestRuntime& runtime,const StorylandRuntimeVehicle& vehicle) {
@@ -1690,30 +2143,45 @@ void updateVehicleRoadReference(StorylandRuntimeVehicle& vehicle,float pitch,flo
 
 void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActor& actor,
     const StorylandNativeWorld& world,float seconds,bool playerControlled=false,
-    float gravity=StorylandGravityPerSecond,bool riderBalancing=false) {
+    float gravity=StorylandGravityPerSecond,bool riderBalancing=false,
+    StorylandPlayTestRuntime* runtime=nullptr,int32_t vehicleSlot=-1) {
     const auto& definition=vehicle.nativeDefinition;
     vehicle.contactsValid=false;
     if(!std::isfinite(seconds)||seconds<0)return;
+    // A floor/ceiling response can remove the predicted vertical velocity.
+    // Only its surviving component was already integrated; subtracting a
+    // stopped component would reverse the accepted landing/ceiling contact.
+    const float continuedDrift=seconds>0?vehicleVerticalVelocity(vehicle)*seconds:0;
+    const float integratedVerticalDistance=vehicle.nativeVerticalDrift>0&&continuedDrift>0?
+        std::min(vehicle.nativeVerticalDrift,continuedDrift):
+        vehicle.nativeVerticalDrift<0&&continuedDrift<0?
+            std::max(vehicle.nativeVerticalDrift,continuedDrift):0;
+    if(seconds>0||vehicle.positionFrozen)vehicle.nativeVerticalDrift=0;
     if(seconds>0&&!playerControlled)
         vehicle.bikeLeanInput=StorylandBikeDynamics::leanInput(vehicle.bikeLeanInput,0,seconds);
     const auto& wheels=definition.physicalWheels();
     if(!definition.hasNativeSuspension||wheels.size()!=4||actor.water) {
+        vehicle.nativeVerticalDrift=0;
         vehicle.wheelContactHistoryValid={};
         return;
     }
     vehicle.contactsValid=true;
+    const bool retainNativeContact=definition.twoWheels()||definition.nativeType==0;
     const bool physical=usesNativeVehicleSuspension(definition);
     bool waterStep=false;
     if(physical&&seconds>0&&!vehicle.positionFrozen) {
         const float velocity=vehicleVerticalVelocity(vehicle);
         vehicle.suspensionVelocity=velocity;
         vehicle.verticalSpeed=velocity;
-        waterStep=applyVehicleWater(vehicle,actor.position,world,seconds,gravity,false,actor.yaw);
+        waterStep=applyVehicleWater(vehicle,actor.position,world,seconds,gravity,false,actor.yaw,
+            false,integratedVerticalDistance);
         if(waterStep)vehicle.suspensionVelocity=vehicle.verticalSpeed;
     }
     vehicle.suspensionAnchorZ=actor.position.z;vehicle.suspensionAnchorValid=true;
     const unsigned steps=std::max(1u,unsigned(std::ceil(seconds/.02f)));
     const float dt=seconds/steps,mass=std::max(1.0f,definition.mass*vehicle.massMultiplier*(vehicle.heavy?3.0f:1.0f)),inertia=std::max(1.0f,definition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f));
+    StorylandVehicleTyres::advanceSuspension(vehicle.tyres,vehicle.tyreStatus,
+        definition.twoWheels(),roadVehicleForwardSpeed(vehicle),seconds);
     for(unsigned step=0;step<steps;++step) {
         const auto frame=storylandVehicleMeshFrame(definition,{actor.position.x,actor.position.y,actor.position.z},
             actor.yaw,definition.previewMinimumZ,vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,
@@ -1726,17 +2194,14 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
             (playerControlled||riderBalancing||vehicle.hasDriver||vehicle.missionDriver||
              std::fabs(right.z)>.35f||std::fabs(forward.z)>.5f))
             vehicle.bikeStandingOverride=false;
-        std::array<StorylandNativePoint,4> normals{},axes{},dampingAxes{},arms{};
+        std::array<StorylandNativePoint,4> normals{},axes{},dampingAxes{},arms{},originArms{};
         std::array<float,4> speeds{};
-        const auto center=storylandVehicleTransformPoint(frame,{definition.previewRoot[12]+definition.centerOfMass[0],
-            definition.previewRoot[13]+definition.centerOfMass[1]+
-                StorylandBikeDynamics::centerOfMassShift(definition,vehicle.bikeLeanInput),
-            definition.previewRoot[14]+definition.centerOfMass[2]});
+        const auto center=storylandVehicleTransformPoint(nativeFrame,vehicleCenterOfMass(vehicle));
         bool contact=false;
         const float headingCosine=std::cos(actor.yaw*radians);
         const float headingSine=std::sin(actor.yaw*radians);
         const auto pointSpeed=[&](size_t i) {
-            const auto& r=arms[i];
+            const auto& r=originArms[i];
             const auto omega=vehicleAngularVelocity(vehicle,actor.yaw);
             return StorylandNativePoint{
                 headingCosine*vehicle.speed-headingSine*vehicle.lateralSpeed+omega.y*r.z-omega.z*r.y,
@@ -1758,12 +2223,18 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
             top[2]=wheel.upperZ+definition.previewRoot[14];bottom[2]=wheel.lowerZ+definition.previewRoot[14];
             const auto from=storylandVehicleTransformPoint(frame,top),to=storylandVehicleTransformPoint(frame,bottom);
             axes[i]=VehicleContact::unit({to[0]-from[0],to[1]-from[1],to[2]-from[2]});
-            uint8_t surface=0;const float fraction=storylandTraceNativeVehicleGround(world,{from[0],from[1],from[2]},
-                {to[0],to[1],to[2]},surface,&normals[i]);
+            const size_t tyre=definition.twoWheels()?i/2:i;
+            const bool missing=vehicle.tyreStatus[tyre]==StorylandVehicleTyres::Missing;
+            uint8_t surface=0;const float fraction=missing?1.0f:
+                storylandTraceNativeVehicleGround(world,{from[0],from[1],from[2]},
+                    {to[0],to[1],to[2]},surface,&normals[i]);
+            if(missing) {
+                vehicle.wheelContactHistoryValid[i]=false;
+                vehicle.wheelContactTimers[i]=0;
+            }
+            storylandDebugRoadProbes().record({from[0],from[1],from[2]},{to[0],to[1],to[2]},fraction);
             vehicle.wheelLineFractions[i]=fraction;
             vehicle.wheelContacts[i]=fraction<1;contact|=vehicle.wheelContacts[i];
-            const bool retainNativeContact=definition.motorcycle()||
-                (definition.vcsModelLayout&&definition.nativeType==0);
             if(vehicle.wheelContacts[i]||!retainNativeContact) {
                 vehicle.wheelContactPoints[i]={from[0]+(to[0]-from[0])*fraction,
                     from[1]+(to[1]-from[1])*fraction,from[2]+(to[2]-from[2])*fraction};
@@ -1780,20 +2251,28 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
                     vehicle.wheelContactPoints[i],rayStart,rayEnd,speed))
                     vehicle.wheelContactHistoryValid[i]=false;
             }
-            vehicle.wheelSpringRatios[i]=storylandVehicleSpringRatio(wheel,fraction);
+            vehicle.wheelSpringRatios[i]=StorylandVehicleTyres::springRatio(
+                storylandVehicleSpringRatio(wheel,fraction),wheel,vehicle.tyreStatus[tyre],
+                vehicle.tyres.reducedRadius[tyre]);
             dampingAxes[i]=storylandVehicleDampingDirection(axes[i],normals[i],
                 vehicle.wheelSpringRatios[i]);
             arms[i]={from[0]+(to[0]-from[0])*fraction-center[0],from[1]+(to[1]-from[1])*fraction-center[1],
                 from[2]+(to[2]-from[2])*fraction-center[2]};
+            originArms[i]={from[0]+(to[0]-from[0])*fraction-nativeFrame[12],
+                from[1]+(to[1]-from[1])*fraction-nativeFrame[13],
+                from[2]+(to[2]-from[2])*fraction-nativeFrame[14]};
             vehicle.wheelSpringImpulses[i]=vehicle.wheelDampingImpulses[i]=0;
         }
-        if(definition.motorcycle()||(definition.vcsModelLayout&&definition.nativeType==0))
+        if(retainNativeContact) {
             StorylandVcsVehicleContactTimers::advanceAll(vehicle.wheelContactTimers,
                 vehicle.wheelLineFractions,dt*StorylandVehicleStepsPerSecond);
-        if(definition.motorcycle()||(definition.vcsModelLayout&&definition.nativeType==0))
-            for(size_t i=0;i<4;++i)
-                if(vehicle.wheelContactTimers[i]<=0&&!vehicle.wheelContacts[i])
+            for(size_t i=0;i<4;++i) {
+                if(!vehicle.wheelContacts[i]&&!vehicle.wheelContactHistoryValid[i])
+                    vehicle.wheelContactTimers[i]=0;
+                if(vehicle.wheelContactTimers[i]<=0)
                     vehicle.wheelContactHistoryValid[i]=false;
+            }
+        }
         if(vehicle.positionFrozen||seconds<=0)continue;
         const auto averageNormal=StorylandBikeDynamics::averageContactNormal(
             vehicle.wheelContactNormals,vehicle.wheelContactTimers,up);
@@ -1803,7 +2282,7 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
             vehicle.grounded=contact;
             vehicle.verticalSpeed=vehicle.suspensionVelocity;
         }
-        if(definition.motorcycle()&&definition.hasNativeBikeDynamics&&
+        if(definition.twoWheels()&&definition.hasNativeBikeDynamics&&
             (balancedBike||vehicle.bikeBeingPickedUp||vehicle.bikeStandingOverride)) {
             const bool front=vehicle.wheelContactTimers[0]>0||vehicle.wheelContactTimers[1]>0;
             const bool rear=vehicle.wheelContactTimers[2]>0||vehicle.wheelContactTimers[3]>0;
@@ -1828,8 +2307,7 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
             const size_t line=definition.twoWheels()?
                 StorylandVcsVehicleContactTimers::bikeSelectedContactLine(vehicle.wheelLineFractions,visual):visual;
             const float ratio=vehicle.wheelSpringRatios[line];
-            const float nativeTarget=storylandVehicleWheelTarget(wheels[line],ratio);
-            const float target=nativeTarget+definition.wheels[visual].radius-wheels[line].radius;
+            const float target=storylandVehicleWheelTarget(wheels[line],ratio);
             vehicle.wheelPositions[visual]=storylandVehicleWheelFollow(vehicle.wheelPositions[visual],
                 target,dt);
         }
@@ -1859,7 +2337,7 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
                 speeds[i],projection(pointSpeed(i),n),effective,dt);
             vehicle.wheelDampingImpulses[i]=impulse;apply(i,n,impulse);
         }
-        if(definition.motorcycle()&&definition.hasNativeBikeDynamics) {
+        if(definition.twoWheels()&&definition.hasNativeBikeDynamics) {
             StorylandBikeDynamics::VisualLeanInput lean;
             lean.current=vehicle.bikeVisualLean;
             lean.tyreAcceleration={vehicle.bikeTyreAccelerationWorld[0],
@@ -1893,10 +2371,13 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
         vehicle.verticalSpeed=vehicle.suspensionVelocity;
         const auto previous=actor.position;
         auto next=previous;
-        next.z+=vehicle.suspensionVelocity*dt;
+        // Native road motion sweeps the complete XYZ velocity. The host keeps
+        // force substeps here, so consume only drift already accepted by that
+        // sweep; new spring, gravity and collision velocity still moves the body.
+        next.z+=vehicle.suspensionVelocity*dt-integratedVerticalDistance/float(steps);
         if(vehicle.collisionEnabled) {
             const auto movement=storylandMoveNativeBody(world,previous,next,vehicleBody(vehicle,actor.yaw));
-            resolveVehicleBodyMovement(vehicle,actor,previous,movement);
+            resolveVehicleBodyMovement(vehicle,actor,previous,movement,dt,runtime,&world,vehicleSlot);
             vehicle.suspensionVelocity=vehicleVerticalVelocity(vehicle);
         } else actor.position=next;
         vehicle.verticalSpeed=vehicle.suspensionVelocity;
@@ -1909,7 +2390,7 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
         const auto springImpulses=vehicle.wheelSpringImpulses;
         const auto dampingImpulses=vehicle.wheelDampingImpulses;
         // Publish contacts at the integrated pose without a second force step.
-        updateVehicleWheelContacts(vehicle,actor,world,0,playerControlled,gravity,riderBalancing);
+        updateVehicleWheelContacts(vehicle,actor,world,0,playerControlled,gravity,riderBalancing,runtime,vehicleSlot);
         vehicle.wheelSpringImpulses=springImpulses;
         vehicle.wheelDampingImpulses=dampingImpulses;
         vehicle.grounded=std::any_of(vehicle.wheelContacts.begin(),vehicle.wheelContacts.end(),
@@ -1937,19 +2418,22 @@ void updateVehicleWheelContacts(StorylandRuntimeVehicle& vehicle,StorylandNative
         }
         vehicle.verticalSpeed=vehicle.suspensionVelocity;
         vehicle.suspensionAnchorZ=actor.position.z;
+        settleAbandonedBikeMotion(vehicle,actor,world);
     }
 }
 
 void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNativeTrafficActor& actor,
-    float thrust,float brake,float rain,float dt,bool burnout=false,bool playerControlled=false,
-    unsigned controllerMode=0) {
+    float thrust,float brake,float wetRoads,float dt,bool burnout=false,bool playerControlled=false,
+    unsigned controllerMode=0,bool christmas=false,float gripScale=1.0f) {
     if(!(dt>0)||!std::isfinite(dt))return;
     const auto& definition=vehicle.nativeDefinition;
     const bool bike=definition.twoWheels();
     const bool vcs=definition.vcsModelLayout;
-    const bool wheelSupport=vehicle.grounded||((definition.motorcycle()||(vcs&&definition.nativeType==0))&&vehicle.contactsValid&&
+    const bool automobile=definition.nativeType==0;
+    const bool wheelSupport=vehicle.grounded||((bike||automobile)&&vehicle.contactsValid&&
         definition.hasNativeSuspension&&definition.physicalWheels().size()==4);
     const size_t count=std::min(definition.wheels.size(),bike?size_t(2):size_t(4));
+    StorylandVehicleTyres::advanceLateral(vehicle.tyres,vehicle.tyreStatus,bike,dt);
     const unsigned steps=std::max(1u,unsigned(std::ceil(dt/.02f)));
     const float nativeStep=dt/steps*StorylandVehicleStepsPerSecond;
     const float priorLateral=vehicle.lateralSpeed;
@@ -1957,24 +2441,24 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
     const StorylandNativePoint priorVelocity{
         headingCosine*vehicle.speed-headingSine*vehicle.lateralSpeed,
         headingSine*vehicle.speed+headingCosine*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
-    const auto bikeFrame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+    const auto physicalFrame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
         {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
         vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch),
         definition.previewRoot);
-    const auto bikeForward=VehicleContact::unit({bikeFrame[4],bikeFrame[5],bikeFrame[6]});
-    const auto bikeRight=VehicleContact::unit({bikeFrame[0],bikeFrame[1],bikeFrame[2]});
-    const float centerY=definition.centerOfMass[1]+
-        StorylandBikeDynamics::centerOfMassShift(definition,vehicle.bikeLeanInput);
+    const StorylandNativePoint origin{physicalFrame[12],physicalFrame[13],physicalFrame[14]};
+    const auto bikeForward=VehicleContact::unit({physicalFrame[4],physicalFrame[5],physicalFrame[6]});
+    const auto bikeRight=VehicleContact::unit({physicalFrame[0],physicalFrame[1],physicalFrame[2]});
+    const auto center=vehicleCenterOfMass(vehicle);
     const StorylandNativePoint bikeCenterOffset{
-        bikeFrame[0]*definition.centerOfMass[0]+bikeFrame[4]*centerY+bikeFrame[8]*definition.centerOfMass[2],
-        bikeFrame[1]*definition.centerOfMass[0]+bikeFrame[5]*centerY+bikeFrame[9]*definition.centerOfMass[2],
-        bikeFrame[2]*definition.centerOfMass[0]+bikeFrame[6]*centerY+bikeFrame[10]*definition.centerOfMass[2]};
+        physicalFrame[0]*center[0]+physicalFrame[4]*center[1]+physicalFrame[8]*center[2],
+        physicalFrame[1]*center[0]+physicalFrame[5]*center[1]+physicalFrame[9]*center[2],
+        physicalFrame[2]*center[0]+physicalFrame[6]*center[1]+physicalFrame[10]*center[2]};
     const bool rearBikeContact=StorylandVcsVehicleContactTimers::bikeRearWheelContact(vehicle.wheelContactTimers);
     if(bike)vehicle.bikeRawSteeringAngle=vehicle.steeringAngle;
     if(bike&&playerControlled) {
         const size_t rearLine=StorylandVcsVehicleContactTimers::bikeSelectedContactLine(vehicle.wheelLineFractions,1);
         const unsigned surface=VehicleContact::adhesionGroup(vehicle.wheelSurfaces[rearLine]);
-        const bool frontContact=definition.motorcycle()?
+        const bool frontContact=definition.twoWheels()?
             (vehicle.wheelContactTimers[0]>0||vehicle.wheelContactTimers[1]>0):
             (vehicle.wheelContacts[0]||vehicle.wheelContacts[1]);
         vehicle.steeringAngle=StorylandBikeDynamics::steeringAngle(definition,vehicle.steeringAngle,
@@ -1990,7 +2474,7 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
     unsigned groundedTyres=0;
     for(size_t wheel=0;wheel<count;++wheel) {
         size_t line=bike?wheel*2:wheel;
-        if(bike&&definition.motorcycle())
+        if(bike&&definition.twoWheels())
             line=StorylandVcsVehicleContactTimers::bikeSelectedContactLine(vehicle.wheelLineFractions,wheel);
         else if(bike&&vehicle.wheelLineFractions[line+1]<vehicle.wheelLineFractions[line])++line;
         contactLines[wheel]=line;
@@ -1998,24 +2482,30 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
     }
     for(unsigned step=0;step<steps;++step) {
         std::array<VehicleContact::Body,4> bodies{};
-        if(!bike)for(size_t wheel=0;wheel<count;++wheel)
-            bodies[wheel]=vehicleContactBody(vehicle,actor,vehicle.wheelContactPoints[contactLines[wheel]]);
+        if(!bike)for(size_t wheel=0;wheel<count;++wheel) {
+            const size_t line=contactLines[wheel];
+            // A fully extended automobile spring keeps its last surface and normal,
+            // but its model-relative force point is zero (LCS 12B2CC, VCS 13D604).
+            const auto point=automobile&&!vehicle.wheelContacts[line]?origin:vehicle.wheelContactPoints[line];
+            bodies[wheel]=vehicleContactBody(vehicle,actor,point,false,automobile);
+        }
         for(size_t order=0;order<count;++order) {
             const size_t wheel=bike&&StorylandBikeDynamics::rearTyreFirst(definition)?count-1-order:order;
             const size_t line=contactLines[wheel];
-            const bool retainedBikeContact=definition.motorcycle()&&
+            const bool retainedBikeContact=definition.twoWheels()&&
                 StorylandVcsVehicleContactTimers::bikeTyreContactAvailable(
                     vehicle.wheelContactTimers,vehicle.wheelContactHistoryValid,wheel,line)&&
                 StorylandVcsVehicleContactTimers::retainedContactNearVehicle(
                     vehicle.wheelContactPoints[line],actor.position,vehicle.halfLength,
                     std::hypot(vehicle.speed,vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)));
-            const bool retainedCarContact=vcs&&definition.nativeType==0&&
+            const bool retainedCarContact=automobile&&
                 StorylandVcsVehicleContactTimers::automobileTyreContactAvailable(
                     vehicle.wheelContactTimers,vehicle.wheelContactHistoryValid,line)&&
                 StorylandVcsVehicleContactTimers::retainedContactNearVehicle(
                     vehicle.wheelContactPoints[line],actor.position,vehicle.halfLength,
                     std::hypot(vehicle.speed,vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)));
-            if(!wheelSupport||(!vehicle.wheelContacts[line]&&!retainedBikeContact&&!retainedCarContact)) {
+            if(vehicle.tyreStatus[wheel]==StorylandVehicleTyres::Missing||
+                !wheelSupport||(!vehicle.wheelContacts[line]&&!retainedBikeContact&&!retainedCarContact)) {
                 vehicle.wheelTyreStates[wheel]=VehicleContact::TyreState::Rolling;
                 continue;
             }
@@ -2043,9 +2533,9 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
                 std::array<float,3> localPoint{};
                 if(!storylandNativeBikeTyreContactPoint(definition,vehicle.wheelSpringRatios,wheel,localPoint))continue;
                 body.arm={
-                    bikeFrame[0]*localPoint[0]+bikeFrame[4]*localPoint[1]+bikeFrame[8]*localPoint[2],
-                    bikeFrame[1]*localPoint[0]+bikeFrame[5]*localPoint[1]+bikeFrame[9]*localPoint[2],
-                    bikeFrame[2]*localPoint[0]+bikeFrame[6]*localPoint[1]+bikeFrame[10]*localPoint[2]};
+                    physicalFrame[0]*localPoint[0]+physicalFrame[4]*localPoint[1]+physicalFrame[8]*localPoint[2],
+                    physicalFrame[1]*localPoint[0]+physicalFrame[5]*localPoint[1]+physicalFrame[9]*localPoint[2],
+                    physicalFrame[2]*localPoint[0]+physicalFrame[6]*localPoint[1]+physicalFrame[10]*localPoint[2]};
             }
             const auto velocity=body.pointVelocity();
             const float forwardSpeed=VehicleContact::dot(velocity,forward);
@@ -2053,10 +2543,11 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
                 velocity,left,front,rearBikeContact):VehicleContact::dot(velocity,left);
             const auto group=VehicleContact::adhesionGroup(vehicle.wheelSurfaces[line]);
             const float bias=2*(front?tractionBias:1-tractionBias);
-            const float burst=vehicle.tyreStatus[wheel]==1?.6f:1.0f;
-            const float wet=VehicleContact::wetGrip(vehicle.wheelSurfaces[line],rain);
+            const float burst=StorylandVehicleTyres::grip(vcs,bike,vehicle.tyreStatus[wheel]);
+            const float wet=VehicleContact::wetGrip(vehicle.wheelSurfaces[line],wetRoads)*
+                VehicleContact::christmasRoadGrip(vehicle.wheelSurfaces[line],christmas);
             float adhesion=.004f*.25f*StorylandVehicleStepsPerSecond*nativeStep*
-                definition.traction*vehicle.tractionMultiplier*definition.tyreAdhesion[group]*bias*burst*wet;
+                definition.traction*vehicle.tractionMultiplier*definition.tyreAdhesion[group]*bias*burst*wet*gripScale;
             if(!bike&&playerControlled) {
                 const float suspensionBias=2*(front?definition.suspensionBias:1-definition.suspensionBias);
                 adhesion*=VehicleContact::retailTyreLoad(vehicle.wheelSpringRatios[line],
@@ -2090,15 +2581,16 @@ void applyVehicleTyreForces(StorylandRuntimeVehicle& vehicle,const StorylandNati
             parameters.playerControlled=playerControlled;
             parameters.throttle=vehicle.throttle;
             parameters.modelId=int32_t(definition.modelId);
-            const bool vcsAutomobile=vcs&&definition.nativeType==0;
+            parameters.lateralDisturbance=StorylandVehicleTyres::lateralDisturbance(bike,
+                vehicle.tyreStatus[wheel],forwardSpeed,lateralSpeed,vehicle.tyres.lateralNoise[wheel]);
             const unsigned forceWheelCount=StorylandVcsVehicleContactTimers::tyreForceWheelCount(
-                vehicle.wheelContactTimers,!bike?groundedTyres:unsigned(count),vcsAutomobile);
+                vehicle.wheelContactTimers,!bike?groundedTyres:unsigned(count),automobile);
             const auto force=(vcs||!bike)?VehicleContact::retailTyre(forwardSpeed,
                 lateralSpeed,wheelThrust,wheelBrake,adhesion,
                 vehicle.handlingTractionLoss,forceWheelCount,vehicle.wheelTyreStates[wheel],parameters):
                 VehicleContact::tyre(forwardSpeed,lateralSpeed,
                 wheelThrust,wheelBrake,adhesion,vehicle.handlingTractionLoss,
-                forceWheelCount,vehicle.wheelTyreStates[wheel]);
+                forceWheelCount,vehicle.wheelTyreStates[wheel],parameters.lateralDisturbance);
             vehicle.wheelTyreStates[wheel]=force.state;
             vehicle.wheelTyreSlip[wheel]=std::max(vehicle.wheelTyreSlip[wheel],force.slip);
             const auto delta=VehicleContact::add(VehicleContact::scale(forward,force.forward),
@@ -2195,11 +2687,12 @@ void vehicleParticle(StorylandPlayTestRuntime& runtime,StorylandParticleKind kin
         request.color=color;
         std::string error;
         const size_t before=runtime.particles.size();
-        if(runtime.missionEnvironment->createScriptParticles({request},error)&&runtime.particles.size()>before) {
-            auto& created=runtime.particles.back();
-            // Surface wakes stay on top of the water in the host simulation.
-            if(runtime.crime.vcs&&(nativeType==76||nativeType==77))created.nativeGravity=0;
-            if(!nativeDefaults&&lifetime>0)created.remaining=created.lifetime=lifetime;
+        if(runtime.missionEnvironment->createScriptParticles({request},error)) {
+            if(runtime.particles.size()>before) {
+                auto& created=runtime.particles.back();
+                if(runtime.crime.vcs&&(nativeType==76||nativeType==77))created.nativeGravity=0;
+                if(!nativeDefaults&&lifetime>0)created.remaining=created.lifetime=lifetime;
+            }
             return;
         }
     }
@@ -2218,10 +2711,11 @@ void vehicleImpact(StorylandPlayTestRuntime& runtime,const StorylandNativeTraffi
         actor.position.y+forwardY*end,actor.position.z+0.45f};
     const int count=std::clamp(int(speed*2.0f),4,30);
     for(int index=0;index<count;++index) {
+        if(!actor.water&&index%4)continue;
         const float angle=vehicleRandom(runtime)*6.28318530718f;
         const float impulse=1.0f+vehicleRandom(runtime)*std::min(8.0f,speed);
         vehicleParticle(runtime,actor.water?StorylandParticleKind::Water:
-            index%4?StorylandParticleKind::Spark:StorylandParticleKind::Debris,contact,
+            StorylandParticleKind::Debris,contact,
             {-forwardX*speed*0.15f+std::cos(angle)*impulse,-forwardY*speed*0.15f+std::sin(angle)*impulse,
                 1.0f+vehicleRandom(runtime)*3},index%4?0.045f:0.10f,0.25f+vehicleRandom(runtime)*0.7f);
     }
@@ -2233,16 +2727,77 @@ void vehicleImpact(StorylandPlayTestRuntime& runtime,const StorylandNativeTraffi
     runtime.soundEvents.push_back(event);
 
 }
+void vehicleBodyScrapeEffects(StorylandPlayTestRuntime& runtime,
+    StorylandRuntimeVehicle& vehicle,float seconds) {
+    if(vehicle.bodyScrapeSpeed<=0) {
+        vehicle.bodyScraping=false;
+        vehicle.bodyScrapeTime=0;
+        return;
+    }
+    vehicle.bodyScrapeTime+=vehicle.bodyScraping?seconds*StorylandNativePhysicsRate:1.0f;
+    const unsigned ticks=std::min(5u,unsigned(vehicle.bodyScrapeTime+.00001f));
+    vehicle.bodyScrapeTime=std::max(0.0f,vehicle.bodyScrapeTime-float(ticks));
+    for(unsigned tick=0;tick<ticks;++tick)
+        for(unsigned particle=0;particle<4;++particle)
+            vehicleParticle(runtime,StorylandParticleKind::Spark,vehicle.bodyScrapePosition,
+                vehicle.bodyScrapeVelocity,.035f,.25f,1,true);
+    vehicle.bodyScraping=true;
+    vehicle.bodyScrapeSpeed=0;
+}
+bool vehicleWheelDirtAndWater(StorylandPlayTestRuntime& runtime,const StorylandRuntimeVehicle& vehicle,
+    const StorylandNativePoint& contact,const StorylandNativePoint& velocity,uint8_t surface,uint32_t phase) {
+    const bool bike=vehicle.nativeDefinition.twoWheels();
+    if(std::fabs(vehicle.speed)*3.6f>=90&&surface!=18&&surface!=33)return false;
+    const float wetRoads=runtime.missionEnvironment?
+        storylandNativeWetRoads(runtime.missionEnvironment->weatherState):0;
+    if(surface==2||surface==3||surface==4) {
+        const std::array<uint8_t,4> color=surface==2?
+            (vehicle.nativeDefinition.vcsModelLayout&&!bike?std::array<uint8_t,4>{110,138,50,255}:
+                std::array<uint8_t,4>{8,24,8,255}):
+            surface==3?std::array<uint8_t,4>{64,64,64,255}:std::array<uint8_t,4>{64,32,16,255};
+        const float minimum=bike?.02f:surface==3?.05f:.02f;
+        const float maximum=bike?.04f:surface==2?.1f:surface==3?.09f:.06f;
+        for(unsigned index=0;index<4;++index) {
+            const float size=minimum+(maximum-minimum)*vehicleRandom(runtime);
+            const float upward=1.5f+vehicleRandom(runtime)*(bike?.5f:1.5f);
+            vehicleParticle(runtime,StorylandParticleKind::WheelDirt,contact,
+                {-velocity.x*.05f,-velocity.y*.05f,upward},size,0,3,false,color);
+        }
+        return surface==3;
+    }
+    if(surface==18||surface==33) {
+        if((phase&2u)!=0)return false;
+        if(!bike&&wetRoads>0&&wetRoads+vehicleRandom(runtime)*(1.01f-wetRoads)>.5f)return false;
+        const float scale=bike?.75f:.5f;
+        const float size=(bike?.8f:2.0f)*std::hypot(velocity.x,velocity.y,velocity.z)*.02f;
+        vehicleParticle(runtime,StorylandParticleKind::WheelDirt,contact,
+            {velocity.x*scale,velocity.y*scale,1.0f+vehicleRandom(runtime)*1.75f},
+            size,0,4,false,{170,165,140,255});
+        return false;
+    }
+    if(wetRoads>.01f) {
+        if(bike||(phase&1u)!=0) {
+            const float upward=.25f+vehicleRandom(runtime)*1.75f;
+            const float size=.1f+vehicleRandom(runtime)*.4f;
+            vehicleParticle(runtime,StorylandParticleKind::Water,{contact.x,contact.y,contact.z+.5f},
+                {0,0,upward},size,0,39,false,{48,48,64,0});
+        }
+        return false;
+    }
+    return true;
+}
+
 void vehicleRoadEffects(StorylandPlayTestRuntime& runtime,const StorylandNativeTrafficActor& actor,
     StorylandRuntimeVehicle& vehicle,const StorylandNativeWorld* world,float dt) {
     const auto& definition=vehicle.nativeDefinition;
     vehicle.skidRoadContact=false;
-    const bool valid=world&&!actor.water&&vehicle.water.immersion<.1f&&vehicle.grounded&&!vehicle.craneCarried&&
+    const bool valid=world&&vehicle.visible&&!actor.water&&vehicle.water.immersion<.1f&&vehicle.grounded&&!vehicle.craneCarried&&
         !vehicle.positionFrozen&&vehicle.collisionEnabled&&definition.domain==StorylandVehicleDomain::Road;
     const bool physicalSlip=vehicle.tyreForcesApplied&&!vehicle.vcsTrafficRail.active;
     const auto tyreSmoke=[&](size_t wheel) {
         if(!valid||!physicalSlip)return false;
         if(definition.twoWheels())return wheel==1&&
+            (!definition.hasNativeSuspension||vehicle.wheelContactTimers[3]>0)&&
             vehicle.wheelTyreStates[wheel]!=VehicleContact::TyreState::Rolling;
         return storylandVcsAutomobileRubberSmoke(vehicle.wheelTyreStates,wheel,vehicle.speed);
     };
@@ -2252,29 +2807,30 @@ void vehicleRoadEffects(StorylandPlayTestRuntime& runtime,const StorylandNativeT
         vehicle.yawVelocity,storylandVehicleWheelbase(definition,vehicle.halfLength*1.6f),
         vehicle.handbrake,vehicle.braking,valid);
     const size_t count=definition.twoWheels()?2:4;
-    bool smokingTyre=false;
-    for(size_t wheel=0;wheel<count;++wheel)smokingTyre=smokingTyre||tyreSmoke(wheel);
-    if((vehicle.tyreSlip<=.03f&&!smokingTyre)||dt<=0) {
+    if(!valid||dt<=0) {
         vehicle.skidContactValid={};vehicle.skidSmokeTime=0;return;
     }
     const float c=std::cos(actor.yaw*radians),s=std::sin(actor.yaw*radians);
     const auto frame=storylandVehicleMeshFrame(definition,
         {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
         vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch);
-    vehicle.skidSmokeTime+=dt*50.0f;
-    const unsigned smokeTicks=std::min(5u,unsigned(vehicle.skidSmokeTime+.00001f));
-    vehicle.skidSmokeTime=std::max(0.0f,vehicle.skidSmokeTime-float(smokeTicks));
+    const unsigned smokeTicks=storylandVehicleEffectTicks(vehicle.skidSmokeTime,dt);
+    const StorylandNativePoint velocity{c*vehicle.speed-s*vehicle.lateralSpeed,
+        s*vehicle.speed+c*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
+    const uint32_t phase=uint32_t(runtime.elapsed*30.0);
+    if(!vehicle.roadSkidIdentity)vehicle.roadSkidIdentity=++runtime.nextRoadSkidIdentity;
     for(size_t index=0;index<count;++index) {
+        if(vehicle.tyreStatus[index]==StorylandVehicleTyres::Missing) {
+            vehicle.skidContactValid[index]=false;
+            continue;
+        }
         const bool rubberSmoke=tyreSmoke(index);
         const float slip=std::max(physicalSlip?vehicle.wheelTyreSlip[index]:vehicle.tyreSlip,
             rubberSmoke?.25f:0.0f);
-        if(slip<=.03f) {vehicle.skidContactValid[index]=false;continue;}
         const bool front=definition.wheels.size()==count?definition.wheels[index].front:index%2==0;
         const size_t line=definition.twoWheels()?index*2:index;
         if((vehicle.contactsValid&&!vehicle.wheelContacts[line]&&
-            (!definition.twoWheels()||!vehicle.wheelContacts[line+1]))||
-            (vehicle.handbrake&&front&&std::fabs(vehicle.lateralSpeed)<1&&
-                !(definition.vcsModelLayout&&definition.nativeType==0&&physicalSlip))) {
+            (!definition.twoWheels()||!vehicle.wheelContacts[line+1]))) {
             vehicle.skidContactValid[index]=false;continue;
         }
         StorylandNativePoint point;
@@ -2324,42 +2880,79 @@ void vehicleRoadEffects(StorylandPlayTestRuntime& runtime,const StorylandNativeT
             if(hit>=1||normal.z<.35f) {vehicle.skidContactValid[index]=false;continue;}
             point.z=top.z+(bottom.z-top.z)*hit;
         }
+        StorylandNativePoint dirtPoint=point;
+        uint8_t dirtSurface=surface;
+        if(definition.twoWheels()&&definition.hasNativeSuspension&&vehicle.contactsValid&&vehicle.wheelContacts[line]) {
+            dirtPoint=vehicle.wheelContactPoints[line];
+            dirtSurface=vehicle.wheelSurfaces[line];
+        }
         if(definition.twoWheels()&&index==1&&definition.collision&&
             std::isfinite(vehicle.bikeVisualLean)&&std::isfinite(definition.collision->minimum.z)) {
             const auto nativeFrame=storylandVehicleMatrixProduct(frame,definition.previewRoot);
             const float offset=std::sin(vehicle.bikeVisualLean)*.8f*definition.collision->minimum.z;
             point.x+=offset*nativeFrame[0];point.y+=offset*nativeFrame[1];point.z+=offset*nativeFrame[2];
         }
-        point.z+=.012f;
         const bool road=storylandTyreLeavesRoadMark(surface);
-        const bool leaveMark=road&&StorylandVcsRetailQuirks::skidmarksEnabled(
-            definition.vcsModelLayout,definition.hasVcsModelInfoFlags,definition.vcsModelInfoFlags);
-        // Tyre squeal remains independent of the visual effect gate.
-        vehicle.skidRoadContact=vehicle.skidRoadContact||road;
-        if(leaveMark&&vehicle.skidContactValid[index]&&storylandSkidCanJoin(vehicle.skidContacts[index],point,dt,
-            std::hypot(vehicle.speed,vehicle.lateralSpeed))) {
-            if(runtime.roadSkids.size()>=4096)runtime.roadSkids.erase(runtime.roadSkids.begin(),runtime.roadSkids.begin()+128);
-            StorylandRoadSkid skid;
-            skid.start=vehicle.skidContacts[index];skid.end=point;skid.normal=normal;
-            skid.width=definition.twoWheels()?.13f:std::clamp(vehicle.halfWidth*.22f,.15f,.35f);
-            skid.opacity=slip;skid.area=runtime.visibleArea;
-            runtime.roadSkids.push_back(skid);
-        }
-        if(!vehicle.skidContactValid[index]||std::hypot(point.x-vehicle.skidContacts[index].x,
-            point.y-vehicle.skidContacts[index].y)>=.06f)vehicle.skidContacts[index]=point;
+        const bool skidState=physicalSlip?(definition.twoWheels()?index==1&&rubberSmoke:
+            storylandAutomobileSkidState(vehicle.wheelTyreStates,index)):!definition.hasNativeSuspension&&slip>.03f;
+        const auto markType=storylandRoadSkidType(surface);
+        const bool sandTrack=markType==StorylandRoadSkidType::Sand&&(!definition.twoWheels()||index==1);
+        const bool contactTimer=!definition.hasNativeSuspension||
+            vehicle.wheelContactTimers[definition.twoWheels()?line+1:line]>0;
+        const bool bloody=vehicle.bloodyTyres[index].bloodSamplesRemaining>0||
+            vehicle.bloodyTyres[index].distanceRemaining>0;
+        const bool leaveMark=surface!=19&&contactTimer&&!bloody&&(skidState||sandTrack)&&
+            StorylandVcsRetailQuirks::skidmarksEnabled(definition.vcsModelLayout,
+                definition.hasVcsModelInfoFlags,definition.vcsModelInfoFlags);
+        vehicle.skidRoadContact=vehicle.skidRoadContact||(road&&(rubberSmoke||slip>.03f));
+        const uint64_t identity=vehicle.roadSkidIdentity*4+index;
+        const float connection=std::hypot(point.x-vehicle.skidContacts[index].x,
+            point.y-vehicle.skidContacts[index].y,point.z-vehicle.skidContacts[index].z);
+        const bool continuous=vehicle.skidContactValid[index]&&
+            connection<=std::max(.8f,std::hypot(vehicle.speed,vehicle.lateralSpeed)*dt*3+.4f);
+        if(!leaveMark||!continuous)
+            storylandFinishRoadSkidTrail(runtime.roadSkidTrails,identity,runtime.trafficClockMilliseconds);
+        if(leaveMark)
+            storylandRegisterRoadSkidTrail(runtime.roadSkidTrails,identity,point,c,s,markType,
+                runtime.visibleArea,runtime.trafficClockMilliseconds,definition.vcsModelLayout);
+        vehicle.skidContacts[index]=point;
         vehicle.skidContactValid[index]=leaveMark;
         const bool tyreParticles=StorylandVcsRetailQuirks::automobileTyreParticlesEnabled(
             definition.vcsModelLayout,definition.twoWheels(),
             definition.hasVcsModelInfoFlags,definition.vcsModelInfoFlags);
+        const unsigned sparkCount=StorylandVehicleTyres::sparks(definition.twoWheels(),
+            vehicle.tyreStatus[index],vehicle.wheelSpringRatios[line],dirtSurface,
+            VehicleContact::dot(velocity,velocity));
+        if(smokeTicks&&sparkCount&&tyreParticles) {
+            const auto contactNormal=vehicle.wheelContactNormals[line];
+            auto tangent=VehicleContact::subtract(velocity,VehicleContact::scale(contactNormal,
+                VehicleContact::dot(contactNormal,velocity)));
+            if(!definition.twoWheels()) {
+                const auto nativeFrame=storylandVehicleMatrixProduct(frame,definition.previewRoot);
+                const float side=(index<2?-1.0f:1.0f)*.05f*StorylandVehicleStepsPerSecond;
+                tangent=VehicleContact::add(tangent,{nativeFrame[0]*side,nativeFrame[1]*side,nativeFrame[2]*side});
+            }
+            const auto direction=VehicleContact::scale(tangent,.25f);
+            for(unsigned tick=0;tick<smokeTicks;++tick)
+                for(unsigned spark=0;spark<sparkCount;++spark)
+                    vehicleParticle(runtime,StorylandParticleKind::Spark,
+                        vehicle.wheelContactPoints[line],direction,0,0,1,true);
+        }
         if(smokeTicks&&surface!=19&&tyreParticles) {
-            auto smokePoint=point;smokePoint.z+=.25f-.012f;
-            const float wetRoads=runtime.missionEnvironment?runtime.missionEnvironment->weatherState.rain:0;
+            auto smokePoint=point;smokePoint.z+=.25f;
             const unsigned adhesion=VehicleContact::adhesionGroup(surface);
-            const bool burningRubber=rubberSmoke&&vehicle.wheelTyreStates[index]==VehicleContact::TyreState::Spinning&&
-                (definition.twoWheels()?(adhesion==1||adhesion==2):
-                    std::fabs(vehicle.speed)*3.6f<90&&surface!=2&&surface!=4&&
-                    surface!=18&&surface!=33&&(surface==3||wetRoads<=.01f));
             for(unsigned tick=0;tick<smokeTicks;++tick) {
+                const bool dirtEligible=definition.twoWheels()?sparkCount==0&&
+                    (vehicle.speed*3.6f>.2f||vehicle.wheelTyreStates[index]==VehicleContact::TyreState::Spinning)&&
+                        (!definition.hasNativeSuspension||vehicle.wheelContacts[line])&&
+                        (dirtSurface==2||dirtSurface==4||dirtSurface==18||dirtSurface==33):
+                    (rubberSmoke||std::fabs(vehicle.speed)*3.6f>5)&&
+                        (!physicalSlip||vehicle.wheelTyreStates[index]!=VehicleContact::TyreState::Sliding||skidState);
+                const bool hardSurface=dirtEligible&&vehicleWheelDirtAndWater(runtime,vehicle,dirtPoint,
+                    velocity,dirtSurface,phase+tick);
+                const bool burningRubber=rubberSmoke&&
+                    vehicle.wheelTyreStates[index]==VehicleContact::TyreState::Spinning&&
+                    (definition.twoWheels()?(adhesion==1||adhesion==2):hardSurface);
                 if(rubberSmoke) {
                     if(definition.twoWheels())
                         vehicleParticle(runtime,StorylandParticleKind::Smoke,smokePoint,{},.2f,0,66);
@@ -2370,12 +2963,44 @@ void vehicleRoadEffects(StorylandPlayTestRuntime& runtime,const StorylandNativeT
                     if(!definition.twoWheels())
                         vehicleParticle(runtime,StorylandParticleKind::Smoke,smokePoint,{},0,0,66,true);
                 }
-                if(surface==2&&std::fabs(vehicle.speed)>1.3888889f)
-                    vehicleParticle(runtime,StorylandParticleKind::WheelDirt,point,
-                        {-c*vehicle.speed*.05f,-s*vehicle.speed*.05f,1.5f+vehicleRandom(runtime)*1.5f},
-                        .02f+vehicleRandom(runtime)*.08f,0,3,false,{8,24,8,255});
             }
         }
+    }
+}
+
+void vehicleSuspensionBumpSounds(StorylandPlayTestRuntime& runtime,
+    const StorylandNativeTrafficActor& actor,StorylandRuntimeVehicle& vehicle,float dt) {
+    if(!storylandVehicleEffectTicks(vehicle.tyres.soundSeconds,dt))return;
+    const auto previous=vehicle.tyres.previousSpring;
+    vehicle.tyres.previousSpring=vehicle.wheelSpringRatios;
+    const auto& definition=vehicle.nativeDefinition;
+    if(!StorylandVehicleTyres::supported(definition)||!vehicle.contactsValid||
+        vehicle.vcsTrafficRail.active||vehicle.positionFrozen||!vehicle.collisionEnabled)return;
+    const auto foundVehicle=std::find_if(runtime.vehicles.begin(),runtime.vehicles.end(),
+        [&](const auto& candidate){return &candidate==&vehicle;});
+    const int slot=foundVehicle==runtime.vehicles.end()?-1:int(foundVehicle-runtime.vehicles.begin());
+    const bool player=slot>=0&&(slot==runtime.occupiedVehicle||slot==storylandRemoteVehicleSlot(runtime));
+    int32_t status=player?0:vehicle.parked||(!vehicle.hasDriver&&!vehicle.missionDriver)?4:3;
+    if(!player&&runtime.missionEnvironment) {
+        const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+        if(found!=runtime.missionEnvironment->missionVehicles.end()&&found->second.scriptStatus>=0)
+            status=found->second.scriptStatus;
+    }
+    const bool sand=std::any_of(vehicle.wheelSurfaces.begin(),vehicle.wheelSurfaces.end(),
+        [](uint8_t surface){return surface==18||surface==33;});
+    const float speedSquared=vehicle.speed*vehicle.speed+vehicle.lateralSpeed*vehicle.lateralSpeed+
+        vehicleVerticalVelocity(vehicle)*vehicleVerticalVelocity(vehicle);
+    for(size_t ray=0;ray<4;++ray) {
+        if(!StorylandVehicleTyres::suspensionBump(definition.vcsModelLayout,definition.twoWheels(),
+            ray,previous[ray],vehicle.wheelSpringRatios[ray],speedSquared,sand,status))continue;
+        StorylandPlayTestSoundEvent sound(StorylandPlayTestSound::VehicleTyreBump);
+        sound.position=vehicle.wheelContactPoints[ray];sound.positioned=true;sound.vehicle=slot;
+        sound.nativeTyreSuspensionChange=(previous[ray]-vehicle.wheelSpringRatios[ray])*
+            (definition.vcsModelLayout&&definition.twoWheels()?.5f:1.0f);
+        // Retail bikes index this byte by suspension ray, including the rear
+        // ray2 padding byte. They do not substitute physical tyre index1.
+        sound.nativeTyreFlatBump=vehicle.tyreStatus[ray]==StorylandVehicleTyres::Burst;
+        runtime.soundEvents.push_back(sound);
     }
 }
 
@@ -2399,7 +3024,7 @@ StorylandNativePoint vehicleDamageParticlePosition(const StorylandPlayTestRuntim
         if(!fire&&!definition.vcsModelLayout&&definition.modelId==155u) {
             local={.3f,-1.5f,-.1f};
         } else if(!fire&&definition.collision) {
-            if(definition.handlingFlags&(definition.vcsModelLayout?0x02000000u:0x00020000u)) {
+            if(definition.appearanceClass()==3) {
                 if(!definition.vcsModelLayout||definition.modelId!=173) {
                     local[0]=.4f*definition.collision->maximum.x;
                     local[1]=.2f*definition.collision->minimum.y;
@@ -2419,7 +3044,7 @@ StorylandNativePoint vehicleDamageParticlePosition(const StorylandPlayTestRuntim
 void vehicleDamageSmoke(StorylandPlayTestRuntime& runtime,const StorylandNativeTrafficActor& actor,
     const StorylandRuntimeVehicle& vehicle,const StorylandVehicleMatrix& frame,
     const StorylandNativePoint& velocity,bool occupied,uint32_t phase) {
-    if(vehicle.health>=650||vehicle.health<=0||vehicle.wrecked||
+    if(!vehicle.visible||vehicle.health>=650||vehicle.health<=0||vehicle.wrecked||
         (occupied&&runtime.vehicleEffectsFirstPerson&&runtime.vehicleEffectsLookingForward)||
         (!occupied&&(phase&1u)))return;
     const auto& definition=vehicle.nativeDefinition;
@@ -2499,36 +3124,60 @@ void vehicleDamageSmoke(StorylandPlayTestRuntime& runtime,const StorylandNativeT
 }
 
 void vehicleEngineFireParticles(StorylandPlayTestRuntime& runtime,const StorylandNativeTrafficActor& actor,
-    const StorylandRuntimeVehicle& vehicle,const StorylandVehicleMatrix& frame,bool occupied) {
-    if(!vehicle.burning||vehicle.wrecked||!vehicle.canBeDamaged||vehicle.health>=250||vehicle.health<=0)return;
+    const StorylandRuntimeVehicle& vehicle,const StorylandVehicleMatrix& frame,bool occupied,
+    const StorylandNativeWorld* world) {
+    if(!vehicle.burning||vehicle.wrecked||vehicle.health>=250||vehicle.health<=0)return;
     const bool bike=vehicle.nativeDefinition.twoWheels();
+    const bool vcsPsp=world&&world->nativePsp&&vehicle.nativeDefinition.vcsModelLayout;
+    const bool boat=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Water;
+    const bool vcsCar=vehicle.nativeDefinition.vcsModelLayout&&!bike&&!boat;
     const auto position=vehicleDamageParticlePosition(runtime,actor,vehicle,frame,true,occupied);
-    StorylandNativePoint direction{0,0,.5625f+vehicleRandom(runtime)*3.9375f};
+    const bool firstPerson=occupied&&runtime.vehicleEffectsFirstPerson&&runtime.vehicleEffectsLookingForward;
+    const float minimumUp=vcsPsp&&firstPerson?.9f:.5625f;
+    StorylandNativePoint direction{0,0,minimumUp+vehicleRandom(runtime)*(4.5f-minimumUp)};
     if(bike&&!(occupied&&runtime.vehicleEffectsFirstPerson&&runtime.vehicleEffectsLookingForward)) {
         const float right=1.0125f+vehicleRandom(runtime)*3.4875f;
         const float backward=1.0125f+vehicleRandom(runtime)*7.9875f;
         direction={frame[0]*right-frame[4]*backward,frame[1]*right-frame[5]*backward,
             .1125f+vehicleRandom(runtime)*.7875f};
     }
+    const size_t firstFlame=runtime.particles.size();
     vehicleParticle(runtime,StorylandParticleKind::Flame,position,direction,bike?.9f:.63f,0,27);
-    vehicleParticle(runtime,StorylandParticleKind::EngineSmoke,position,{},.5f,0,56);
-    const StorylandNativePoint smoke{position.x+(vehicleRandom(runtime)-.5f)*1.125f,
-        position.y+(vehicleRandom(runtime)-.5f)*1.125f,
-        position.z+.5625f+vehicleRandom(runtime)*1.6875f};
-    vehicleParticle(runtime,StorylandParticleKind::Smoke,smoke,{},0,0,57,true);
+    const float heading=actor.yaw*radians,cosine=std::cos(heading),sine=std::sin(heading);
+    for(size_t index=firstFlame;index<runtime.particles.size();++index) {
+        auto& flame=runtime.particles[index];
+        flame.fireSourceVelocity={cosine*vehicle.speed-sine*vehicle.lateralSpeed,
+            sine*vehicle.speed+cosine*vehicle.lateralSpeed,vehicle.verticalSpeed};
+        flame.fireVortex=.35f;
+    }
+    if(!vcsCar)
+        vehicleParticle(runtime,StorylandParticleKind::EngineSmoke,position,{},.5f,0,56);
+    if(!vcsPsp||!boat) {
+        const StorylandNativePoint smoke{position.x+(vehicleRandom(runtime)-.5f)*1.125f,
+            position.y+(vehicleRandom(runtime)-.5f)*1.125f,
+            position.z+.5625f+vehicleRandom(runtime)*1.6875f};
+        vehicleParticle(runtime,StorylandParticleKind::Smoke,smoke,{},0,0,57,true);
+    }
+    if(vcsCar)
+        vehicleParticle(runtime,StorylandParticleKind::EngineSmoke,position,{},.5f,0,56);
 }
 
 void vehicleExhaustParticles(StorylandPlayTestRuntime& runtime,const StorylandNativeTrafficActor& actor,
     const StorylandRuntimeVehicle& vehicle,const StorylandVehicleMatrix& frame,
     const StorylandNativePoint& velocity) {
     const auto& definition=vehicle.nativeDefinition;
-    if(!vehicle.engineOn||vehicle.health<=0||vehicle.wrecked||vehicle.speed*3.6f>=130||
+    if(!vehicle.visible||!vehicle.engineOn||vehicle.health<=0||vehicle.wrecked||vehicle.speed*3.6f>=130||
         (definition.vcsModelLayout?!StorylandVcsRetailQuirks::exhaustEnabled(true,definition.modelFlags):
-            (definition.handlingFlags&0x100000u)!=0))return;
+            (definition.modelFlags&0x100000u)!=0))return;
     const bool twin=definition.vcsModelLayout?
-        StorylandVcsRetailQuirks::doubleExhaust(true,definition.modelFlags):(definition.handlingFlags&0x100u)!=0;
+        StorylandVcsRetailQuirks::doubleExhaust(true,definition.modelFlags):(definition.modelFlags&0x100u)!=0;
     std::array<StorylandNativePoint,2> nozzles;
-    if(definition.hasNativeDummies) {
+    if(definition.vcsModelLayout) {
+        const auto native=storylandVcsExhaustPositions(definition,frame,twin);
+        if(!native.nativePlacement||!native.count)return;
+        for(size_t index=0;index<native.count;++index)
+            nozzles[index]={native.positions[index][0],native.positions[index][1],native.positions[index][2]};
+    } else if(definition.hasNativeDummies) {
         auto local=definition.dummyPositions[definition.vcsModelLayout?6u:4u];
         if(local[0]==0&&local[1]==0&&local[2]==0)return;
         const auto first=storylandVehicleTransformPoint(frame,local);
@@ -2560,6 +3209,8 @@ void vehicleExhaustParticles(StorylandPlayTestRuntime& runtime,const StorylandNa
 
 void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const StorylandNativeTrafficActor& actor,
     StorylandRuntimeVehicle& vehicle,float dt,const StorylandNativeWorld* world=nullptr) {
+    vehicleSuspensionBumpSounds(runtime,actor,vehicle,dt);
+    vehicleBodyScrapeEffects(runtime,vehicle,dt);
     vehicleRoadEffects(runtime,actor,vehicle,world,dt);
     vehicle.impactCooldown=std::max(0.0f,vehicle.impactCooldown-dt);
     const bool occupied = runtime.occupiedVehicle >= 0 &&
@@ -2570,7 +3221,12 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
     if (!occupied && !actor.water && up < 0 && !vehicle.upsideDownDamageDisabled &&
         vehicle.canBeDamaged && !vehicle.onlyDamagedByPlayer && vehicle.health > 0 && !(vehicle.damageProofs & 8u)) {
         // 0x136E04: four health units per native 50-Hz step while overturned.
+        const float previousHealth=vehicle.health;
         vehicle.health = std::max(0.0f, vehicle.health - 200.0f * dt);
+        const size_t slot=size_t(&vehicle-runtime.vehicles.data());
+        storylandCaptureVehicleFireSource(runtime,slot,{},true);
+        if(previousHealth>0&&vehicle.health<=0)
+            storylandArmVehicleLethalExplosion(runtime,slot,{},false);
     }
     const float speed=std::fabs(vehicle.speed);
     bool scriptFire=false;
@@ -2600,6 +3256,7 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
             vehicle.mass,nativeStep,[&](float x,float y) {
                 StorylandBoatWaterSample sample;
                 sample.available=storylandNativeWaterHeight(*world,x,y,sample.height);
+                sample.normal=storylandNativeWaterNormal(*world,x,y);
                 return sample;
             });
         vehicle.water.buoyant=contact.strongContact;
@@ -2656,7 +3313,7 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
             vehicle.water.engineFlooded=occupants.drowning;
             if(occupants.releaseRiders) {
                 StorylandBikeFallDecision release;
-                release.eject=true;release.animation=139;release.inheritVelocity=.2f;release.nativeWaterFall=true;
+                release.eject=true;release.animation=139;release.nativeWaterFall=true;
                 storylandEjectVcsMissionBikeRiders(runtime,actor,vehicle,release);
             }
             auto& environment=*runtime.missionEnvironment;
@@ -2686,7 +3343,7 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
             }
         }
     }
-    if(vehicle.water.immersion>.1f&&!actor.water) {
+    if(vehicle.water.immersion>.1f&&!actor.water&&!(runtime.waterIsLava&&world&&world->waterEnabled)) {
         vehicle.burning=false;vehicle.engineFireSpent=true;
         for(auto& effect:runtime.effects)
             if(effect.kind==StorylandParticleKind::Flame&&effect.vehicle==int(&vehicle-runtime.vehicles.data()))
@@ -2694,6 +3351,7 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
         return;
     }
     const bool ignitionDamage=vehicle.health<250.0f&&vehicle.health>0;
+    if(!scriptFire&&vehicle.engineFireSpent&&!vehicle.wrecked)vehicle.burning=false;
     if(!ignitionDamage&&!vehicle.wrecked&&vehicle.health>0) {
         vehicle.engineFireSpent=false;
         vehicle.burning=false;
@@ -2701,22 +3359,26 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
             if(effect.vehicle==int(&vehicle-runtime.vehicles.data())&&effect.kind==StorylandParticleKind::Flame)
                 effect.remaining=0;
     }
-    if(!scriptFire&&!actor.water&&vehicle.canBeDamaged&&!vehicle.burning&&!vehicle.wrecked&&
-        !vehicle.engineFireSpent&&!(vehicle.damageProofs&2u)&&ignitionDamage&&runtime.effects.size()<128) {
-        vehicle.burning=true;
-        vehicle.emergencyFireIdentity=0;vehicle.emergencyFireStrength=1;
-        const float forwardX=std::cos(actor.yaw*radians),forwardY=std::sin(actor.yaw*radians);
-        StorylandRuntimeEffect fire;
-        fire.position={actor.position.x+forwardX*vehicle.halfLength*0.65f,
-            actor.position.y+forwardY*vehicle.halfLength*0.65f,actor.position.z+0.4f};
-        fire.kind=StorylandParticleKind::Flame;
-        fire.remaining=10.0f;
-        fire.radius=0.9f;
-        fire.damage=7.0f;
-        fire.vehicle=int(&vehicle-runtime.vehicles.data());
-        fire.owner=fire.vehicle==runtime.occupiedVehicle?-1:INT32_MAX;
-        runtime.effects.push_back(fire);
-
+    const size_t vehicleSlot=size_t(&vehicle-runtime.vehicles.data());
+    const float fireForwardX=std::cos(actor.yaw*radians),fireForwardY=std::sin(actor.yaw*radians);
+    const StorylandNativePoint initialFirePosition{
+        actor.position.x+fireForwardX*vehicle.halfLength*0.65f,
+        actor.position.y+fireForwardY*vehicle.halfLength*0.65f,actor.position.z+0.4f};
+    storylandStartVehicleEngineFire(runtime,vehicleSlot,initialFirePosition,actor.water,
+        runtime.waterIsLava&&world&&world->waterEnabled,scriptFire);
+    if(actor.water&&vehicle.burning&&!vehicle.wrecked) {
+        const auto& definition=vehicle.nativeDefinition;
+        const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+            {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+            vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,true),
+            definition.previewRoot);
+        const auto firePosition=vehicleDamageParticlePosition(runtime,actor,vehicle,frame,true,occupied);
+        for(auto& effect:runtime.effects)
+            if(effect.vehicle==int(vehicleSlot)&&effect.kind==StorylandParticleKind::Flame&&
+                effect.scriptFireHandle<0)effect.position=firePosition;
+        const unsigned fireTicks=storylandVehicleEffectTicks(vehicle.engineFireParticleTime,dt);
+        for(unsigned tick=0;tick<fireTicks;++tick)
+            vehicleEngineFireParticles(runtime,actor,vehicle,frame,occupied,world);
     }
     if(!actor.water) {
         const auto& definition=vehicle.nativeDefinition;
@@ -2734,12 +3396,10 @@ void vehicleRunningEffectsImpl(StorylandPlayTestRuntime& runtime,const Storyland
         const float cosine=std::cos(actor.yaw*radians),sine=std::sin(actor.yaw*radians);
         const StorylandNativePoint velocity{cosine*vehicle.speed-sine*vehicle.lateralSpeed,
             sine*vehicle.speed+cosine*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
-        vehicle.particleTime+=dt*50.0f;
-        const unsigned ticks=std::min(5u,unsigned(vehicle.particleTime+.00001f));
-        vehicle.particleTime=std::max(0.0f,vehicle.particleTime-float(ticks));
+        const unsigned ticks=storylandVehicleEffectTicks(vehicle.particleTime,dt);
         for(unsigned tick=0;tick<ticks;++tick) {
             const uint32_t phase=++vehicle.particleFrame+vehicle.routeSeed;
-            vehicleEngineFireParticles(runtime,actor,vehicle,frame,occupied);
+            vehicleEngineFireParticles(runtime,actor,vehicle,frame,occupied,world);
             vehicleDamageSmoke(runtime,actor,vehicle,frame,velocity,occupied,phase);
             vehicleExhaustParticles(runtime,actor,vehicle,frame,velocity);
         }
@@ -2762,6 +3422,11 @@ StorylandNativeBody vehicleBody(const StorylandRuntimeVehicle& vehicle,float yaw
     StorylandNativeBody body{std::max(0.3f,vehicle.halfLength),std::max(0.25f,vehicle.halfWidth),
         0.20f,std::max(.5f,vehicle.bodyHeight),yaw};
     const auto& definition=vehicle.nativeDefinition;
+    if(vehicle.pedestrianSweep.model==definition.modelId)
+        body.impactVehicleIdentity=vehicle.pedestrianSweep.identity;
+    body.collectRoadContacts=definition.domain==StorylandVehicleDomain::Road;
+    body.vcsCollision=definition.vcsModelLayout;
+    body.pspCollision=definition.pspCollision;
     if(vehicle.vcsTrafficRail.active)body.sectorLists=0x198;
     if(definition.collision) {
         body.collision=definition.collision.get();
@@ -2827,6 +3492,7 @@ StorylandNativeBody supportedVehicleBody(const StorylandNativeWorld& world,
     return body;
 }
 void moveRoadVehicle(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActor& actor,float seconds) {
+    advanceVehicleVerticalDrift(vehicle,actor.position,seconds);
     if(!vehicle.positionFrozen&&seconds>0) {
         const float angle=actor.yaw*radians;
         actor.position.x+=(std::cos(angle)*vehicle.speed-std::sin(angle)*vehicle.lateralSpeed)*seconds;
@@ -2838,12 +3504,28 @@ void moveRoadVehicle(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActo
         actor.yaw+=rotation;
     }
 }
+StorylandNativeMoveResult moveNativeVehicleBody(const StorylandNativeWorld& world,
+    const StorylandNativeTrafficActor& from,const StorylandNativeTrafficActor& desired,
+    const StorylandRuntimeVehicle& vehicle);
+
 void resolveRoadVehicleSupport(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActor& actor,
     const StorylandNativeWorld& world,const StorylandNativePaths& paths,
-    const StorylandNativePoint& previous,float seconds,float gravity) {
+    const StorylandNativeTrafficActor& previous,float seconds,float gravity) {
     applyVehicleGravity(vehicle,actor.position,world,seconds,gravity,actor.yaw);
-    const auto moved=storylandMoveNativeBody(world,previous,actor.position,supportedVehicleBody(world,vehicle,actor));
-    resolveVehicleBodyMovement(vehicle,actor,previous,moved);
+    const bool nativeRoad=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+        bool(vehicle.nativeDefinition.collision);
+    const auto moved=nativeRoad?moveNativeVehicleBody(world,previous,actor,vehicle):
+        storylandMoveNativeBody(world,previous.position,actor.position,supportedVehicleBody(world,vehicle,actor));
+    resolveVehicleBodyMovement(vehicle,actor,previous.position,moved,seconds);
+    retainVehicleVerticalDrift(vehicle,previous.position,actor.position);
+    if(nativeRoad&&!moved.clear) {
+        const float rotation=(actor.yaw-previous.yaw)*radians;
+        const float cosine=std::cos(rotation),sine=std::sin(rotation);
+        const float speed=vehicle.speed,lateral=vehicle.lateralSpeed;
+        vehicle.speed=cosine*speed-sine*lateral;
+        vehicle.lateralSpeed=sine*speed+cosine*lateral;
+        actor.yaw=previous.yaw;
+    }
     const auto support=supportedVehicleBody(world,vehicle,actor);
     updateVehicleRoadReference(vehicle,support.pitch,-support.roll);
     if(actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
@@ -2857,7 +3539,7 @@ void resolveRoadVehicleSupport(StorylandRuntimeVehicle& vehicle,StorylandNativeT
 void settleRoadVehicle(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActor& actor,
     const StorylandNativeWorld& world,const StorylandNativePaths& paths,float seconds,float gravity,
     bool applyCoastingResistance=true) {
-    const auto previous=actor.position;
+    const auto previous=actor;
     moveRoadVehicle(vehicle,actor,seconds);
     if(!vehicle.positionFrozen&&seconds>0) {
         vehicle.yawVelocity*=std::pow(vehicle.grounded?.92f:.99f,seconds*StorylandVehicleStepsPerSecond);
@@ -2868,9 +3550,156 @@ void settleRoadVehicle(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficAc
     }
     resolveRoadVehicleSupport(vehicle,actor,world,paths,previous,seconds,gravity);
 }
+bool settleParkedRoadMotion(StorylandRuntimeVehicle& vehicle) {
+    const auto& definition=vehicle.nativeDefinition;
+    if(definition.domain!=StorylandVehicleDomain::Road||!vehicle.grounded||!vehicle.contactsValid||
+        vehicle.positionFrozen||vehicle.water.immersion>0||vehicle.wrecked||
+        !usesNativeVehicleSuspension(definition))return false;
+    const auto& wheels=definition.physicalWheels();
+    unsigned front=0,rear=0;
+    bool gentle=true;
+    for(size_t line=0;line<wheels.size()&&line<vehicle.wheelContacts.size();++line) {
+        if(!vehicle.wheelContacts[line])continue;
+        (wheels[line].front?front:rear)++;
+        const auto normal=VehicleContact::unit(vehicle.wheelContactNormals[line]);
+        gentle=gentle&&normal.z>=.98f;
+    }
+    const bool supported=front>0&&rear>0&&(definition.twoWheels()||front+rear>=3);
+    const float radius=std::hypot(vehicle.halfLength,vehicle.halfWidth);
+    const float yawEdgeSpeed=vehicle.yawVelocity*radians*radius;
+    if(!VehicleContact::parkedRoadAngularRest({vehicle.angularVelocity[0],vehicle.angularVelocity[1],
+        vehicle.angularVelocity[2]},vehicle.springPitchVelocity,vehicle.springRollVelocity,radius))return false;
+    if(!VehicleContact::parkedRoadRest({vehicle.speed,vehicle.lateralSpeed,
+        vehicleVerticalVelocity(vehicle)},yawEdgeSpeed,vehicle.roadContactDeltaSpeed,supported,gentle))return false;
+    vehicle.speed=0;
+    vehicle.lateralSpeed=0;
+    vehicle.yawVelocity=0;
+    vehicle.angularVelocity={};
+    return true;
+}
+
+StorylandNativePoint vehiclePhysicalOrigin(const StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor) {
+    const auto& definition=vehicle.nativeDefinition;
+    const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+        {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+        vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch),
+        definition.previewRoot);
+    return {frame[12],frame[13],frame[14]};
+}
+
+bool vehicleHasStaticRestSupport(const StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor,const StorylandNativeWorld& world) {
+    bool supported=false;
+    for(size_t line=0;line<vehicle.wheelContacts.size();++line)if(vehicle.wheelContacts[line]) {
+        supported=true;
+        const auto point=vehicle.wheelContactPoints[line];
+        uint8_t surface=0;StorylandNativePoint normal;
+        // A wheel resting on a moving script object must keep running physics.
+        const float fraction=storylandTraceNativeTrafficSurface(world,
+            {point.x,point.y,point.z+.02f},{point.x,point.y,point.z-.02f},surface,normal);
+        if(!(fraction>=0&&fraction<1)||
+            VehicleContact::dot(normal,vehicle.wheelContactNormals[line])<.99f)return false;
+    }
+    if(supported)return true;
+    // Separation leaves a tangent body just outside the penetration query.
+    // Probe one millimetre below it without moving or accelerating the body.
+    auto probe=actor.position;probe.z-=.001f;
+    StorylandNativeContact contact;
+    storylandNativeBodyClear(world,probe,vehicleBody(vehicle,actor.yaw),&contact);
+    return contact.valid&&contact.staticBuildingOrInfinite&&contact.normal.z>.1f;
+}
+
+void settleAbandonedBikeMotion(StorylandRuntimeVehicle& vehicle,const StorylandNativeTrafficActor& actor,
+    const StorylandNativeWorld& world) {
+    if(!vehicle.nativeDefinition.twoWheels()||!vehicle.abandonedBody||vehicle.water.immersion>0||
+        vehicle.positionFrozen||!vehicle.collisionEnabled||vehicle.craneCarried||vehicle.coopControlled||
+        vehicle.bikeBeingPickedUp||vehicle.throttle!=0||(vehicle.braking&&!vehicle.wrecked)||
+        !vehicleHasStaticRestSupport(vehicle,actor,world))return;
+    const float cosine=std::cos(actor.yaw*radians),sine=std::sin(actor.yaw*radians);
+    const StorylandNativePoint velocity{cosine*vehicle.speed-sine*vehicle.lateralSpeed,
+        sine*vehicle.speed+cosine*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
+    // CBike::ProcessControl, VCS PS2 0x33CB3C-0x33CBF8 and reLCS Bike.cpp.
+    // The host additionally requires current static support before stopping.
+    constexpr float limit=.005f*StorylandNativePhysicsRate;
+    if(!StorylandVehicleRest::finite(velocity)||std::fabs(velocity.x)>=limit||
+        std::fabs(velocity.y)>=limit||std::fabs(velocity.z)>=limit)return;
+    vehicle.speed=0;vehicle.lateralSpeed=0;vehicle.verticalSpeed=0;vehicle.suspensionVelocity=0;
+    applyVehicleAngularDelta(vehicle,actor.yaw,{0,0,-vehicleAngularVelocity(vehicle,actor.yaw).z});
+}
+
+bool vehicleCanRest(const StorylandRuntimeVehicle& vehicle) {
+    return vehicle.abandonedBody&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+        usesNativeVehicleSuspension(vehicle.nativeDefinition)&&!vehicle.positionFrozen&&
+        !vehicle.craneCarried&&!vehicle.coopControlled&&!vehicle.bikeBeingPickedUp&&
+        vehicle.collisionEnabled&&vehicle.water.immersion<=0;
+}
+
+bool refreshSleepingVehicle(StorylandRuntimeVehicle& vehicle,StorylandNativeTrafficActor& actor,
+    const StorylandNativeWorld& world) {
+    if(!vehicle.nativeRest.sleeping)return false;
+    const auto origin=vehiclePhysicalOrigin(vehicle,actor);
+    const StorylandNativePoint rotation{actor.yaw,vehicle.bodyPitch+vehicle.roadPitch,
+        vehicle.bodyRoll-vehicle.roadRoll};
+    const auto displacement=VehicleContact::subtract(origin,vehicle.nativeRest.previousOrigin);
+    const auto turn=VehicleContact::subtract(rotation,vehicle.nativeRest.previousRotation);
+    if(!vehicleCanRest(vehicle)||StorylandVehicleRest::hasMotion(
+        {vehicle.speed,vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)},
+        vehicleAngularVelocity(vehicle,actor.yaw))||!vehicle.nativeRest.poseValid||
+        VehicleContact::dot(displacement,displacement)>1.0e-8f||
+        VehicleContact::dot(turn,turn)>1.0e-8f) {
+        vehicle.nativeRest={};
+        return false;
+    }
+    const auto oldContacts=vehicle.wheelContacts;
+    const auto oldPoints=vehicle.wheelContactPoints;
+    const auto oldNormals=vehicle.wheelContactNormals;
+    updateVehicleWheelContacts(vehicle,actor,world,0);
+    bool unchanged=vehicleHasStaticRestSupport(vehicle,actor,world);
+    for(size_t line=0;line<oldContacts.size()&&unchanged;++line) {
+        unchanged=oldContacts[line]==vehicle.wheelContacts[line];
+        if(!unchanged||!oldContacts[line])continue;
+        const auto point=VehicleContact::subtract(oldPoints[line],vehicle.wheelContactPoints[line]);
+        const auto normal=VehicleContact::subtract(oldNormals[line],vehicle.wheelContactNormals[line]);
+        unchanged=VehicleContact::dot(point,point)<=1.0e-8f&&
+            VehicleContact::dot(normal,normal)<=1.0e-8f;
+    }
+    if(!unchanged)vehicle.nativeRest={};
+    return unchanged;
+}
+
+void updateVehicleRest(StorylandRuntimeVehicle& vehicle,const StorylandNativeTrafficActor& actor,
+    const StorylandNativeWorld& world,float seconds,bool scriptedWrecked=false) {
+    if(vehicle.nativeRest.sleeping)return;
+    if(!vehicleCanRest(vehicle)||!vehicleHasStaticRestSupport(vehicle,actor,world)) {
+        vehicle.nativeRest={};
+        return;
+    }
+    auto& rest=vehicle.nativeRest;
+    const auto origin=vehiclePhysicalOrigin(vehicle,actor);
+    const StorylandNativePoint rotation{actor.yaw,vehicle.bodyPitch+vehicle.roadPitch,
+        vehicle.bodyRoll-vehicle.roadRoll};
+    const auto travel=rest.poseValid?VehicleContact::subtract(origin,rest.previousOrigin):StorylandNativePoint{};
+    const float cosine=std::cos(actor.yaw*radians),sine=std::sin(actor.yaw*radians);
+    const StorylandNativePoint move{cosine*vehicle.speed-sine*vehicle.lateralSpeed,
+        sine*vehicle.speed+cosine*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
+    rest.previousOrigin=origin;rest.previousRotation=rotation;rest.poseValid=true;
+    if(!StorylandVehicleRest::advance(rest,move,vehicleAngularVelocity(vehicle,actor.yaw),
+        travel,seconds,vehicle.wrecked||scriptedWrecked))return;
+    vehicle.speed=0;vehicle.lateralSpeed=0;vehicle.verticalSpeed=0;vehicle.suspensionVelocity=0;
+    vehicle.yawVelocity=0;vehicle.springPitchVelocity=0;vehicle.springRollVelocity=0;
+    vehicle.nativeVerticalDrift=0;
+    vehicle.angularVelocity={};vehicle.longitudinalAcceleration=0;
+    vehicle.wheelSpringImpulses={};vehicle.wheelDampingImpulses={};
+    vehicle.wheelTyreSlip={};vehicle.wheelTyreStates={};
+}
+
 void advancePassiveRoadVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntimeVehicle& vehicle,
     StorylandNativeTrafficActor& actor,const StorylandNativeWorld& world,const StorylandNativePaths& paths,
     StorylandPassiveVehicleStatus status,bool driverMustBrake,float seconds) {
+    vehicle.abandonedBody=status==StorylandPassiveVehicleStatus::Abandoned||
+        status==StorylandPassiveVehicleStatus::Wrecked;
+    if(!vehicle.abandonedBody)vehicle.nativeRest={};
     const auto& definition=vehicle.nativeDefinition;
     const float nativeForward=vehicle.speed/StorylandVehicleStepsPerSecond;
     const float nativeLateral=vehicle.lateralSpeed/StorylandVehicleStepsPerSecond;
@@ -2883,15 +3712,40 @@ void advancePassiveRoadVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntim
     vehicle.steeringInput=0;
     vehicle.steeringInputValid=true;
     vehicle.handbrake=controls.handbrake;
-    vehicle.braking=controls.brake>0;
+    const bool unattendedParked=status==StorylandPassiveVehicleStatus::Abandoned&&vehicle.parked&&
+        !vehicle.hasDriver&&!vehicle.missionDriver;
+    const bool holdAtRest=driverMustBrake||unattendedParked;
+    // A normal driver exit requests the service brake. The abandoned handbrake
+    // can release below its native cutoff, so retain service braking at rest.
+    const float brakePedal=driverMustBrake||(unattendedParked&&!definition.twoWheels()&&
+        std::hypot(vehicle.speed,vehicle.lateralSpeed)<.01f*StorylandVehicleStepsPerSecond)?
+        std::max(1.0f,float(controls.brake)):float(controls.brake);
+    vehicle.braking=brakePedal>0;
     if(controls.clearBikeLean)vehicle.bikeLeanInput=0;
+    if(!vehicle.nativeRest.sleeping&&(holdAtRest||vehicle.abandonedBody||!vehicle.contactsValid))
+        updateVehicleWheelContacts(vehicle,actor,world,0);
+    // ProcessControl tests the motion left by collision processing before
+    // another gravity/spring step; newly accumulated forces are not rest input.
+    updateVehicleRest(vehicle,actor,world,seconds,status==StorylandPassiveVehicleStatus::Wrecked);
+    if(refreshSleepingVehicle(vehicle,actor,world)) {
+        if(definition.twoWheels()&&vehicle.bikeStandingOverride) {
+            StorylandBikeDynamics::VisualLeanInput lean;
+            lean.current=vehicle.bikeVisualLean;lean.standing=true;
+            const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+                {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+                vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch),
+                definition.previewRoot);
+            lean.right={frame[0],frame[1],frame[2]};
+            vehicle.bikeVisualLean=StorylandBikeDynamics::visualLean(definition,lean,seconds);
+        }
+        return;
+    }
     const float previousSpeed=vehicle.speed;
-    if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,actor,world,0);
-    const float rain=runtime.missionEnvironment?
-        std::clamp(runtime.missionEnvironment->weatherState.rain,0.0f,1.0f):0.0f;
-    const float brake=storylandRetailVehicleBrakeDelta(definition,controls.brake,seconds);
-    applyVehicleTyreForces(vehicle,actor,0,brake,rain,seconds,false,false,
-        runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0);
+    const float wetRoads=runtime.missionEnvironment?
+        storylandNativeWetRoads(runtime.missionEnvironment->weatherState):0;
+    const float brake=storylandRetailVehicleBrakeDelta(definition,brakePedal,seconds);
+    applyVehicleTyreForces(vehicle,actor,0,brake,wetRoads,seconds,false,false,
+        runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0,runtime.cheats.christmas);
     float& vertical=vehicleVerticalVelocity(vehicle);
     const float resistance=storylandRetailVehicleAirResistance(definition.dragMultiplier,
         std::hypot(vehicle.speed,vehicle.lateralSpeed,vertical),seconds);
@@ -2903,17 +3757,26 @@ void advancePassiveRoadVehicle(StorylandPlayTestRuntime& runtime,StorylandRuntim
     vehicle.springPitchVelocity*=angularResistance;
     vehicle.springRollVelocity*=angularResistance;
     for(float& angularSpeed:vehicle.angularVelocity)angularSpeed*=angularResistance;
+    if(holdAtRest)settleParkedRoadMotion(vehicle);
     vehicle.longitudinalAcceleration=(vehicle.speed-previousSpeed)/seconds;
-    const auto previous=actor.position;
+    const auto previous=actor;
     moveRoadVehicle(vehicle,actor,seconds);
     resolveRoadVehicleSupport(vehicle,actor,world,paths,previous,seconds,runtime.gravity);
 }
 void recoverVehicle(const StorylandNativeWorld& world,StorylandNativeTrafficActor& actor,
-    const StorylandRuntimeVehicle& vehicle) {
+    StorylandRuntimeVehicle& vehicle,float seconds,StorylandPlayTestRuntime* runtime=nullptr,int32_t vehicleSlot=-1) {
+    if(!vehicle.collisionEnabled&&vehicle.nativeDefinition.vcsModelLayout&&
+        vehicle.nativeDefinition.domain==StorylandVehicleDomain::Water)return;
     const auto body=supportedVehicleBody(world,vehicle,actor);
-    if(storylandNativeBodyClear(world,actor.position,body))return;
+    StorylandNativeContact contact;
+    if(storylandNativeBodyClear(world,actor.position,body,&contact))return;
     const auto move=storylandMoveNativeBody(world,actor.position,actor.position,body);
     if(move.clear)actor.position=move.position;
+    // Separation fixes penetration, but does not replace a closing impulse.
+    if(vehicle.collisionEnabled&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&contact.valid) {
+        if(runtime)applyVehicleNativeObjectImpulse(*runtime,world,vehicle,actor,contact,vehicleSlot,seconds);
+        else applyVehicleWorldImpulse(vehicle,actor,contact,seconds);
+    }
 }
 bool characterCarClear(StorylandNativePoint point,const std::vector<StorylandNativeTrafficActor>& cars,
     const StorylandPlayTestRuntime& runtime) {
@@ -2954,7 +3817,9 @@ bool overlapVehicles(const StorylandNativeTrafficActor& a,const StorylandRuntime
     }
     if(contact) {
         contact->valid=true;
+        contact->approximate=true;
         contact->normal=contactNormal;
+        contact->penetration=std::max(0.0f,smallestOverlap);
         contact->point={(a.position.x+b.position.x)*0.5f,
             (a.position.y+b.position.y)*0.5f,
             (a.position.z+b.position.z)*0.5f+0.5f};
@@ -2964,105 +3829,184 @@ bool overlapVehicles(const StorylandNativeTrafficActor& a,const StorylandRuntime
 StorylandBikeFallDecision vehicleBikeImpact(const StorylandRuntimeVehicle& vehicle,
     const StorylandNativeTrafficActor& actor,const StorylandNativeContact& contact,float deltaSpeed,
     bool playerDriven) {
-    if(!contact.valid||!vehicle.nativeDefinition.twoWheels()||!vehicle.canBeDamaged||
+    if(!contact.valid||contact.approximate||!vehicle.nativeDefinition.twoWheels()||!vehicle.canBeDamaged||
         (vehicle.damageProofs&8u))return {};
-    const auto body=vehicleBody(vehicle,actor.yaw);
+    const auto body=vehicleBody(vehicle,contact.bodyYawValid?contact.bodyYaw:actor.yaw);
     const auto& frame=body.collisionTransform;
-    const auto& normal=contact.normal;
+    const auto normal=VehicleContact::unit(contact.normal);
     const auto projection=[&](size_t axis) {
         return frame[axis]*normal.x+frame[axis+1]*normal.y+frame[axis+2]*normal.z;
     };
+    const uint8_t direction=storylandNativeHitDirection(actor.yaw,-normal.x,-normal.y);
     return storylandBikeCollisionFall(vehicle.nativeDefinition.vcsModelLayout,
         vehicle.nativeDefinition.modelId,deltaSpeed/StorylandNativePhysicsRate,playerDriven,
         vehicle.scriptHandle>=0,projection(4),projection(0),projection(8),normal.z,
-        vehicle.speed*vehicle.speed+vehicle.lateralSpeed*vehicle.lateralSpeed+
-        vehicle.verticalSpeed*vehicle.verticalSpeed);
+        direction,{normal.x,normal.y,normal.z});
 }
-StorylandBikeFallDecision vehicleBikeSpin(const StorylandRuntimeVehicle& vehicle,
-    const StorylandNativeTrafficActor& actor) {
-    if(vehicle.bikeStandingOverride)return {};
-    if(vehicle.nativeDefinition.vcsModelLayout) {
-        if(!vehicle.nativeDefinition.twoWheels())return {};
-        const auto angular=vehicleAngularVelocity(vehicle,actor.yaw);
-        return storylandVcsBikeAngularFall({angular.x/StorylandNativePhysicsRate,
-            angular.y/StorylandNativePhysicsRate,angular.z/StorylandNativePhysicsRate});
+
+uint32_t bikePhysicsTime(const StorylandPlayTestRuntime& runtime) {
+    return runtime.missionEnvironment?runtime.missionEnvironment->gameMilliseconds:
+        uint32_t(std::max(0.0f,runtime.elapsed)*1000.0f);
+}
+
+StorylandBikeFallDecision vehicleBikeRecordedImpact(const StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor,bool playerDriven) {
+    if(vehicle.vcsJetSkiContactImpulse<=0||vehicle.mass<=0)return {};
+    StorylandNativeContact contact;
+    contact.valid=true;
+    const auto& normal=vehicle.vcsJetSkiContactNormal;
+    contact.normal={normal[0],normal[1],normal[2]};
+    return vehicleBikeImpact(vehicle,actor,contact,
+        vehicle.vcsJetSkiContactImpulse*StorylandNativePhysicsRate/vehicle.mass,playerDriven);
+}
+
+StorylandBikeFallDecision vehicleBikeSpin(StorylandRuntimeVehicle& vehicle,
+    const StorylandNativeTrafficActor& actor,uint32_t now) {
+    const auto& definition=vehicle.nativeDefinition;
+    if(!definition.twoWheels()||!definition.collision)return {};
+    if(vehicle.vcsJetSkiContactImpulse>0) {
+        vehicle.bikeLastCollisionAt=now;
+        vehicle.bikeCollisionTimeValid=true;
     }
-    const float c=std::cos(actor.yaw*radians),s=std::sin(actor.yaw*radians);
-    const auto& script=vehicle.angularVelocity;
-    const float scriptRoll=script[0]*c+script[1]*s;
-    const float scriptPitch=script[0]*s-script[1]*c;
-    const bool supported=vehicle.grounded&&(!vehicle.contactsValid||
-        std::any_of(vehicle.wheelContacts.begin(),vehicle.wheelContacts.end(),[](bool wheel){return wheel;}));
-    return storylandBikeSpinFall(vehicle.nativeDefinition.vcsModelLayout,vehicle.nativeDefinition.twoWheels(),
-        std::hypot(vehicle.speed,vehicle.lateralSpeed),vehicle.yawVelocity*radians+script[2],
-        vehicle.springRollVelocity+scriptRoll,vehicle.springPitchVelocity+scriptPitch,
-        std::remainder(vehicle.bodyRoll-vehicle.roadRoll,360.0f),supported,vehicle.bodyContact,
-        scriptRoll!=0||scriptPitch!=0);
+    const auto angular=vehicleAngularVelocity(vehicle,actor.yaw);
+    const auto body=vehicleBody(vehicle,actor.yaw);
+    const auto& frame=body.collisionTransform;
+    const float angle=actor.yaw*radians,c=std::cos(angle),sine=std::sin(angle);
+    const StorylandNativePoint linear{c*vehicle.speed-sine*vehicle.lateralSpeed,
+        sine*vehicle.speed+c*vehicle.lateralSpeed,vehicleVerticalVelocity(vehicle)};
+    const float forward=(frame[4]*linear.x+frame[5]*linear.y+frame[6]*linear.z)/StorylandNativePhysicsRate;
+    const bool wheelsOnGround=std::any_of(vehicle.wheelContactTimers.begin(),vehicle.wheelContactTimers.end(),
+        [](float timer){return timer>0;});
+    auto result=storylandBikeMotionFall(definition.vcsModelLayout,
+        {angular.x/StorylandNativePhysicsRate,angular.y/StorylandNativePhysicsRate,
+            angular.z/StorylandNativePhysicsRate},forward,definition.reverseVelocity,frame[10],
+        wheelsOnGround,now,vehicle.bikeLastCollisionAt,vehicle.bikeCollisionTimeValid);
+    if(result.eject&&vehicle.mass>0) {
+        result.nativeImpulsePerMass=vehicle.vcsJetSkiContactImpulse/vehicle.mass;
+        result.contactNormal=vehicle.vcsJetSkiContactNormal;
+    }
+    return result;
 }
 
 float transferVehicleContact(StorylandPlayTestRuntime& runtime,
     const StorylandNativeTrafficActor& firstActor,StorylandRuntimeVehicle& firstVehicle,
     const StorylandNativeTrafficActor& secondActor,StorylandRuntimeVehicle& secondVehicle,
-    const StorylandNativeContact& contact={},float* firstDeltaSpeed=nullptr) {
+    StorylandNativeContact& contact,float seconds,float* firstDeltaSpeed=nullptr) {
     const bool firstFixed=scriptVehicleFrozen(runtime,firstVehicle);
     const bool secondFixed=scriptVehicleFrozen(runtime,secondVehicle);
-    auto point=contact.point;
-    auto normal=contact.normal;
-    if(!contact.valid) {
-        normal=VehicleContact::unit({firstActor.position.x-secondActor.position.x,
-            firstActor.position.y-secondActor.position.y,0});
-        point=VehicleContact::scale(VehicleContact::add(firstActor.position,secondActor.position),.5f);
-    }
-    normal=VehicleContact::orientedPairNormal(firstActor.position,secondActor.position,normal);
-    auto first=vehicleContactBody(firstVehicle,firstActor,point,firstFixed);
-    auto second=vehicleContactBody(secondVehicle,secondActor,point,secondFixed);
-    if(!contact.valid)first.arm=second.arm={};
-    const auto hit=VehicleContact::impact(first,second,normal);
-    if (hit.impulse <= 0.0f) return 0.0f;
-    const auto firstSlot = size_t(&firstVehicle - runtime.vehicles.data());
-    const auto secondSlot = size_t(&secondVehicle - runtime.vehicles.data());
-    const uint64_t pairKey = (uint64_t(std::min(firstSlot,secondSlot)) << 32) |
+    if(firstDeltaSpeed)*firstDeltaSpeed=0;
+    if(!contact.valid)return 0.0f;
+    const auto firstSlot=size_t(&firstVehicle-runtime.vehicles.data());
+    const auto secondSlot=size_t(&secondVehicle-runtime.vehicles.data());
+    const uint64_t pairKey=(uint64_t(std::min(firstSlot,secondSlot))<<32)|
         uint64_t(std::max(firstSlot,secondSlot));
-    if (!runtime.vehicleContactPairsThisFrame.insert(pairKey).second) return 0.0f;
-    recordVehicleContactImpulse(firstVehicle,hit.impulse,normal);
-    recordVehicleContactImpulse(secondVehicle,hit.impulse,{-normal.x,-normal.y,-normal.z});
-    const auto firstImpulse=VehicleContact::scale(normal,hit.impulse);
-    const auto secondImpulse=VehicleContact::scale(firstImpulse,-1);
-    const float db=hit.impulse*second.inverseMass;
-    if(firstDeltaSpeed)*firstDeltaSpeed=hit.impulse*first.inverseMass;
-    applyVehicleImpulse(firstVehicle,firstActor.yaw,first,firstImpulse,firstImpulse);
-    applyVehicleImpulse(secondVehicle,secondActor.yaw,second,secondImpulse,secondImpulse);
-    const auto* playerVehicle = runtime.occupiedVehicle >= 0 && size_t(runtime.occupiedVehicle) < runtime.vehicles.size() ?
-        &runtime.vehicles[size_t(runtime.occupiedVehicle)] : nullptr;
+    if(runtime.vehicleContactPairsThisFrame.count(pairKey))return 0;
+    const auto* playerVehicle=runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<runtime.vehicles.size()?
+        &runtime.vehicles[size_t(runtime.occupiedVehicle)]:nullptr;
+    const bool firstPlayer=&firstVehicle==playerVehicle&&runtime.playerVehicleSeat<0;
+    const bool secondPlayer=&secondVehicle==playerVehicle&&runtime.playerVehicleSeat<0;
+    const bool roadPair=firstVehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+        secondVehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
+    const bool nativePair=roadPair&&!contact.approximate&&!firstFixed&&!secondFixed;
+    float strongestFirst=0,strongestSecond=0,strongestClosing=0,da=0,db=0;
+    StorylandNativeContactPoint firstResolved{},secondResolved{};
+    StorylandNativePoint frictionVelocityA{},frictionVelocityB{},frictionAngularA{},frictionAngularB{};
+    const size_t contactCount=std::max<size_t>(1,contact.roadContacts.size());
+    // Native moving-body processing applies each contact before calculating
+    // the next contact's point velocity. Keep each body's damage contact apart.
+    const auto applyContact=[&](const StorylandNativeContactPoint& point) {
+        const auto normal=VehicleContact::unit(point.normal);
+        if(VehicleContact::dot(normal,normal)<.5f)return;
+        auto atPoint=contact;atPoint.point=point.point;
+        auto first=firstFixed?VehicleContact::Body{}:vehicleBodyAtContact(firstVehicle,firstActor,atPoint);
+        auto second=vehicleContactBody(secondVehicle,secondActor,point.point,secondFixed,true);
+        if(contact.approximate) {
+            first.arm=second.arm={};first.originArm=second.originArm={};
+        }
+        float impulseA=0,impulseB=0,closing=0;
+        StorylandNativePoint forceA{},forceB{};
+        if(nativePair) {
+            const auto response=VehicleContact::dynamicRoadResponse(first,second,normal,
+                firstVehicle.hitStaticWallThisFrame,secondVehicle.hitStaticWallThisFrame,firstPlayer,secondPlayer);
+            impulseA=response.firstImpulse;impulseB=response.secondImpulse;closing=response.closingSpeed;
+            forceA=response.firstForce;forceB=response.secondForce;
+            first.arm=response.firstArm;second.arm=response.secondArm;
+        } else {
+            const auto hit=VehicleContact::impact(first,second,normal);
+            impulseA=impulseB=hit.impulse;closing=hit.closingSpeed;
+            forceA=VehicleContact::scale(normal,impulseA);forceB=VehicleContact::scale(normal,-impulseB);
+        }
+        if(impulseA<=0&&impulseB<=0)return;
+        recordVehicleContactImpulse(firstVehicle,impulseA,normal,!contact.approximate);
+        recordVehicleContactImpulse(secondVehicle,impulseB,VehicleContact::scale(normal,-1),!contact.approximate);
+        applyVehicleImpulse(firstVehicle,firstActor.yaw,first,forceA,forceA);
+        applyVehicleImpulse(secondVehicle,secondActor.yaw,second,forceB,forceB);
+        if(nativePair&&!firstVehicle.nativeDefinition.vcsModelLayout&&firstVehicle.nativeDefinition.hasNativeSurfaceAdhesion) {
+            auto frictionA=vehicleBodyAtContact(firstVehicle,firstActor,atPoint);
+            auto frictionB=vehicleContactBody(secondVehicle,secondActor,point.point,false,true);
+            frictionA.velocity=VehicleContact::add(frictionA.velocity,frictionVelocityA);
+            frictionB.velocity=VehicleContact::add(frictionB.velocity,frictionVelocityB);
+            frictionA.angularVelocity=VehicleContact::add(frictionA.angularVelocity,frictionAngularA);
+            frictionB.angularVelocity=VehicleContact::add(frictionB.angularVelocity,frictionAngularB);
+            const float coefficient=firstVehicle.nativeDefinition.surfaceAdhesion[
+                VehicleContact::adhesionGroup(point.surfaceB)*6+VehicleContact::adhesionGroup(point.surfaceA)];
+            const auto friction=VehicleContact::dynamicBodyFriction(frictionA,frictionB,normal,
+                coefficient/float(contactCount),seconds);
+            frictionVelocityA=VehicleContact::add(frictionVelocityA,VehicleContact::scale(friction.firstImpulse,frictionA.inverseMass));
+            frictionVelocityB=VehicleContact::add(frictionVelocityB,VehicleContact::scale(friction.secondImpulse,frictionB.inverseMass));
+            frictionAngularA=VehicleContact::add(frictionAngularA,VehicleContact::scale(
+                VehicleContact::cross(frictionA.arm,friction.firstImpulse),frictionA.inverseTurnMass));
+            frictionAngularB=VehicleContact::add(frictionAngularB,VehicleContact::scale(
+                VehicleContact::cross(frictionB.arm,friction.secondImpulse),frictionB.inverseTurnMass));
+        }
+        if(impulseA>strongestFirst) {
+            strongestFirst=impulseA;firstResolved=point;da=impulseA*first.inverseMass;
+        }
+        if(impulseB>strongestSecond) {
+            strongestSecond=impulseB;secondResolved=point;db=impulseB*second.inverseMass;
+        }
+        strongestClosing=std::max(strongestClosing,closing);
+    };
+    if(roadPair&&!contact.approximate&&!contact.roadContacts.empty()) {
+        for(const auto& point:contact.roadContacts)applyContact(point);
+    } else applyContact({contact.point,contact.normal,contact.penetration,contact.surfaceA,
+        contact.surfaceB,contact.pieceA,contact.pieceB});
+    if(strongestFirst<=0&&strongestSecond<=0)return 0;
+    applyVehicleVelocityDelta(firstVehicle,firstActor.yaw,frictionVelocityA,frictionAngularA);
+    applyVehicleVelocityDelta(secondVehicle,secondActor.yaw,frictionVelocityB,frictionAngularB);
+    runtime.vehicleContactPairsThisFrame.insert(pairKey);
+    contact.point=firstResolved.point;contact.normal=firstResolved.normal;
+    contact.penetration=firstResolved.penetration;contact.surfaceA=firstResolved.surfaceA;
+    contact.surfaceB=firstResolved.surfaceB;contact.pieceA=firstResolved.pieceA;contact.pieceB=firstResolved.pieceB;
+    if(firstDeltaSpeed)*firstDeltaSpeed=da;
+    auto reverse=contact;
+    reverse.bodyPositionValid=false;reverse.bodyYawValid=false;
+    reverse.point=secondResolved.point;
+    reverse.normal=VehicleContact::scale(secondResolved.normal,-1);
+    reverse.penetration=secondResolved.penetration;
+    reverse.surfaceA=secondResolved.surfaceB;reverse.surfaceB=secondResolved.surfaceA;
+    reverse.pieceA=secondResolved.pieceB;reverse.pieceB=secondResolved.pieceA;
     if (runtime.coopConnected && !runtime.coopFriendlyFire &&
         ((firstVehicle.coopControlled && &secondVehicle == playerVehicle) ||
          (secondVehicle.coopControlled && &firstVehicle == playerVehicle))) {
         if (firstDeltaSpeed) *firstDeltaSpeed = 0;
         return 0;
     }
-    if(contact.valid&&runtime.crime.vcs) {
-        const bool firstPlayerDriver=&firstVehicle==playerVehicle&&runtime.playerVehicleSeat<0;
-        const bool secondPlayerDriver=&secondVehicle==playerVehicle&&runtime.playerVehicleSeat<0;
+    if(!contact.approximate&&runtime.crime.vcs) {
         storylandEjectVcsMissionBikeRiders(runtime,firstActor,firstVehicle,
-            vehicleBikeImpact(firstVehicle,firstActor,contact,
-                std::fabs(hit.impulse*first.inverseMass),firstPlayerDriver));
-        auto reverse=contact;
-        reverse.normal={-contact.normal.x,-contact.normal.y,-contact.normal.z};
+            vehicleBikeImpact(firstVehicle,firstActor,contact,std::fabs(da),firstPlayer));
         storylandEjectVcsMissionBikeRiders(runtime,secondActor,secondVehicle,
-            vehicleBikeImpact(secondVehicle,secondActor,reverse,std::fabs(db),secondPlayerDriver));
+            vehicleBikeImpact(secondVehicle,secondActor,reverse,std::fabs(db),secondPlayer));
     }
-    if(runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<runtime.vehicles.size()&&
-        &secondVehicle==&runtime.vehicles[size_t(runtime.occupiedVehicle)]) {
-        auto reverse=contact;
-        reverse.normal={-contact.normal.x,-contact.normal.y,-contact.normal.z};
-        const auto fall=vehicleBikeImpact(secondVehicle,secondActor,reverse,std::fabs(db),runtime.playerVehicleSeat<0);
+    if(&secondVehicle==playerVehicle) {
+        const auto fall=vehicleBikeImpact(secondVehicle,secondActor,reverse,std::fabs(db),secondPlayer);
         if(fall.eject&&(runtime.pendingBikeImpactVehicle!=runtime.occupiedVehicle||
             fall.damage>runtime.pendingBikeImpact.damage)) {
             runtime.pendingBikeImpactVehicle=runtime.occupiedVehicle;
             runtime.pendingBikeImpact=fall;
         }
     }
-    const float impact=hit.closingSpeed;
+    const float impact=strongestClosing;
     if(impact>1&&secondVehicle.impactCooldown<=0) {
         const bool sourcePlayer=&firstVehicle==
             (runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<runtime.vehicles.size()?
@@ -3080,7 +4024,8 @@ float transferVehicleContact(StorylandPlayTestRuntime& runtime,
 }
 
 void separateVehiclePairs(StorylandPlayTestRuntime& runtime,std::vector<StorylandNativeTrafficActor>& cars,
-    const StorylandNativeWorld* world) {
+    const StorylandNativeWorld* world,float seconds,int32_t exitSeparationSlot=-1,
+    float* exitSeparationRemaining=nullptr) {
     for(int pass=0;pass<4;++pass) {
         bool moved=false;
         for(size_t i=0;i<cars.size()&&i<runtime.vehicles.size();++i)
@@ -3127,6 +4072,32 @@ void separateVehiclePairs(StorylandPlayTestRuntime& runtime,std::vector<Storylan
                 }
                 const float pushLength=std::hypot(push.x,push.y);
                 if(pushLength>0.5f) {push.x*=0.5f/pushLength;push.y*=0.5f/pushLength;}
+                float deltaSpeed=0;
+                transferVehicleContact(runtime,a,runtime.vehicles[i],b,runtime.vehicles[j],contact,seconds,&deltaSpeed);
+                if(int(i)==runtime.occupiedVehicle) {
+                    const auto fall=vehicleBikeImpact(av,a,contact,deltaSpeed,runtime.playerVehicleSeat<0);
+                    if(fall.eject&&(runtime.pendingBikeImpactVehicle!=runtime.occupiedVehicle||
+                        fall.damage>runtime.pendingBikeImpact.damage)) {
+                        runtime.pendingBikeImpactVehicle=runtime.occupiedVehicle;
+                        runtime.pendingBikeImpact=fall;
+                    }
+                }
+                const bool exitingPair=exitSeparationRemaining&&
+                    (int32_t(i)==exitSeparationSlot||int32_t(j)==exitSeparationSlot);
+                float correctionLength=std::hypot(push.x,push.y);
+                if(exitingPair&&correctionLength>0) {
+                    // Recovery is a positional correction, not a velocity. A
+                    // pair can be visited in several passes and twice per
+                    // frame; spending one shared time-based budget prevents
+                    // teleporting the car (and its occupant) out of an overlap.
+                    const float available=std::max(0.0f,*exitSeparationRemaining);
+                    if(available<=0)continue;
+                    if(correctionLength>available) {
+                        const float scale=available/correctionLength;
+                        push.x*=scale;push.y*=scale;
+                        correctionLength=available;
+                    }
+                }
                 const auto attempt=[&](float share) {
                     auto pa=a.position,pb=b.position;pa.x+=push.x*share;pa.y+=push.y*share;
                     pb.x-=push.x*(1-share);pb.y-=push.y*(1-share);
@@ -3141,17 +4112,9 @@ void separateVehiclePairs(StorylandPlayTestRuntime& runtime,std::vector<Storylan
                         }
                     }
                     moved=moved||pa.x!=a.position.x||pa.y!=a.position.y||pb.x!=b.position.x||pb.y!=b.position.y;
-                    float deltaSpeed=0;
-                    transferVehicleContact(runtime,a,runtime.vehicles[i],b,runtime.vehicles[j],contact,&deltaSpeed);
-                    if(int(i)==runtime.occupiedVehicle) {
-                        const auto fall=vehicleBikeImpact(av,a,contact,deltaSpeed,runtime.playerVehicleSeat<0);
-                        if(fall.eject&&(runtime.pendingBikeImpactVehicle!=runtime.occupiedVehicle||
-                            fall.damage>runtime.pendingBikeImpact.damage)) {
-                            runtime.pendingBikeImpactVehicle=runtime.occupiedVehicle;
-                            runtime.pendingBikeImpact=fall;
-                        }
-                    }
                     cars[i].position=pa;cars[j].position=pb;
+                    if(exitingPair&&correctionLength>0)
+                        *exitSeparationRemaining=std::max(0.0f,*exitSeparationRemaining-correctionLength);
                     return true;
                 };
                 if(frozenA)attempt(0);
@@ -3168,6 +4131,57 @@ void separateVehiclePairs(StorylandPlayTestRuntime& runtime,std::vector<Storylan
         if(!moved)break;
     }
 }
+bool storylandBikeWheelStepSupport(const StorylandNativeWorld& world,
+    const StorylandRuntimeVehicle& vehicle,const StorylandNativePoint& movement,
+    const StorylandNativeContact& contact,StorylandNativeBody& body) {
+    const auto& definition=vehicle.nativeDefinition;
+    if(!definition.motorcycle()||!definition.hasNativeSuspension||!definition.collision||
+        !contact.valid||contact.approximate||contact.scriptObjectHandle>=0||
+        contact.nativeInstance>=world.instances.size()||
+        (!vehicle.grounded&&!std::any_of(vehicle.wheelContacts.begin(),vehicle.wheelContacts.end(),
+            [](bool value){return value;})))return false;
+    const float distance=std::hypot(movement.x,movement.y);
+    if(!std::isfinite(distance)||distance<.00001f)return false;
+    const float x=movement.x/distance,y=movement.y/distance;
+    if(contact.normal.x*x+contact.normal.y*y>=-.05f||contact.normal.z<=.05f)return false;
+    const float radius=definition.wheelRadius(false,vehicle.wheelRadius);
+    if(!std::isfinite(radius)||radius<=.05f)return false;
+    const auto& instance=world.instances[contact.nativeInstance];
+    const auto collision=world.collisionModels.find(instance.modelId);
+    if(collision==world.collisionModels.end())return false;
+    const auto ground=[&](float forward,float lateral,float& height) {
+        const float px=contact.point.x+x*forward-y*lateral;
+        const float py=contact.point.y+y*forward+x*lateral;
+        const StorylandNativePoint top{px,py,contact.point.z+radius};
+        const StorylandNativePoint bottom{px,py,contact.point.z-radius*2};
+        StorylandNativePoint normal;uint8_t surface=0;
+        const float fraction=storylandTraceNativeVehicleGround(world,top,bottom,surface,&normal);
+        if(!(fraction<1)||!std::isfinite(fraction)||normal.z<.8f)return false;
+        height=top.z+(bottom.z-top.z)*fraction;
+        return std::isfinite(height);
+    };
+    float before=0,after=0,far=0,left=0,right=0;
+    if(!ground(-radius*.5f,0,before)||!ground(radius*.5f,0,after)||
+        !ground(radius*2,0,far)||!ground(radius, radius*.5f,left)||
+        !ground(radius,-radius*.5f,right))return false;
+    const float rise=after-before;
+    const float tolerance=std::max(.015f,radius*.15f);
+    if(rise<=.005f||rise>radius||std::fabs(contact.point.z-after)>tolerance||
+        std::fabs(far-after)>tolerance||std::fabs(left-after)>tolerance||
+        std::fabs(right-after)>tolerance)return false;
+    // Spread the measured rise across the wheel diameter. The resulting
+    // support impulse follows the tyre's approach instead of a vertical wall.
+    const float slope=rise/(2*radius);
+    const float unit=1/std::sqrt(1+slope*slope);
+    body.wheelStepModel=&collision->second;
+    body.wheelStepInstance=contact.nativeInstance;
+    body.wheelStepTop=after;
+    body.wheelStepTolerance=tolerance;
+    body.wheelStepMaximumLift=rise;
+    body.wheelStepNormal={-x*slope*unit,-y*slope*unit,unit};
+    return true;
+}
+
 StorylandNativeMoveResult moveNativeVehicleBody(const StorylandNativeWorld& world,
     const StorylandNativeTrafficActor& from,const StorylandNativeTrafficActor& desired,
     const StorylandRuntimeVehicle& vehicle) {
@@ -3189,10 +4203,25 @@ StorylandNativeMoveResult moveNativeVehicleBody(const StorylandNativeWorld& worl
         candidate.position={pose.position.x+increment.x,pose.position.y+increment.y,
             pose.position.z+increment.z};
         candidate.yaw=step+1==steps?desired.yaw:from.yaw+turn*float(step+1)/steps;
-        const auto moved=storylandMoveNativeBody(world,pose.position,candidate.position,
-            supportedVehicleBody(world,vehicle,candidate));
-        if(moved.contact.valid&&(!result.contact.valid||result.contact.normal.z>.65f))
-            result.contact=moved.contact;
+        auto body=supportedVehicleBody(world,vehicle,candidate);
+        auto moved=storylandMoveNativeBody(world,pose.position,candidate.position,body);
+        if((moved.blocked||(moved.contact.valid&&moved.contact.normal.z<.85f))&&
+            storylandBikeWheelStepSupport(world,vehicle,increment,moved.contact,body)) {
+            const auto supported=storylandMoveNativeBody(world,pose.position,candidate.position,body);
+            // Other contacts, walls, ceilings and invalid/recovered poses still
+            // use the original full collision response.
+            if(supported.clear&&!supported.blocked&&!supported.recovered)moved=supported;
+        }
+        if(moved.contact.valid) {
+            const auto direction=VehicleContact::unit(VehicleContact::subtract(desired.position,from.position));
+            const float opposition=-VehicleContact::dot(moved.contact.normal,direction);
+            const float previousOpposition=-VehicleContact::dot(result.contact.normal,direction);
+            const bool stronger=!result.contact.valid||opposition>previousOpposition+.0001f||
+                (std::fabs(opposition-previousOpposition)<=.0001f&&
+                    moved.contact.penetration>result.contact.penetration);
+            if((moved.blocked&&!result.blocked)||
+                (moved.blocked==result.blocked&&stronger))result.contact=moved.contact;
+        }
         result.blocked=result.blocked||moved.blocked;
         result.recovered=result.recovered||moved.recovered;
         if(!moved.clear) {
@@ -3430,7 +4459,13 @@ void advanceLcsScriptBoat(StorylandPlayTestRuntime& runtime,const StorylandNativ
             const float impact=std::hypot(vehicle.speed,vehicle.lateralSpeed);
             actor=previous;vehicleImpact(runtime,actor,vehicle,impact,worldBlocked?&collisionPoint:nullptr);
             if(vehicle.canBeDamaged&&storylandLcsVehicleDamageSourceAllowed(runtime,slot,playerCollision)&&
-                !(vehicle.damageProofs&8u))vehicle.health=std::max(0.0f,vehicle.health-impact*5);
+                !(vehicle.damageProofs&8u)) {
+                const float previousHealth=vehicle.health;
+                vehicle.health=std::max(0.0f,vehicle.health-impact*5);
+                storylandCaptureVehicleFireSource(runtime,slot,{},true);
+                if(previousHealth>0&&vehicle.health<=0)
+                    storylandArmVehicleLethalExplosion(runtime,slot,{},false);
+            }
             vehicle.speed=vehicle.lateralSpeed=vehicle.verticalSpeed=vehicle.yawVelocity=0;
             break;
         }
@@ -3442,6 +4477,150 @@ void advanceLcsScriptBoat(StorylandPlayTestRuntime& runtime,const StorylandNativ
     state.heading=actor.yaw-90;state.speed=vehicle.speed;
 }
 
+void advanceVcsScriptBoat(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
+    StorylandNativeTrafficActor& actor,StorylandRuntimeVehicle& vehicle,
+    StorylandMissionEnvironment::VehicleScriptState& state,
+    const std::vector<StorylandNativeTrafficActor>& cars,size_t slot,float seconds) {
+    const auto& definition=vehicle.nativeDefinition;
+    const float initialSpeed=vehicle.speed;
+    const unsigned steps=std::max(1u,unsigned(std::ceil(seconds/.02f)));
+    const float dt=seconds/float(steps),nativeStep=dt*StorylandNativePhysicsRate;
+    vehicle.parked=false;
+    vehicle.engineOn=state.engineOn&&vehicle.health>0;
+    for(unsigned step=0;step<steps;++step) {
+        const auto previous=actor;
+        const float deltaX=state.targetX-actor.position.x;
+        const float deltaY=state.targetY-actor.position.y;
+        const float distanceToTarget=std::hypot(deltaX,deltaY);
+        const bool arrived=distanceToTarget<=1.0f&&
+            std::hypot(vehicle.speed,vehicle.lateralSpeed)<=.5f&&std::fabs(vehicle.yawVelocity)<=5.0f;
+        if(arrived)vehicle.speed=vehicle.lateralSpeed=vehicle.yawVelocity=0.0f;
+        // Use the existing target-speed steering controller until the VCS boat
+        // AI steering routine has been verified independently.
+        const float signedHeadingError=std::remainder(
+            std::atan2(deltaY,deltaX)-actor.yaw*radians,2.0f*3.14159265358979323846f);
+        const float headingError=std::fabs(signedHeadingError);
+        const float headingScale=std::clamp(1.0f-headingError/3.14159265358979323846f,.25f,1.0f);
+        const float requestedSpeed=std::min(std::max(0.0f,state.cruiseSpeed)*headingScale,
+            distanceToTarget*.25f);
+        const auto controls=arrived?StorylandLcsBoatControls{}:
+            storylandLcsBoatControls(actor.yaw*radians,deltaX,deltaY,
+                std::hypot(vehicle.speed,vehicle.lateralSpeed,vehicle.verticalSpeed),requestedSpeed);
+        vehicle.throttle=vehicle.engineOn?controls.throttle:0.0f;
+        vehicle.steeringAngle=controls.steering/radians;
+        const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+            {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+            vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,true),
+            definition.previewRoot);
+        const float c=std::cos(actor.yaw*radians),s=std::sin(actor.yaw*radians);
+        std::array<float,3> velocity{(c*vehicle.speed-s*vehicle.lateralSpeed)/StorylandNativePhysicsRate,
+            (s*vehicle.speed+c*vehicle.lateralSpeed)/StorylandNativePhysicsRate,
+            vehicleVerticalVelocity(vehicle)/StorylandNativePhysicsRate};
+        const auto angular=vehicleAngularVelocity(vehicle,actor.yaw);
+        const auto contact=storylandEvaluateVcsBoatWater(definition,frame,velocity,
+            std::array<float,3>{angular.x/StorylandNativePhysicsRate,angular.y/StorylandNativePhysicsRate,
+                angular.z/StorylandNativePhysicsRate},vehicle.mass,nativeStep,[&](float x,float y) {
+                StorylandBoatWaterSample water;
+                water.available=storylandNativeWaterHeight(world,x,y,water.height);
+                water.normal=storylandNativeWaterNormal(world,x,y);
+                return water;
+            });
+        const auto propeller=storylandVcsBoatPropellerPoint(definition,frame);
+        float propellerHeight=0,centerHeight=0;
+        const bool propellerWater=storylandNativeWaterHeight(world,propeller[0],propeller[1],propellerHeight);
+        const bool centerWater=storylandNativeWaterHeight(world,frame[12],frame[13],centerHeight);
+        float yawImpulse=0;
+        const auto force=storylandVcsBoatPropellerForce(definition,frame,velocity,
+            contact.drowningDriver?0.0f:vehicle.throttle,controls.steering,false,
+            vehicle.mass,nativeStep,propellerWater,propellerHeight,centerWater,centerHeight,&yawImpulse);
+        const float inertia=std::max(1.0f,.5f*definition.turnMass*vehicle.turnMassMultiplier*
+            (vehicle.heavy?5.0f:1.0f));
+        float yawChange=storylandVcsBoatYawStep(vehicle.yawVelocity,
+            yawImpulse/inertia*StorylandNativePhysicsRate/radians,
+            contact.hasBuoyancy?definition.boatTurnResistance[2]:1.0f,nativeStep,dt);
+        if(vehicle.engineOn&&contact.hasBuoyancy&&!contact.drowningDriver&&propellerWater&&
+            propeller[2]-.5f<propellerHeight&&std::fabs(vehicle.throttle)>.05f&&!arrived) {
+            // Approximate heading control until the VCS AI rudder routine is
+            // recovered. Limit angular acceleration and preserve hull motion.
+            const float targetYawRate=std::clamp(signedHeadingError/radians*1.5f,-30.0f,30.0f);
+            const float rateCorrection=std::clamp(targetYawRate-vehicle.yawVelocity,-45.0f*dt,45.0f*dt);
+            vehicle.yawVelocity+=rateCorrection;
+            yawChange+=rateCorrection*dt*.5f;
+        }
+        for(size_t axis=0;axis<2;++axis)velocity[axis]+=force[axis]/vehicle.mass;
+        if(contact.strongContact)velocity=storylandVcsBoatResistedVelocity(definition,frame,velocity,
+            contact.submergedVolume,vehicle.mass,vehicle.vcsJetSkiAxes[0],false,nativeStep);
+        const float velocityX=velocity[0]*StorylandNativePhysicsRate;
+        const float velocityY=velocity[1]*StorylandNativePhysicsRate;
+        actor.position.x+=velocityX*dt;actor.position.y+=velocityY*dt;
+        actor.yaw=std::remainder(actor.yaw+yawChange,360.0f);
+        const float nextC=std::cos(actor.yaw*radians),nextS=std::sin(actor.yaw*radians);
+        vehicle.speed=nextC*velocityX+nextS*velocityY;
+        vehicle.lateralSpeed=-nextS*velocityX+nextC*velocityY;
+        const float horizontalTravel=std::hypot(actor.position.x-previous.position.x,
+            actor.position.y-previous.position.y)+
+            std::fabs(std::remainder(actor.yaw-previous.yaw,360.0f))*radians*vehicle.halfLength;
+        if(!std::isfinite(horizontalTravel)||horizontalTravel>6.4f) {
+            actor=previous;
+            vehicle.speed=vehicle.lateralSpeed=vehicle.yawVelocity=0;
+            runtime.vehiclePhysicsError="The scripted boat exceeded its collision movement limit.";
+            return;
+        }
+        if(!applyVehicleWater(vehicle,actor.position,world,dt,runtime.gravity,true,actor.yaw,true,0,true)) {
+            vehicle.verticalSpeed-=runtime.gravity*dt;
+            actor.position.z+=vehicle.verticalSpeed*dt;
+        }
+        if(!std::isfinite(actor.position.x)||!std::isfinite(actor.position.y)||
+            !std::isfinite(actor.position.z)||std::fabs(actor.position.z-previous.position.z)>6.4f) {
+            actor=previous;
+            vehicle.speed=vehicle.lateralSpeed=vehicle.verticalSpeed=vehicle.yawVelocity=0;
+            runtime.vehiclePhysicsError="The scripted boat exceeded its collision movement limit.";
+            return;
+        }
+        StorylandNativeMoveResult movement;
+        if(vehicle.collisionEnabled)movement=storylandMoveNativeBody(world,previous.position,actor.position,
+            vehicleBody(vehicle,actor.yaw));
+        else {movement.position=actor.position;movement.clear=true;}
+        StorylandNativePoint collisionPoint=movement.position;
+        const bool worldBlocked=vehicle.collisionEnabled&&(!movement.clear||movement.blocked||
+            vehicleWorldBlocked(world,previous,actor,vehicle,&collisionPoint));
+        bool blocked=worldBlocked;
+        const float travel=distance(previous.position,actor.position)+
+            std::fabs(std::remainder(actor.yaw-previous.yaw,360.0f))*radians*vehicle.halfLength;
+        if(!std::isfinite(travel)||travel>6.4f) {
+            actor=previous;
+            vehicle.speed=vehicle.lateralSpeed=vehicle.yawVelocity=0;
+            runtime.vehiclePhysicsError="The scripted boat exceeded its collision movement limit.";
+            return;
+        }
+        const unsigned collisionSteps=std::max(1u,unsigned(std::ceil(travel/.1f)));
+        for(unsigned collisionStep=1;collisionStep<=collisionSteps&&!blocked;++collisionStep) {
+            auto sample=actor;
+            const float fraction=float(collisionStep)/float(collisionSteps);
+            sample.position={previous.position.x+(actor.position.x-previous.position.x)*fraction,
+                previous.position.y+(actor.position.y-previous.position.y)*fraction,
+                previous.position.z+(actor.position.z-previous.position.z)*fraction};
+            sample.yaw=previous.yaw+std::remainder(actor.yaw-previous.yaw,360.0f)*fraction;
+            for(size_t other=0;other<cars.size()&&other<runtime.vehicles.size();++other)
+                if(other!=slot&&overlapVehicles(sample,vehicle,cars[other],runtime.vehicles[other])) {
+                    blocked=true;break;
+                }
+        }
+        if(blocked) {
+            const float impact=std::hypot(vehicle.speed,vehicle.lateralSpeed);
+            actor=previous;
+            vehicleImpact(runtime,actor,vehicle,impact,worldBlocked?&collisionPoint:nullptr);
+            vehicle.speed=vehicle.lateralSpeed=vehicle.yawVelocity=0;
+            break;
+        }
+        actor.position=movement.position;
+    }
+    vehicle.longitudinalAcceleration=(vehicle.speed-initialSpeed)/seconds;
+    vehicle.stoppedSeconds=std::fabs(vehicle.speed)<.2f?vehicle.stoppedSeconds+seconds:0;
+    state.x=actor.position.x;state.y=actor.position.y;state.z=actor.position.z;
+    state.heading=actor.yaw-90;state.speed=vehicle.speed;state.movedByScript=false;
+}
+
 }
 int storylandRemoteVehicleSlot(const StorylandPlayTestRuntime& runtime) {
     if(!runtime.missionEnvironment)return -1;
@@ -3451,6 +4630,73 @@ int storylandRemoteVehicleSlot(const StorylandPlayTestRuntime& runtime) {
     const int32_t slot=car->second.spawnedSlot;
     return slot>=0&&size_t(slot)<runtime.vehicles.size()&&
         runtime.vehicles[size_t(slot)].scriptHandle==car->first?slot:-1;
+}
+
+bool storylandBurstPlayTestTyre(StorylandPlayTestRuntime& runtime,size_t slot,size_t wheel,
+    bool applyForces) {
+    if(slot>=runtime.vehicles.size())return false;
+    auto& vehicle=runtime.vehicles[slot];
+    if(!StorylandVehicleTyres::burst(vehicle.tyreStatus,vehicle.tyres,vehicle.nativeDefinition,
+        vehicle.canBurstTyres,wheel,applyForces))return false;
+    vehicle.nativeRest={};
+    vehicle.vcsTrafficRail.active=false;
+    if(runtime.missionEnvironment) {
+        const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+        if(found!=runtime.missionEnvironment->missionVehicles.end()) {
+            auto& scripted=found->second;
+            scripted.tyreStatus[wheel]=StorylandVehicleTyres::Burst;
+            if(scripted.scriptStatus==2)scripted.scriptStatus=3;
+        }
+    }
+    vehicle.traction=std::max(0.0f,vehicle.nativeDefinition.traction*vehicle.tractionMultiplier)*
+        storylandVehicleTyreGrip(vehicle);
+    return true;
+}
+
+bool storylandHitPlayTestTyre(StorylandPlayTestRuntime& runtime,size_t slot,size_t wheel,
+    const StorylandNativePoint& point,const StorylandNativePoint& normal) {
+    if(slot>=runtime.vehicles.size()||wheel>=StorylandVehicleTyres::count(
+        runtime.vehicles[slot].nativeDefinition))return false;
+    const bool changed=storylandBurstPlayTestTyre(runtime,slot,wheel,true);
+    for(unsigned particle=0;particle<4;++particle)
+        vehicleParticle(runtime,StorylandParticleKind::Smoke,point,
+            VehicleContact::scale(normal,.05f*StorylandVehicleStepsPerSecond),0,0,68,true);
+    return changed;
+}
+
+unsigned storylandApplySpikeStripTyres(StorylandPlayTestRuntime& runtime,
+    const std::vector<StorylandNativeTrafficActor>& cars,
+    const std::array<StorylandNativePoint,12>& segments) {
+    for(const auto& segment:segments)
+        if(!std::isfinite(segment.x)||!std::isfinite(segment.y)||!std::isfinite(segment.z))return 0;
+    const auto first=segments.front(),last=segments.back();
+    const float range=distance(first,last);
+    if(range<.1f)return 0;
+    const float centerX=(first.x+last.x)*.5f,centerY=(first.y+last.y)*.5f;
+    unsigned candidates=0,changed=0;
+    for(size_t slot=0;slot<cars.size()&&slot<runtime.vehicles.size()&&candidates<15;++slot) {
+        const auto& actor=cars[slot];
+        if(std::hypot(actor.position.x-centerX,actor.position.y-centerY)>=range)continue;
+        ++candidates;
+        auto& vehicle=runtime.vehicles[slot];const auto& definition=vehicle.nativeDefinition;
+        if(definition.nativeType!=0&&!definition.motorcycle())continue;
+        const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+            {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+            vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,
+            vehicle.bodyPitch+vehicle.roadPitch),definition.previewRoot);
+        const StorylandNativePoint direction{frame[0]*2,frame[1]*2,frame[2]*2};
+        for(size_t ray=0;ray<4;++ray) {
+            const auto contact=vehicle.wheelContactPoints[ray];
+            for(const auto& segment:segments)
+                if(StorylandVehicleTyres::spikeContact(definition.wheelScale,
+                    vehicle.wheelSpringRatios[ray],contact,segment)) {
+                    const size_t tyre=definition.twoWheels()?ray/2:ray;
+                    if(storylandHitPlayTestTyre(runtime,slot,tyre,
+                        {contact.x,contact.y,contact.z+.15f},direction))++changed;
+                }
+        }
+    }
+    return changed;
 }
 
 int storylandVcsRemoteVehicleSlot(const StorylandPlayTestRuntime& runtime) {
@@ -3511,9 +4757,9 @@ StorylandNativeMoveResult storylandMovePlayTestCharacter(const StorylandNativeWo
     int pedestrian,bool avoidPlayer,bool followGround,bool collideWithPedestrians,int ignoredVehicle) {
     if(pedestrian<0&&!avoidPlayer&&runtime.missionEnvironment&&
         !runtime.missionEnvironment->playerCollisionEnabled) {
-        StorylandNativeMoveResult result{from};
+        StorylandNativeMoveResult result{desired};
         if(runtime.missionEnvironment->playerDisableVerticalMovement) {
-            result.position.x=desired.x;result.position.y=desired.y;
+            result.position.z=from.z;
         }
         result.clear=true;
         return result;
@@ -3545,7 +4791,10 @@ StorylandNativeMoveResult storylandMovePlayTestCharacter(const StorylandNativeWo
         for(size_t carIndex=0;carIndex<runtime.movementCars.size();++carIndex) {
             const auto& car=runtime.movementCars[carIndex];
             if(!car.collisionEnabled||int32_t(carIndex)==ignoredVehicle||
-                (pedestrian<0&&runtime.vehicleExitPose.active&&!runtime.vehicleExitPose.nativeBailout&&
+                (pedestrian<0&&!avoidPlayer&&int32_t(carIndex)==runtime.exitedVehicleSlot&&
+                 runtime.exitedVehicleIdentity&&carIndex<runtime.vehicles.size()&&
+                 runtime.vehicles[carIndex].pedestrianSweep.identity==runtime.exitedVehicleIdentity)||
+                (pedestrian<0&&runtime.vehicleExitPose.active&&(!runtime.vehicleExitPose.nativeBailout||runtime.vehicleExitPose.nativeBikeFall)&&
                  int32_t(carIndex)==runtime.vehicleExitPose.sourceVehicle))continue;
             if(p.z>=car.position.z+car.height-.02f||p.z+1.8f<car.position.z+.2f)continue;
             const float c=std::cos(car.yaw*radians),s=std::sin(car.yaw*radians);
@@ -3873,7 +5122,8 @@ bool storylandMoveMissionPedestrian(StorylandPlayTestRuntime& runtime,
         result={from.x,from.y,from.z};
         return true;
     }
-    if(world.paths.vcs) {
+    auto& combat=runtime.missionCombat[handle];
+    if(world.paths.vcs&&!combat.water.active) {
         float originOffset=0;
         if(character.avoidUnsupportedForwardStep&&(!environment.characterOriginOffset||
             !environment.characterOriginOffset(handle,originOffset)||!std::isfinite(originOffset)))return false;
@@ -3884,8 +5134,30 @@ bool storylandMoveMissionPedestrian(StorylandPlayTestRuntime& runtime,
             result={from.x,from.y,from.z};return true;
         }
     }
-    auto& combat=runtime.missionCombat[handle];
     auto& state=combat.contact;
+    if(world.paths.vcs&&combat.water.active) {
+        state.clear();
+        result={from.x,from.y,from.z};
+        if(combat.water.drowning||!character.alive||character.health<=0||
+            character.positionFrozen||character.networkControlled||character.stayInSamePlace||
+            character.attached||character.vehicle>=0||!character.collisionEnabled||
+            character.disableVerticalMovement||environment.cutscene.playing)return true;
+        const float seconds=std::min(.1f,float(environment.nativeFrameMilliseconds)*.001f);
+        const float requested=std::hypot(destination.x-from.x,destination.y-from.y);
+        const uint8_t movement=character.walkSpeed>4?5:character.walkSpeed>2?4:2;
+        const float swimDistance=storylandStepPedSurfaceSwimming(combat.water,
+            requested>0?movement:1,seconds,runtime.reactionBindings);
+        auto target=from;
+        if(requested>0) {
+            const float scale=std::min(requested,swimDistance)/requested;
+            target.x+=(destination.x-from.x)*scale;
+            target.y+=(destination.y-from.y)*scale;
+        }
+        const auto moved=storylandMovePlayTestCharacter(world,runtime,from,target,
+            INT32_MAX,false,false,false);
+        if(moved.clear)result={moved.position.x,moved.position.y,moved.position.z};
+        return true;
+    }
     if(!character.collisionEnabled) {
         state.clear();
         if(world.paths.vcs) {
@@ -3991,9 +5263,10 @@ static void refreshMovementCars(StorylandPlayTestRuntime& runtime,const std::vec
     runtime.movementCars.clear();
     for(size_t i=0;i<cars.size()&&i<runtime.vehicles.size();++i)
         runtime.movementCars.push_back({cars[i].position,cars[i].yaw,runtime.vehicles[i].halfLength,
-            runtime.vehicles[i].halfWidth,runtime.vehicles[i].bodyHeight,!runtime.vehicles[i].craneCarried});
+            runtime.vehicles[i].halfWidth,runtime.vehicles[i].bodyHeight,
+            runtime.vehicles[i].collisionEnabled&&!runtime.vehicles[i].craneCarried});
 }
-#include "src/re/reVCS/vehicles/storyland_vcs_jetski_runtime.inl"
+#include "src/re/reVCS/vehicles/JetskiRuntime.inl"
 
 static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     StorylandNativePoint& player,float heading,float seconds,
@@ -4033,6 +5306,14 @@ static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const St
     const auto authored=runtime.vehicleExitRootDelta?
         runtime.vehicleExitRootDelta(pose.animation,pose.group,pose.elapsed,elapsed):StorylandNativePoint{};
     const float angle=heading*radians,c=std::cos(angle),sine=std::sin(angle);
+    const bool wasGrounded=runtime.grounded;
+    const float previousVerticalSpeed=pose.velocity[2];
+    auto vertical=storylandPedVerticalStep(previousVerticalSpeed,runtime.gravity,step);
+    if(pose.nativeBikeFall) {
+        const auto motion=storylandPedFallMotion(pose.velocity,wasGrounded,runtime.gravity,step);
+        pose.velocity=motion.velocity;
+        vertical={motion.displacement[2],motion.velocity[2]};
+    }
     StorylandNativePoint horizontal{pose.velocity[0]*step,pose.velocity[1]*step,0};
     if(pose.nativeBailout) {
         // Both native UpdatePosition functions replace supported velocity with
@@ -4045,9 +5326,6 @@ static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const St
         horizontal.x+=c*authored.x+sine*authored.y;
         horizontal.y+=sine*authored.x-c*authored.y;
     }
-    const bool wasGrounded=runtime.grounded;
-    const float previousVerticalSpeed=pose.velocity[2];
-    const auto vertical=storylandPedVerticalStep(previousVerticalSpeed,runtime.gravity,step);
     StorylandNativePoint target{player.x+horizontal.x,player.y+horizontal.y,
         player.z+vertical.displacement};
     pose.velocity[2]=vertical.velocity;
@@ -4079,7 +5357,8 @@ static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const St
         if(pose.nativeBailout&&world.paths.vcs&&!wasGrounded) {
             const float contactSeconds=storylandVcsFallContactSeconds(
                 before.z-floor,previousVerticalSpeed,runtime.gravity,step);
-            const float impactVelocity=previousVerticalSpeed-runtime.gravity*contactSeconds;
+            const float impactVelocity=pose.nativeBikeFall?vertical.velocity:
+                previousVerticalSpeed-runtime.gravity*contactSeconds;
             const float impact=storylandVcsFallImpactDamage(
                 std::hypot(pose.velocity[0],pose.velocity[1]),impactVelocity,surface);
             const uint8_t direction=std::fabs(pose.velocity[0])>.5f||std::fabs(pose.velocity[1])>.5f?
@@ -4093,7 +5372,8 @@ static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const St
     if(runtime.grounded)runtime.airborneTime=0;
     else runtime.airborneTime+=step;
     pose.elapsed=elapsed;
-    if(elapsed>=duration&&pose.recovery!=StorylandVehicleExitRecovery::Fallen) {
+    if(elapsed>=duration&&pose.recovery!=StorylandVehicleExitRecovery::Fallen&&
+        (!pose.nativeBikeFall||runtime.grounded)) {
         runtime.jumpHorizontalVelocity={pose.velocity[0],pose.velocity[1]};
         runtime.jumpHorizontalValid=!runtime.grounded;
         runtime.jumpFromLaunch=false;
@@ -4101,60 +5381,74 @@ static bool updateDetachedVehicleExit(StorylandPlayTestRuntime& runtime,const St
     }
     return true;
 }
-static void ejectBikeRider(StorylandPlayTestRuntime& runtime,StorylandNativePoint& player,float& heading,
-    std::vector<StorylandNativeTrafficActor>& cars,size_t slot,const StorylandBikeFallDecision& decision) {
+static bool ejectBikeRider(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
+    StorylandNativePoint& player,float& heading,std::vector<StorylandNativeTrafficActor>& cars,
+    size_t slot,const StorylandBikeFallDecision& decision) {
+    if(!decision.eject)return false;
     auto& bike=runtime.vehicles[slot];
     const auto& actor=cars[slot];
-    const float angle=actor.yaw*radians,c=std::cos(angle),s=std::sin(angle);
-    auto& pose=runtime.vehicleExitPose;
-    pose.animation=decision.animation>=0?decision.animation:decision.right?121:120;
-    pose.group=0;pose.sourceVehicle=int32_t(slot);
-    pose.elapsed=0;
-    const float duration=runtime.reactionBindings.duration?runtime.reactionBindings.duration(pose.animation,pose.group):0;
-    if(decision.nativeAngularFall&&(!std::isfinite(duration)||duration<=0)) {
-        runtime.vehiclePhysicsError="Native VCS bike angular fall: STD30 has no decoded duration.";
-        return;
+    const auto& definition=bike.nativeDefinition;
+    const bool vcs=definition.vcsModelLayout;
+    const float angle=actor.yaw*radians,c=std::cos(angle),sine=std::sin(angle);
+    StorylandVehicleExitPose pose;
+    pose.animation=decision.animation;pose.group=0;pose.sourceVehicle=int32_t(slot);
+    const float duration=runtime.reactionBindings.duration?runtime.reactionBindings.duration(pose.animation,0):0;
+    if(!std::isfinite(duration)||duration<=0) {
+        runtime.vehiclePhysicsError="Missing native bike fall association "+std::to_string(pose.animation)+".";
+        return false;
     }
-    pose.duration=std::isfinite(duration)&&duration>0?duration:1.0f;
-    pose.velocity={c*bike.speed-s*bike.lateralSpeed,s*bike.speed+c*bike.lateralSpeed,
-        std::max(2.0f,bike.verticalSpeed)};
-    if(decision.nativeWaterFall) {
-        pose.velocity={pose.velocity[0]*.2f,pose.velocity[1]*.2f,0};
-    } else if(decision.nativeAngularFall) {
-        storyland_vcs_jetski_knockoff::Input input;
-        input.pedestrianMass=runtime.playerMass;
-        input.vehicleMass=bike.mass;
-        input.nativeNormalImpulse=bike.vcsJetSkiContactImpulse;
-        input.contactNormal=bike.vcsJetSkiContactNormal;
-        input.nativeVehicleVelocity={pose.velocity[0]/StorylandNativePhysicsRate,
-            pose.velocity[1]/StorylandNativePhysicsRate,
-            vehicleVerticalVelocity(bike)/StorylandNativePhysicsRate};
-        const uint32_t draw=runtime.missionEnvironment?runtime.missionEnvironment->nextNativeRandom():
-            storylandNativeRandom(runtime.populationRandom);
-        input.nativeRandom=float(draw)/2147483648.0f;
-        storyland_vcs_jetski_knockoff::Output impulse;
-        if(!storyland_vcs_jetski_knockoff::force(input,impulse)) {
-            runtime.vehiclePhysicsError="Native VCS bike angular fall: cause47 contact force is invalid.";
-            return;
+    pose.duration=duration;
+    const std::array<float,3> inherited{(c*bike.speed-sine*bike.lateralSpeed)/StorylandNativePhysicsRate,
+        (sine*bike.speed+c*bike.lateralSpeed)/StorylandNativePhysicsRate,
+        vehicleVerticalVelocity(bike)/StorylandNativePhysicsRate};
+    const uint32_t draw=decision.nativeWaterFall?0u:runtime.missionEnvironment?
+        runtime.missionEnvironment->nextNativeRandom():storylandNativeRandom(runtime.populationRandom);
+    if(!storylandBikeRiderVelocity(vcs,decision,runtime.playerMass,inherited,
+        float(draw)/2147483648.0f,pose.velocity)) {
+        runtime.vehiclePhysicsError="Invalid native bike fall force.";
+        return false;
+    }
+    for(float& velocity:pose.velocity)velocity*=StorylandNativePhysicsRate;
+    const auto chassis=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
+        {actor.position.x,actor.position.y,actor.position.z},actor.yaw,definition.previewMinimumZ,
+        bike.suspension,bike.bodyRoll-bike.roadRoll,bike.bodyPitch+bike.roadPitch),definition.previewRoot);
+    const auto seat=storylandVehicleOccupantFrame(definition,{actor.position.x,actor.position.y,actor.position.z},
+        actor.yaw,definition.previewMinimumZ,bike.suspension,bike.bodyRoll-bike.roadRoll,
+        bike.bodyPitch+bike.roadPitch,runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1),
+        actor.water,nullptr,0,bike.bikeVisualLean);
+    float originOffset=0;
+    auto* environment=runtime.missionEnvironment;
+    if(environment&&environment->characterOriginOffset)
+        environment->characterOriginOffset(vcs?0:1,originOffset);
+    StorylandNativePoint exitPosition{seat[12],seat[13],seat[14]-originOffset};
+    if(!std::isfinite(exitPosition.x)||!std::isfinite(exitPosition.y)||!std::isfinite(exitPosition.z)) {
+        runtime.vehiclePhysicsError="Invalid native bike rider position.";
+        return false;
+    }
+    // LCS limits this lift to rammed falls; VCS also raises motion falls.
+    if(!decision.nativeWaterFall) {
+        if(vcs||(!decision.nativeAngularFall&&!decision.nativeReverseFall)) {
+            bool obstructed=true;
+            if(storylandNativeBuildingSphereContact(world,{seat[12],seat[13],seat[14]+1.3f},.6f,obstructed)&&!obstructed)
+                exitPosition.z+=.5f;
         }
-        for(size_t axis=0;axis<3;++axis)
-            pose.velocity[axis]=impulse.nativeVelocity[axis]*StorylandNativePhysicsRate;
-    } else if(decision.animation>=0) {
-        const auto& definition=bike.nativeDefinition;
-        const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,{0,0,0},
-            actor.yaw,definition.previewMinimumZ,bike.suspension,bike.bodyRoll-bike.roadRoll,
-            bike.bodyPitch+bike.roadPitch),definition.previewRoot);
-        const float forceScale=StorylandNativePhysicsRate/std::max(1.0f,runtime.playerMass);
-        const float velocity[]={pose.velocity[0],pose.velocity[1],bike.verticalSpeed};
-        for(size_t axis=0;axis<3;++axis) {
-            pose.velocity[axis]=velocity[axis]*decision.inheritVelocity+forceScale*
-                (frame[axis]*decision.sideForce+frame[4+axis]*decision.forwardForce+
-                frame[8+axis]*decision.upForce);
+        uint16_t flags=0;
+        if(environment&&environment->animationAssociationFlags&&
+            environment->animationAssociationFlags(0,pose.animation,flags)) {
+            pose.getUpAnimation=storylandVehicleExitGetUpAnimation(flags);
+            pose.getUpDuration=runtime.reactionBindings.duration(pose.getUpAnimation,0);
+            if(std::isfinite(pose.getUpDuration)&&pose.getUpDuration>0) {
+                pose.recovery=StorylandVehicleExitRecovery::Fallen;
+                pose.getUpAfter=storylandVehiclePlayerFallDeadline(bikePhysicsTime(runtime),duration,0,false);
+            }
         }
-        if(decision.inheritVelocity==0)pose.velocity[2]+=.1f*StorylandNativePhysicsRate;
+        pose.nativeBailout=true;
+        pose.nativeBikeFall=true;
     }
     pose.active=true;
-    player=actor.position;player.z+=0.5f;heading=actor.yaw;
+    runtime.vehicleExitPose=pose;
+    player=exitPosition;
+    heading=actor.yaw+(chassis[10]<0?180.0f:0.0f);
     const bool passenger=runtime.playerVehicleSeat>=0;
     scriptPlayerLeavesVehicle(runtime,bike);
     runtime.occupiedVehicle=-1;runtime.playerVehicleSeat=-1;
@@ -4164,18 +5458,19 @@ static void ejectBikeRider(StorylandPlayTestRuntime& runtime,StorylandNativePoin
     runtime.grounded=false;runtime.verticalSpeed=pose.velocity[2];runtime.airborneTime=0;
     runtime.jumpLaunching=false;runtime.jumpFromLaunch=false;runtime.jumpHorizontalValid=false;
     runtime.playerPosition=player;
-    if(runtime.missionEnvironment)runtime.missionEnvironment->playerVehicleTransition=false;
-    if(decision.damage>0)runtime.inflictDamage(decision.damage,8,
-        runtime.crime.vcs?42:39,false);
+    if(environment)environment->playerVehicleTransition=false;
+    if(decision.damage>0)runtime.inflictDamage(decision.damage,8,vcs?42:39,false,0,decision.direction);
     refreshMovementCars(runtime,cars);
+    return true;
 }
+
 static bool updateVcsHelicopterBailout(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     StorylandNativePoint& player,float& heading,std::vector<StorylandNativeTrafficActor>& cars,size_t target,float dt) {
     using Phase=StorylandVehiclePhase;
     auto& vehicle=runtime.vehicles[target];const auto& car=cars[target];
     auto* environment=runtime.missionEnvironment;
     const auto fail=[&](const std::string& reason) {
-        runtime.vehiclePhysicsError="Native VCS helicopter bailout: "+reason;
+        runtime.vehiclePhysicsError="Could not jump from the helicopter: "+reason;
         return false;
     };
     float originOffset=0;
@@ -4367,16 +5662,18 @@ bool storylandAutomobileRoomClear(const StorylandPlayTestRuntime& runtime,const 
 bool storylandVehicleExitDoorReserved(const StorylandPlayTestRuntime& runtime,size_t target,
     unsigned nativeSeat,bool rightHandSide,int32_t character) {
     if(target>=runtime.vehicles.size())return true;
-    const unsigned door=storylandVehicleSeatDoor(nativeSeat,rightHandSide);
+    const bool twoWheels=runtime.vehicles[target].nativeDefinition.twoWheels();
+    const unsigned reservation=storylandVehicleDoorReservation(nativeSeat,rightHandSide,twoWheels);
     if(character!=0&&runtime.transitionVehicle==int(target)&&runtime.vehicleTransitionPrepared&&
         runtime.vehicleAction!=StorylandVehicleAction::None&&
-        storylandVehicleSeatDoor(runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1),
-            runtime.vehicleExitRight)==door)return true;
+        (storylandVehicleDoorReservation(runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1),
+            runtime.vehicleExitRight,twoWheels)&reservation)!=0)return true;
     if(!runtime.missionEnvironment)return false;
     for(const auto& entry:runtime.missionEnvironment->characterVehicleTasks) {
         const auto& task=entry.second;
         if(entry.first==character||task.vehicle!=runtime.vehicles[target].scriptHandle||!task.animating)continue;
-        if(storylandVehicleSeatDoor(task.seat<0?0u:unsigned(task.seat+1),task.rightHandSide)==door)return true;
+        if((storylandVehicleDoorReservation(task.seat<0?0u:unsigned(task.seat+1),
+            task.rightHandSide,twoWheels)&reservation)!=0)return true;
     }
     return false;
 }
@@ -4434,9 +5731,9 @@ bool storylandVehicleExitDestinationClear(const StorylandPlayTestRuntime& runtim
     return vehicleExitPositionClear(runtime,world,cars,target,position,false,true);
 }
 
-bool storylandFindVehicleExitPosition(const StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
+static bool storylandFindVehicleExitPositionWithSourceCheck(const StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     const std::vector<StorylandNativeTrafficActor>& cars,size_t target,bool rightHandSide,
-    const StorylandNativePoint& originalDoor,StorylandNativePoint& result) {
+    const StorylandNativePoint& originalDoor,StorylandNativePoint& result,bool requireSourceClear) {
     if(target>=cars.size()||target>=runtime.vehicles.size())return false;
     const auto& actor=cars[target];const auto& vehicle=runtime.vehicles[target];
     const auto& native=vehicle.nativeDefinition;
@@ -4446,7 +5743,10 @@ bool storylandFindVehicleExitPosition(const StorylandPlayTestRuntime& runtime,co
         float ground=0;
         if(!roof&&vehicleGroundHeight(world,point.x,point.y,actor.position.z,ground)&&
             std::fabs(ground-actor.position.z)<1.5f)point.z=ground;
-        if(!storylandVehicleExitDestinationClear(runtime,world,cars,target,point))return false;
+        const bool clear=requireSourceClear?
+            storylandVehicleExitPositionClear(runtime,world,cars,target,point,false):
+            storylandVehicleExitDestinationClear(runtime,world,cars,target,point);
+        if(!clear)return false;
         const StorylandNativePoint start{actor.position.x,actor.position.y,actor.position.z+.65f};
         const StorylandNativePoint end{point.x,point.y,point.z+.65f};
         if(storylandTraceNativeSectorSegment(world,start,end,0x7Bu)<1)return false;
@@ -4477,6 +5777,13 @@ bool storylandFindVehicleExitPosition(const StorylandPlayTestRuntime& runtime,co
         if(accept(roof,true))return true;
     }
     return false;
+}
+
+bool storylandFindVehicleExitPosition(const StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
+    const std::vector<StorylandNativeTrafficActor>& cars,size_t target,bool rightHandSide,
+    const StorylandNativePoint& originalDoor,StorylandNativePoint& result) {
+    return storylandFindVehicleExitPositionWithSourceCheck(runtime,world,cars,target,rightHandSide,
+        originalDoor,result,false);
 }
 
 static bool exitVcsOrdinaryBoat(StorylandPlayTestRuntime& runtime,StorylandNativePoint& player,
@@ -4530,7 +5837,7 @@ static bool exitVcsOrdinaryBoat(StorylandPlayTestRuntime& runtime,StorylandNativ
 
 void storylandUpdatePlayTestVehicleDoor(StorylandPlayTestRuntime& runtime,size_t slot,
     const StorylandNativePoint& position,unsigned nativeSeat,bool rightHandSide,
-    StorylandVehiclePhase phase,float seconds) {
+    StorylandVehiclePhase phase,float seconds,bool quickJack) {
     if(slot>=runtime.vehicles.size())return;
     auto& vehicle=runtime.vehicles[slot];
     const auto& definition=vehicle.nativeDefinition;
@@ -4543,7 +5850,9 @@ void storylandUpdatePlayTestVehicleDoor(StorylandPlayTestRuntime& runtime,size_t
         if(vehicle.doorDamage[selected+2]==3)return;
         auto& ratio=vehicle.doorOpenRatios[selected];
         const float previous=std::clamp(ratio,0.0f,1.0f);
-        ratio=storylandVehicleDoorPhaseRatio(previous,phase,seconds,definition.busVehicle(),rearVan);
+        ratio=quickJack&&!definition.vcsModelLayout&&phase==StorylandVehiclePhase::GetIn?
+            storylandRetailDoorAnimation(previous,67,seconds,false):
+            storylandVehicleDoorPhaseRatio(previous,phase,seconds,definition.busVehicle(),rearVan);
         const bool opened=previous==0&&ratio>0;
         const bool closed=previous>0&&ratio==0;
         if(!opened&&!closed)return;
@@ -4557,9 +5866,57 @@ void storylandUpdatePlayTestVehicleDoor(StorylandPlayTestRuntime& runtime,size_t
         update(door^1u);
 }
 
+static bool storylandPlayerSeekingVehicle(const StorylandPlayTestRuntime& runtime,size_t target) {
+    return int(target)==runtime.transitionVehicle&&
+        (runtime.vehicleAction==StorylandVehicleAction::Enter||runtime.vehicleAction==StorylandVehicleAction::Hijack)&&
+        (!runtime.vehicleTransitionPrepared||runtime.vehiclePhase.phase==StorylandVehiclePhase::Approach);
+}
+
+static void clearPlayerVehicleTransitionRequest(StorylandPlayTestRuntime& runtime,bool completed=false) {
+    auto* environment=runtime.missionEnvironment;
+    const bool entering=runtime.vehicleAction==StorylandVehicleAction::Enter||
+        runtime.vehicleAction==StorylandVehicleAction::Hijack;
+    if(environment) {
+        environment->playerVehicleTransition=false;
+        const bool sameTarget=runtime.transitionVehicle<0||
+            size_t(runtime.transitionVehicle)>=runtime.vehicles.size()||
+            environment->playerVehicleEntryTarget==runtime.vehicles[size_t(runtime.transitionVehicle)].scriptHandle;
+        if(entering&&sameTarget&&(completed||!runtime.vehicleEntryScripted)) {
+            environment->playerVehicleEntryTarget=-1;
+            environment->playerVehicleEntryAsPassenger=false;
+            environment->playerWalkTask.clear();
+        }
+    }
+    runtime.vehicleEntryDoorSelected=false;runtime.vehicleEntryScripted=false;
+    runtime.vehicleApproach.clear();runtime.vehicleApproachTimeline={};
+    runtime.vehicleApproachMoveRatio=0;
+}
+
+static uint64_t storylandVehicleContactIdentity(StorylandPlayTestRuntime& runtime,size_t slot) {
+    if(slot>=runtime.vehicles.size())return 0;
+    auto& vehicle=runtime.vehicles[slot];
+    auto& sweep=vehicle.pedestrianSweep;
+    if(!sweep.identity||sweep.model!=vehicle.nativeDefinition.modelId) {
+        sweep.initialized=false;
+        if(!runtime.nextVehiclePedContactIdentity)++runtime.nextVehiclePedContactIdentity;
+        sweep.identity=runtime.nextVehiclePedContactIdentity++;
+        if(!runtime.nextVehiclePedContactIdentity)++runtime.nextVehiclePedContactIdentity;
+        sweep.model=vehicle.nativeDefinition.modelId;
+    }
+    return sweep.identity;
+}
+
+static void storylandRememberExitedVehicle(StorylandPlayTestRuntime& runtime,size_t slot) {
+    const auto identity=storylandVehicleContactIdentity(runtime,slot);
+    if(!identity)return;
+    runtime.exitedVehicleSlot=int32_t(slot);
+    runtime.exitedVehicleIdentity=identity;
+}
+
 static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     StorylandNativePoint& player,float& heading,std::vector<StorylandNativeTrafficActor>& cars,size_t target,float dt) {
     using A=StorylandVehicleAction;using P=StorylandVehiclePhase;
+    if (!std::isfinite(dt) || dt < 0 || target >= cars.size() || target >= runtime.vehicles.size()) return false;
     auto& car=cars[target];auto& vehicle=runtime.vehicles[target];
     const bool ordinaryBoat=storylandVcsOrdinaryBoat(vehicle.nativeDefinition);
     if(ordinaryBoat&&runtime.vehicleAction==A::Exit)
@@ -4571,16 +5928,16 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
     const bool saddle=bike||quad;
     const bool jetSki=vehicle.nativeDefinition.vcsJetSki();
     const bool helicopterEntry=storylandVcsHelicopter(vehicle.nativeDefinition)&&runtime.vehicleAction!=A::Exit;
-    const bool automobileDoor=vehicle.nativeDefinition.nativeType==0&&vehicle.nativeDefinition.hasNativeDoorRoots&&
-        (vehicle.nativeDefinition.vcsModelLayout||runtime.vehicleAction==A::Exit);
+    const bool automobileDoor=vehicle.nativeDefinition.nativeType==0&&vehicle.nativeDefinition.hasNativeDoorRoots;
     const bool nativeDoorTransition=helicopterEntry||automobileDoor;
     const bool motorcycleDoor=vehicle.nativeDefinition.motorcycle()&&
         vehicle.nativeDefinition.hasNativeMotorcycleEntryRoot;
-    const bool motorcycleEntry=motorcycleDoor&&vehicle.nativeDefinition.vcsModelLayout&&runtime.vehicleAction!=A::Exit;
+    const bool motorcycleEntry=motorcycleDoor&&runtime.vehicleAction!=A::Exit;
+    const float motorcycleSeekRadius=.5f;
     const bool nativeSeek=ordinaryBoat||jetSki||nativeDoorTransition||motorcycleEntry;
     const auto seekReached=[&](float x,float y,float targetX,float targetY) {
         if(ordinaryBoat)return storylandVcsBoatSeekReached(x,y,targetX,targetY);
-        if(motorcycleEntry)return std::hypot(x-targetX,y-targetY)<=.3f;
+        if(motorcycleEntry)return std::hypot(x-targetX,y-targetY)<motorcycleSeekRadius;
         return nativeDoorTransition?storylandVcsHelicopterSeekReached(x,y,targetX,targetY):
             storylandVcsJetSkiSeekReached(x,y,targetX,targetY);
     };
@@ -4593,12 +5950,25 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             const auto recover=storylandMovePlayTestCharacter(world,runtime,player,player);
             if(recover.clear)player=recover.position;
         }
+        clearPlayerVehicleTransitionRequest(runtime);
         runtime.vehicleAction=A::None;
         if(runtime.occupiedVehicle<0)runtime.playerVehicleSeat=-1;
         runtime.transitionVehicle=-1;runtime.vehicleTransitionPrepared=false;
         runtime.vehicleEntryVariant=StorylandVehicleEntryVariant::Normal;
-        if(runtime.missionEnvironment)runtime.missionEnvironment->playerVehicleTransition=false;
     };
+    if(runtime.vehicleAction!=A::Exit) {
+        auto access=vehicleAccessState(vehicle);
+        access.driverProtected=runtime.playerVehicleSeat<0&&storylandMissionDriverProtected(runtime,vehicle);
+        const bool unavailable=runtime.health<=0||access.wrecked||access.carried||!access.visible||
+            access.driverProtected||scriptVehicleAccessBlocked(runtime,vehicle,false);
+        const bool occupied=runtime.playerVehicleSeat>=0&&
+            storylandVehicleExitSeatOccupied(runtime,target,unsigned(runtime.playerVehicleSeat+1));
+        if(unavailable||occupied) {
+            runtime.vehicleTransitionError=occupied?"The selected vehicle seat is occupied.":
+                "The vehicle is no longer available for entry.";
+            cancel();return false;
+        }
+    }
     const float c=std::cos(car.yaw*radians),s=std::sin(car.yaw*radians);
     const auto localPoint=[&](float along,float left) {
         return StorylandNativePoint{car.position.x+c*along-s*left,car.position.y+s*along+c*left,car.position.z};
@@ -4611,9 +5981,19 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             runtime.vehicleTransitionPrepared=false;
         if(scriptVehicleHasDriver(runtime,vehicle)) {cancel();return false;}
     }
+    if(!ordinaryBoat&&storylandPlayerSeekingVehicle(runtime,target)&&runtime.vehicleTransitionPrepared) {
+        if(distance(player,car.position)>30.0f) {cancel();return false;}
+        const float moved=std::hypot(car.position.x-runtime.vehicleApproachVehiclePosition.x,
+            car.position.y-runtime.vehicleApproachVehiclePosition.y);
+        const float turned=std::fabs(std::remainder(car.yaw-runtime.vehicleApproachVehicleHeading,360.0f));
+        if(moved>.05f||turned>1.0f)runtime.vehicleTransitionPrepared=false;
+    }
     if(!runtime.vehicleTransitionPrepared) {
+        runtime.vehicleApproachVehiclePosition=car.position;
+        runtime.vehicleApproachVehicleHeading=car.yaw;
         runtime.vehicleTiming=vehicle.nativeDefinition.vehicleTimings();
         runtime.vehicleActionTime=0;runtime.vehicleApproach.clear();
+        runtime.vehicleApproachTimeline={};runtime.vehicleApproachMoveRatio=0;
         runtime.vehicleExitRight=false;runtime.vehicleExitRear=false;
         runtime.vehicleJetSkiWaterContact=jetSki&&vehicle.water.buoyant;
         runtime.vehicleJetSkiHighAlign=false;
@@ -4621,7 +6001,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
         if((ordinaryBoat||jetSki||nativeDoorTransition||motorcycleDoor)&&(!runtime.missionEnvironment||!runtime.missionEnvironment->characterOriginOffset||
             !runtime.missionEnvironment->characterOriginOffset(vehicle.nativeDefinition.vcsModelLayout?0:1,playerOriginOffset)||
             !std::isfinite(playerOriginOffset))) {
-            runtime.vehicleTransitionError="Native vehicle transition requires the live player collision origin.";
+            runtime.vehicleTransitionError="Could not determine the player's position for entering or leaving this vehicle.";
             cancel();return false;
         }
         const unsigned nativeSeat=runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1);
@@ -4630,7 +6010,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
         if(nativeDoorTransition) {
             const auto& native=vehicle.nativeDefinition;
             if(!native.hasNativeDummies||!native.hasNativeDoorRoots||!native.collision) {
-                runtime.vehicleTransitionError="Native vehicle transition requires original seat, root and collision metadata.";
+                runtime.vehicleTransitionError="Entering or leaving this vehicle needs its seat positions, model position, and collision shape.";
                 cancel();return false;
             }
             const bool rear=nativeSeat>=2;
@@ -4656,8 +6036,31 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             runtime.playerVehicleSeat>=0&&runtime.playerVehicleSeat%2==0?-1.0f:1.0f;
         if(nativeDoorTransition&&runtime.vehicleAction!=A::Exit&&runtime.playerVehicleSeat<0)
             preferredSide=storylandVcsHelicopterPreferLeft(player.x,player.y,helicopterDoors[0],helicopterDoors[1])?1.0f:-1.0f;
+        if(bike&&runtime.vehicleAction!=A::Exit) {
+            preferredSide=playerSide<0?-1.0f:1.0f;
+            const auto& native=vehicle.nativeDefinition;
+            if(motorcycleDoor&&native.hasNativeDummies&&native.collision) {
+                const auto frame=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(native,
+                    {car.position.x,car.position.y,car.position.z},car.yaw,native.previewMinimumZ,
+                    vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,
+                    car.water,vehicle.craneCarried?&vehicle.craneFrame:nullptr),native.previewRoot);
+                const auto& maximum=native.collision->maximum;
+                std::array<std::array<float,3>,2> doors{};
+                if(storylandMotorcycleDoorPosition(frame,native.nativeMotorcycleEntryRoot,native.seatPosition(nativeSeat),
+                    {maximum.x,maximum.y,maximum.z},false,doors[0])&&
+                    storylandMotorcycleDoorPosition(frame,native.nativeMotorcycleEntryRoot,native.seatPosition(nativeSeat),
+                    {maximum.x,maximum.y,maximum.z},true,doors[1]))
+                    preferredSide=storylandVcsHelicopterPreferLeft(player.x,player.y,doors[0],doors[1])?1.0f:-1.0f;
+            }
+        }
         const auto access=vehicleAccessState(vehicle);
         const bool exiting=runtime.vehicleAction==A::Exit;
+        bool abandoned=!scriptVehicleHasDriver(runtime,vehicle);
+        if(abandoned&&runtime.missionEnvironment) {
+            const auto scripted=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+            if(scripted!=runtime.missionEnvironment->missionVehicles.end())
+                abandoned=scripted->second.scriptStatus==4;
+        }
         if(!exiting&&!storylandRetailVehicleCanEnter(access)) {cancel();return false;}
         const bool movingExit=exiting&&runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::MovingExit;
         if(exiting&&storylandVehicleExitDoorReserved(runtime,target,nativeSeat,preferredSide<0)) {
@@ -4668,17 +6071,90 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 storylandVehicleExitOppositeSeat(nativeSeat,preferredSide<0)),
             storylandVehicleExitDoorReserved(runtime,target,nativeSeat,preferredSide>=0));
         if(exiting&&access.upZ<=-.8f&&!bike&&!jetSki)runtime.vehicleEntryVariant=StorylandVehicleEntryVariant::CrawlOut;
+        const auto prepareApproach=[&](StorylandNativePoint& door,bool right) {
+            const auto clear=[&](StorylandNativePoint a,StorylandNativePoint b) {
+                const auto move=storylandMovePlayTestCharacter(world,runtime,a,b);
+                return move.clear&&!move.blocked&&distance(move.position,b)<.04f;
+            };
+            float best=std::numeric_limits<float>::infinity();
+            std::vector<StorylandNativePoint> chosen;
+            const auto consider=[&](std::vector<StorylandNativePoint> route) {
+                float length=0;auto previous=player;
+                for(size_t index=0;index<route.size();++index) {
+                    auto& point=route[index];
+                    if(nativeSeek&&index+1==route.size()) {
+                        const auto door=point;
+                        const float dx=previous.x-door.x,dy=previous.y-door.y;
+                        const float separation=std::hypot(dx,dy);
+                        if(seekReached(previous.x,previous.y,door.x,door.y))point=previous;
+                        else if(std::isfinite(separation)&&separation>0) {
+                            const float radius=std::nextafter(motorcycleEntry?motorcycleSeekRadius:.5f,0.0f);
+                            point={door.x+dx*(radius/separation),door.y+dy*(radius/separation),previous.z};
+                            for(unsigned attempt=0;attempt<4&&!seekReached(point.x,point.y,door.x,door.y);++attempt) {
+                                point.x=std::nextafter(point.x,door.x);point.y=std::nextafter(point.y,door.y);
+                            }
+                        } else return;
+                        if(!seekReached(point.x,point.y,door.x,door.y))return;
+                    }
+                    float floor=0;if(!ordinaryBoat&&!jetSki&&vehicleGroundHeight(world,point.x,point.y,car.position.z,floor)&&std::fabs(floor-car.position.z)<1.2f)point.z=floor;
+                    if(!clear(previous,point))return;
+                    length+=distance(previous,point);previous=point;
+                }
+                if(length<best) {best=length;chosen=std::move(route);}
+            };
+            consider({door});
+            const float dx=player.x-car.position.x,dy=player.y-car.position.y;
+            const float playerSide=(-dx*s+dy*c)>=0?1.0f:-1.0f;
+            const float doorSide=right?-1.0f:1.0f;
+            for(float end:{1.0f,-1.0f})consider({localPoint(end*(vehicle.halfLength+.7f),playerSide*(vehicle.halfWidth+.7f)),
+                localPoint(end*(vehicle.halfLength+.7f),doorSide*(vehicle.halfWidth+.7f)),door});
+            if(chosen.empty())return false;
+            runtime.vehicleApproach.clear();
+            runtime.vehicleApproach.push_back(player);
+            runtime.vehicleApproach.insert(runtime.vehicleApproach.end(),chosen.begin(),chosen.end());
+            std::size_t ignoreTargetSegment=std::numeric_limits<std::size_t>::max();
+            // Native seek stops a short distance from the door. The following
+            // alignment must cover that distance over time, not teleport the
+            // player from the seek radius to the door in one frame. Ignore
+            // only the vehicle being entered; still test the world and other
+            // vehicles and pedestrians along this final segment.
+            if((nativeDoorTransition||motorcycleEntry)&&!runtime.vehicleApproach.empty()) {
+                auto alignedDoor=door;
+                if(!car.water)alignedDoor.z=runtime.vehicleApproach.back().z;
+                const auto alignment=storylandMovePlayTestCharacter(world,runtime,
+                    runtime.vehicleApproach.back(),alignedDoor,-1,false,true,true,int(target));
+                if(!alignment.clear||alignment.blocked||distance(alignment.position,alignedDoor)>.04f) {
+                    return false;
+                }
+                ignoreTargetSegment=runtime.vehicleApproach.size();
+                runtime.vehicleApproach.push_back(alignedDoor);
+                door.z=alignedDoor.z;
+            }
+            if(!storylandBuildVehicleApproachTimeline(runtime.vehicleApproach,
+                door,std::max(.5f,runtime.walkSpeed),
+                std::max(.5f,runtime.runSpeed),ordinaryBoat,ignoreTargetSegment,
+                runtime.vehicleApproachTimeline)) {
+                return false;
+            }
+            runtime.vehicleApproachMoveRatio=ordinaryBoat?1.0f:std::max(1.0f,
+                storylandVehicleSeekMoveRatio(std::hypot(player.x-door.x,
+                    player.y-door.y)));
+            runtime.vehicleApproachSpeed=runtime.walkSpeed+(runtime.runSpeed-runtime.walkSpeed)*
+                (runtime.vehicleApproachMoveRatio-1.0f);
+            return true;
+        };
         for(float side:{preferredSide,-preferredSide}) {
             if(exiting&&side!=preferredSide&&(movingExit||!mayCross))continue;
             if (!exiting && vehicle.coopControlled && runtime.playerVehicleSeat < 0 && side < 0) continue;
-            if(!exiting&&runtime.playerVehicleSeat>=0&&side!=preferredSide)continue;
+            if(!exiting&&!bike&&runtime.playerVehicleSeat>=0&&side!=preferredSide)continue;
             if(!exiting&&runtime.missionEnvironment) {
-                const unsigned door=storylandVehicleSeatDoor(nativeSeat,side<0);
+                const unsigned reservation=storylandVehicleDoorReservation(nativeSeat,side<0,bike);
                 const auto& tasks=runtime.missionEnvironment->characterVehicleTasks;
                 if(std::any_of(tasks.begin(),tasks.end(),[&](const auto& entry) {
                     const auto& task=entry.second;
-                    return task.vehicle==vehicle.scriptHandle&&!task.exiting&&
-                        storylandVehicleSeatDoor(unsigned(task.seat+1),task.rightHandSide)==door;
+                    return task.vehicle==vehicle.scriptHandle&&
+                        (!task.exiting||task.animating)&&
+                        (storylandVehicleDoorReservation(unsigned(task.seat+1),task.rightHandSide,bike)&reservation)!=0;
                 }))continue;
             }
             if(!exiting&&runtime.playerVehicleSeat<0&&side<0&&!noDoors&&runtime.missionEnvironment) {
@@ -4689,9 +6165,20 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 if(occupied)continue;
             }
             auto variant=runtime.vehicleEntryVariant;
-            if(!exiting&&bike)variant=storylandRetailBikeMountVariant(access.rightZ,access.upZ,
-                (player.x-car.position.x)*c+(player.y-car.position.y)*s,playerSide,
-                runtime.playerMoveBlend,side<0);
+            if(!exiting&&variant==StorylandVehicleEntryVariant::QuickJack)
+                variant=StorylandVehicleEntryVariant::Normal;
+            if(!exiting&&bike) {
+                StorylandBikeMountState mount;
+                mount.rightZ=access.rightZ;mount.upZ=access.upZ;
+                mount.localForward=(player.x-car.position.x)*c+(player.y-car.position.y)*s;
+                mount.localLeft=playerSide;mount.moveRatio=runtime.playerMoveBlend;
+                mount.rightHandSide=side<0;mount.passenger=runtime.playerVehicleSeat>=0;
+                mount.abandoned=abandoned;mount.doorSelected=runtime.vehicleEntryDoorSelected;
+                mount.frontSelected=runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikeFront;
+                mount.frontAvailable=vehicle.nativeDefinition.hasNativeMotorcycleFrontEntryRoot&&
+                    vehicle.nativeDefinition.frontEntrySeconds>0;
+                variant=storylandRetailBikeMountVariant(mount);
+            }
             float doorAlong=along,doorLeft=side*(vehicle.halfWidth+.5f);
             if(exiting&&variant==StorylandVehicleEntryVariant::MovingExit&&bike) {
                 doorAlong=-vehicle.halfLength-.7f;doorLeft=0;
@@ -4712,7 +6199,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             bool highAlign=false;
             if(ordinaryBoat) {
                 if(!storylandVcsBoatEntryAvailable(vehicle.nativeDefinition)||scriptVehicleHasDriver(runtime,vehicle)) {
-                    runtime.vehicleTransitionError="Native SeekBoat requires an available ordinary boat with an empty driver seat.";
+                    runtime.vehicleTransitionError="Cannot enter this boat: it must be available and have an empty driver's seat.";
                     cancel();return false;
                 }
                 auto frame=vehicleBody(vehicle,car.yaw).collisionTransform;
@@ -4735,7 +6222,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                     native.dummyPositions[nativeSeat==0?0u:5u],
                     {native.collision->maximum.x,native.collision->maximum.y,native.collision->maximum.z},
                     side<0,anchor)) {
-                    runtime.vehicleTransitionError="VCS JetSki native door frame is invalid.";
+                    runtime.vehicleTransitionError="The JetSki's entry position is invalid.";
                     cancel();return false;
                 }
                 highAlign=storylandVcsJetSkiHighAlign(anchor[2],player.z+playerOriginOffset);
@@ -4752,7 +6239,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 StorylandVcsVehicleRoomQuery query;
                 if(!movingExit&&(!storylandVcsVehicleRoomQuery(helicopterFrame,native.dummyPositions[native.vcsModelLayout?(nativeSeat>=2?5u:4u):(nativeSeat>=2?3u:2u)],anchor,side<0,query)||
                     !storylandAutomobileRoomClear(runtime,world,cars,target,query)))continue;
-            } else if(motorcycleDoor&&variant==StorylandVehicleEntryVariant::Normal) {
+            } else if(motorcycleDoor) {
                 const auto& native=vehicle.nativeDefinition;
                 if(!native.hasNativeDummies||!native.collision) {
                     runtime.vehicleTransitionError="Motorcycle transition requires original seat and collision metadata.";
@@ -4764,8 +6251,12 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                     car.water,vehicle.craneCarried?&vehicle.craneFrame:nullptr),native.previewRoot);
                 std::array<float,3> anchor{};
                 const auto& maximum=native.collision->maximum;
-                if(!storylandMotorcycleDoorPosition(frame,native.nativeMotorcycleEntryRoot,
-                    native.seatPosition(nativeSeat),{maximum.x,maximum.y,maximum.z},side<0,anchor)) {
+                const bool available=variant==StorylandVehicleEntryVariant::BikeFront?
+                    storylandMotorcycleFrontDoorPosition(native.vcsModelLayout,frame,
+                        native.nativeMotorcycleFrontEntryRoot,native.seatPosition(0),anchor):
+                    storylandMotorcycleDoorPosition(frame,native.nativeMotorcycleEntryRoot,
+                        native.seatPosition(nativeSeat),{maximum.x,maximum.y,maximum.z},side<0,anchor);
+                if(!available) {
                     runtime.vehicleTransitionError="The original motorcycle door frame is invalid.";
                     cancel();return false;
                 }
@@ -4782,7 +6273,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             }
             if(!movingExit&&!ordinaryBoat&&!jetSki&&!nativeDoorTransition) {
                 if(!storylandNativeBodyClear(world,point,storylandNativeCharacterBody()))continue;
-                if(motorcycleDoor&&variant==StorylandVehicleEntryVariant::Normal) {
+                if(motorcycleDoor) {
                     if(!exiting) {
                         const auto approach=storylandMovePlayTestCharacter(world,runtime,point,point);
                         if(!approach.clear||approach.blocked||distance(approach.position,point)>.3f)continue;
@@ -4793,15 +6284,25 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 !storylandVehicleExitDestinationClear(runtime,world,cars,target,point))continue;
             const bool right=side<0;
             const auto& native=vehicle.nativeDefinition;
+            const bool quickJack=!exiting&&runtime.vehicleAction==A::Hijack&&
+                storylandLcsQuickJackEligible(runtime,vehicle,runtime.playerVehicleSeat,right);
+            if(quickJack)variant=StorylandVehicleEntryVariant::QuickJack;
             const float actionSeconds=exiting?
                 (jetSki&&runtime.vehicleJetSkiWaterContact?native.vcsJetSkiWetExitSeconds[right?1u:0u]:
                     (right?native.rightExitSeconds:native.exitSeconds)):
-                (right?native.rightEntrySeconds:native.entrySeconds);
+                quickJack?storylandLcsQuickJackDuration(*runtime.missionEnvironment):
+                variant==StorylandVehicleEntryVariant::BikeFront?native.frontEntrySeconds:
+                    (right?native.rightEntrySeconds:native.entrySeconds);
             const float jackSeconds=native.sideTransitionTiming[right?1u:0u].seconds[unsigned(P::PullOut)];
-            if((!ordinaryBoat&&actionSeconds<=0)||(!exiting&&runtime.vehicleAction==A::Hijack&&jackSeconds<=0))continue;
+            const bool pullOutRequired=!exiting&&runtime.vehicleAction==A::Hijack&&
+                variant!=StorylandVehicleEntryVariant::BikeFront&&!quickJack;
+            if((!ordinaryBoat&&actionSeconds<=0)||(pullOutRequired&&jackSeconds<=0))continue;
+            if(!exiting&&!prepareApproach(point,right))continue;
             runtime.vehicleActionDoor=point;runtime.vehicleExitRight=right;
             runtime.vehicleJetSkiHighAlign=jetSki&&highAlign;
-            runtime.vehicleEntryVariant=variant;found=true;break;
+            runtime.vehicleEntryVariant=variant;
+            if(!exiting)runtime.vehicleEntryDoorSelected=true;
+            found=true;break;
         }
         if(!found&&exiting&&!movingExit&&!jetSki&&mayCross&&
             storylandFindVehicleExitPosition(runtime,world,cars,target,preferredSide<0,
@@ -4809,7 +6310,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             runtime.vehicleExitRight=preferredSide<0;found=true;repositioned=true;
         }
         if(!found) {
-            runtime.vehicleTransitionError="No accessible door with a decoded native vehicle action for model "+
+            runtime.vehicleTransitionError="No reachable door has a usable entry or exit animation for vehicle model "+
                 std::to_string(vehicle.nativeDefinition.modelId);
             cancel();return false;
         }
@@ -4828,7 +6329,12 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 vehicle.nativeDefinition.vcsJetSkiWetExitSeconds[side];
         }
         using Variant=StorylandVehicleEntryVariant;
-        if(!exiting&&bike) {
+        if(!exiting&&runtime.vehicleEntryVariant==Variant::QuickJack) {
+            runtime.vehicleTiming.seconds[unsigned(P::Open)]=0;
+            runtime.vehicleTiming.seconds[unsigned(P::PullOut)]=0;
+            runtime.vehicleTiming.seconds[unsigned(P::GetIn)]=
+                storylandLcsQuickJackDuration(*runtime.missionEnvironment);
+        } else if(!exiting&&bike) {
             if(runtime.vehicleEntryVariant==Variant::BikePickup)
                 runtime.vehicleTiming.seconds[unsigned(P::Open)]=vehicle.nativeDefinition.pickupSeconds[side];
             else if(runtime.vehicleEntryVariant==Variant::BikePullup)
@@ -4865,65 +6371,50 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                     runtime.vehicleEntryVariant==Variant::PassengerSideDriver?vehicle.nativeDefinition.shuffleSeconds:0;
             }
         }
-        if(runtime.vehicleAction!=A::Exit) {
-            const auto clear=[&](StorylandNativePoint a,StorylandNativePoint b) {
-                const auto move=storylandMovePlayTestCharacter(world,runtime,a,b);
-                return move.clear&&!move.blocked&&distance(move.position,b)<.04f;
-            };
-            float best=std::numeric_limits<float>::infinity();
-            std::vector<StorylandNativePoint> chosen;
-            const auto consider=[&](std::vector<StorylandNativePoint> route) {
-                float length=0;auto previous=player;
-                for(size_t index=0;index<route.size();++index) {
-                    auto& point=route[index];
-                    if(nativeSeek&&index+1==route.size()) {
-                        const auto door=point;
-                        const float dx=previous.x-door.x,dy=previous.y-door.y;
-                        const float separation=std::hypot(dx,dy);
-                        if(seekReached(previous.x,previous.y,door.x,door.y))point=previous;
-                        else if(std::isfinite(separation)&&separation>0) {
-                            const float radius=std::nextafter(motorcycleEntry?.3f:.5f,0.0f);
-                            point={door.x+dx*(radius/separation),door.y+dy*(radius/separation),previous.z};
-                            for(unsigned attempt=0;attempt<4&&!seekReached(point.x,point.y,door.x,door.y);++attempt) {
-                                point.x=std::nextafter(point.x,door.x);point.y=std::nextafter(point.y,door.y);
-                            }
-                        } else return;
-                        if(!seekReached(point.x,point.y,door.x,door.y))return;
-                    }
-                    float floor=0;if(!ordinaryBoat&&!jetSki&&vehicleGroundHeight(world,point.x,point.y,car.position.z,floor)&&std::fabs(floor-car.position.z)<1.2f)point.z=floor;
-                    if(!clear(previous,point))return;
-                    length+=distance(previous,point);previous=point;
-                }
-                if(length<best) {best=length;chosen=std::move(route);}
-            };
-            consider({runtime.vehicleActionDoor});
-            const float dx=player.x-car.position.x,dy=player.y-car.position.y;
-            const float playerSide=(-dx*s+dy*c)>=0?1.0f:-1.0f;
-            const float doorSide=runtime.vehicleExitRight?-1.0f:1.0f;
-            for(float end:{1.0f,-1.0f})consider({localPoint(end*(vehicle.halfLength+.7f),playerSide*(vehicle.halfWidth+.7f)),
-                localPoint(end*(vehicle.halfLength+.7f),doorSide*(vehicle.halfWidth+.7f)),runtime.vehicleActionDoor});
-            if(chosen.empty()) {
-                if(ordinaryBoat)runtime.vehicleTransitionError="No collision-clear deck approach to the native boat seat for model "+
-                    std::to_string(vehicle.nativeDefinition.modelId);
-                cancel();return false;
-            }
-            runtime.vehicleApproach.push_back(player);
-            runtime.vehicleApproach.insert(runtime.vehicleApproach.end(),chosen.begin(),chosen.end());
-            runtime.vehicleApproachSpeed=!ordinaryBoat&&best>2.0f?runtime.runSpeed:runtime.walkSpeed;
-            runtime.vehicleTiming.seconds[unsigned(P::Approach)]=best/std::max(.5f,runtime.vehicleApproachSpeed);
-        }
+        if(!exiting)runtime.vehicleTiming.seconds[unsigned(P::Approach)]=
+            runtime.vehicleApproachTimeline.seconds.empty()?0.0f:runtime.vehicleApproachTimeline.seconds.back();
         if(repositioned)runtime.vehicleTiming.seconds.fill(0);
         runtime.vehicleActionDuration=storylandSampleVehicleTransition(runtime.vehicleAction,runtime.vehicleTiming,0).total;
         runtime.vehicleTransitionPrepared=true;
     }
-    if(runtime.vehicleAction==A::Exit&&runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::Normal&&
-        runtime.vehicleActionDuration>0&&(automobileDoor||motorcycleDoor)) {
+    const float previousActionTime=runtime.vehicleActionTime;
+    const auto previousPhase=runtime.vehiclePhase.phase;
+    runtime.vehicleActionTime+=dt;
+    runtime.vehiclePhase=storylandSampleVehicleTransition(runtime.vehicleAction,runtime.vehicleTiming,runtime.vehicleActionTime);
+    const auto phase=runtime.vehiclePhase.phase;
+    const float fraction=runtime.vehiclePhase.fraction;
+    if(nativeSeek&&runtime.vehicleAction!=A::Exit&&phase!=P::Approach&&
+        (previousPhase==P::Approach||previousActionTime==0)) {
+        if(runtime.vehicleApproach.empty()) {cancel();return false;}
+        if(!storylandRetailVehicleCanEnter(vehicleAccessState(vehicle))) {
+            runtime.vehicleTransitionError="The vehicle moved beyond the entry speed or tilt limit.";
+            cancel();return false;
+        }
+        const int ignored=runtime.vehicleApproachTimeline.ignoreTargetFrom>=0.0f?int(target):-1;
+        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,runtime.vehicleApproach.back(),
+            -1,false,true,true,ignored);
+        if(!movement.clear||movement.blocked||!seekReached(movement.position.x,
+            movement.position.y,runtime.vehicleActionDoor.x,runtime.vehicleActionDoor.y)) {cancel();return false;}
+        player=movement.position;
+    }
+    if(vehicle.nativeDefinition.twoWheels()&&
+        (runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikePickup||
+         runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikePullup)) {
+        const float lift=phase==P::Open?std::clamp((runtime.vehiclePhase.elapsed-.4667f)/
+            std::max(.001f,runtime.vehiclePhase.duration-.4667f),0.0f,1.0f):
+            phase==P::GetIn||phase==P::CloseInside||phase==P::Done?1.0f:0.0f;
+        vehicle.bodyRoll=vehicle.roadRoll+runtime.vehicleTransitionInitialRoll*(1-lift);
+        vehicle.bodyPitch=-vehicle.roadPitch+runtime.vehicleTransitionInitialPitch*(1-lift);
+    }
+    const bool liveEntryDoor=runtime.vehicleAction!=A::Exit&&phase!=P::Approach;
+    if(((runtime.vehicleAction==A::Exit&&runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::Normal)||
+        liveEntryDoor)&&runtime.vehicleActionDuration>0&&(automobileDoor||motorcycleDoor)) {
         const auto& native=vehicle.nativeDefinition;
         float originOffset=0;
         if(!runtime.missionEnvironment||!runtime.missionEnvironment->characterOriginOffset||
             !runtime.missionEnvironment->characterOriginOffset(native.vcsModelLayout?0:1,originOffset)||
             !std::isfinite(originOffset)) {
-            runtime.vehicleTransitionError="Native vehicle exit lost the live player collision origin.";
+            runtime.vehicleTransitionError="Could not determine the player's position during the vehicle transition.";
             cancel();return false;
         }
         const unsigned seat=runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1);
@@ -4938,13 +6429,16 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             available=storylandVcsHelicopterDoorPosition(frame,native.nativeDoorRoots[rear?1u:0u],
                 native.dummyPositions[native.vcsModelLayout?(rear?5u:4u):(rear?3u:2u)],
                 native.vanVehicle()&&rear?0:native.seatOffset,runtime.vehicleExitRight,anchor);
+        else if(runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikeFront)
+            available=storylandMotorcycleFrontDoorPosition(native.vcsModelLayout,frame,
+                native.nativeMotorcycleFrontEntryRoot,native.seatPosition(0),anchor);
         else if(native.collision) {
             const auto& maximum=native.collision->maximum;
             available=storylandMotorcycleDoorPosition(frame,native.nativeMotorcycleEntryRoot,
                 native.seatPosition(seat),{maximum.x,maximum.y,maximum.z},runtime.vehicleExitRight,anchor);
         }
         if(!available) {
-            runtime.vehicleTransitionError="The live vehicle exit door frame is invalid.";
+            runtime.vehicleTransitionError="The live vehicle transition door frame is invalid.";
             cancel();return false;
         }
         runtime.vehicleActionDoor={anchor[0],anchor[1],anchor[2]-originOffset};
@@ -4954,59 +6448,117 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 std::fabs(floor-car.position.z)<1.2f)runtime.vehicleActionDoor.z=floor;
         }
     }
-    const float previousActionTime=runtime.vehicleActionTime;
-    const auto previousPhase=runtime.vehiclePhase.phase;
-    runtime.vehicleActionTime+=dt;
-    runtime.vehiclePhase=storylandSampleVehicleTransition(runtime.vehicleAction,runtime.vehicleTiming,runtime.vehicleActionTime);
-    const auto phase=runtime.vehiclePhase.phase;
-    const float fraction=runtime.vehiclePhase.fraction;
+    const float pullOutStart = runtime.vehicleTiming.seconds[unsigned(P::Approach)] +
+        runtime.vehicleTiming.seconds[unsigned(P::Align)] + runtime.vehicleTiming.seconds[unsigned(P::Open)];
+    const auto crossedTime = [&](float time) {
+        return runtime.vehicleActionTime > previousActionTime &&
+            ((previousActionTime < time && runtime.vehicleActionTime >= time) ||
+             (time == 0 && previousActionTime == 0));
+    };
+    const bool quickJack=runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::QuickJack;
+    if(quickJack&&crossedTime(pullOutStart)&&
+        !storylandLcsQuickJackEligible(runtime,vehicle,runtime.playerVehicleSeat,runtime.vehicleExitRight)) {
+        runtime.vehicleTransitionError="The driver is no longer available for quick carjacking.";
+        cancel();return false;
+    }
+    int32_t victimHandle = -1;
+    if (runtime.vehicleAction == A::Hijack && runtime.vehicleActionTime >= pullOutStart &&
+        scriptVehicleHasDriver(runtime, vehicle) && !vehicle.coopControlled && runtime.missionEnvironment &&
+        (vehicle.nativeDefinition.nativeType == 0 || vehicle.nativeDefinition.motorcycle())) {
+        victimHandle = storylandEnsureCarjackDriver(runtime, vehicle, car, runtime.vehicleActionDoor);
+        if (victimHandle < 0) {
+            runtime.vehicleTransitionError = "The driver could not leave the vehicle.";
+            cancel();
+            return false;
+        }
+    }
+    if (runtime.vehicleAction == A::Hijack && !noDoors && runtime.vehicleExitRight &&
+        runtime.playerVehicleSeat < 0 && phase != P::Approach && phase != P::Align)
+        storylandShiftPassengerSideCarjackDriver(runtime, vehicle);
+    bool shiftedDriver = false;
+    if (runtime.missionEnvironment && victimHandle >= 0) {
+        const auto victim = runtime.missionEnvironment->missionCharacters.find(victimHandle);
+        shiftedDriver = victim != runtime.missionEnvironment->missionCharacters.end() &&
+            victim->second.passengerSideCarjack;
+    }
+    const bool pairedPullOut = runtime.vehicleAction == A::Hijack && !shiftedDriver &&
+        vehicle.nativeDefinition.nativeType == 0 &&
+        (runtime.vehicleTiming.seconds[unsigned(P::PullOut)] > 0 || quickJack);
+    if (pairedPullOut && crossedTime(pullOutStart) && victimHandle >= 0)
+        storylandQueueCarjackSpeech(runtime, int(runtime.pedestrians.size()) + victimHandle,
+            runtime.vehicleActionDoor, true);
+    int32_t nativeDoorLock=vehicle.doorLock;
+    if(runtime.missionEnvironment) {
+        const auto scripted=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+        if(scripted!=runtime.missionEnvironment->missionVehicles.end())nativeDoorLock=scripted->second.doorLock;
+    }
+    if (pairedPullOut && nativeDoorLock==1 && crossedTime(pullOutStart + 1.0f))
+        storylandQueueCarjackSpeech(runtime, -1, player, false);
+    const bool frontBikeJack = runtime.vehicleEntryVariant == StorylandVehicleEntryVariant::BikeFront;
+    const float bikeImpactTime = pullOutStart + .4f;
+    const float bikeContactAnimationDuration = runtime.vehicleTiming.seconds[
+        unsigned(frontBikeJack ? P::GetIn : P::PullOut)];
+    if (runtime.vehicleAction == A::Hijack && vehicle.nativeDefinition.motorcycle() &&
+        bikeContactAnimationDuration > .4f && previousActionTime <= bikeImpactTime &&
+        runtime.vehicleActionTime > bikeImpactTime)
+        storylandQueueVehicleCarjackImpact(runtime, runtime.vehicleActionDoor, frontBikeJack);
     const auto lerp=[&](StorylandNativePoint a,StorylandNativePoint b,float t) {
         return StorylandNativePoint{a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t};
     };
     auto next=runtime.vehicleActionDoor;
-    if(vehicle.nativeDefinition.twoWheels()&&
-        (runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikePickup||
-         runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikePullup)) {
-        const float lift=phase==P::Open?std::clamp((runtime.vehiclePhase.elapsed-.4667f)/
-            std::max(.001f,runtime.vehiclePhase.duration-.4667f),0.0f,1.0f):
-            phase==P::GetIn||phase==P::CloseInside||phase==P::Done?1.0f:0.0f;
-        vehicle.bodyRoll=vehicle.roadRoll+runtime.vehicleTransitionInitialRoll*(1-lift);
-        vehicle.bodyPitch=-vehicle.roadPitch+runtime.vehicleTransitionInitialPitch*(1-lift);
-    }
-    if(nativeSeek&&runtime.vehicleAction!=A::Exit&&phase!=P::Approach&&
-        (previousPhase==P::Approach||previousActionTime==0)) {
-        if(runtime.vehicleApproach.empty()) {cancel();return false;}
-        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,runtime.vehicleApproach.back());
-        if(!movement.clear||movement.blocked||!seekReached(movement.position.x,
-            movement.position.y,runtime.vehicleActionDoor.x,runtime.vehicleActionDoor.y)) {cancel();return false;}
-        player=movement.position;
-    }
     if(phase==P::Approach) {
-        float travel=runtime.vehiclePhase.elapsed*std::max(.5f,runtime.vehicleApproachSpeed);
-        next=runtime.vehicleApproach.front();
-        for(size_t i=1;i<runtime.vehicleApproach.size();++i) {
-            const auto a=runtime.vehicleApproach[i-1],b=runtime.vehicleApproach[i];const float length=distance(a,b);
-            if(travel<=length) {next=lerp(a,b,length>.0001f?travel/length:1);break;}
-            travel-=length;next=b;
-        }
-        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,next);
+        next=storylandVehicleApproachPosition(runtime.vehicleApproachTimeline,
+            runtime.vehiclePhase.elapsed,runtime.vehicleApproachSpeed);
+        runtime.vehicleApproachMoveRatio=ordinaryBoat?1.0f:std::max(1.0f,
+            storylandVehicleSeekMoveRatio(std::hypot(next.x-runtime.vehicleActionDoor.x,
+                next.y-runtime.vehicleActionDoor.y)));
+        runtime.playerMoveBlend=runtime.vehicleApproachMoveRatio;
+        runtime.movementSpeed=runtime.vehicleApproachSpeed;
+        const int ignored=runtime.vehicleApproachTimeline.ignoreTargetFrom>=0.0f&&
+            runtime.vehiclePhase.elapsed>=runtime.vehicleApproachTimeline.ignoreTargetFrom?int(target):-1;
+        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,next,
+            -1,false,true,true,ignored);
         if(!movement.clear||movement.blocked) {cancel();return false;}
         if(distance(player,next)>.001f)heading=std::atan2(next.y-player.y,next.x-player.x)/radians;
         player=movement.position;
     } else {
         heading=car.yaw;
+        if(runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::BikeFront&&phase!=P::Done)
+            heading=std::remainder(heading+180.0f,360.0f);
         if(phase==P::GetIn)next=lerp(runtime.vehicleActionDoor,car.position,fraction);
         else if(phase==P::CloseInside)next=car.position;
         else if(phase==P::GetOut)next=lerp(car.position,runtime.vehicleActionDoor,fraction);
-        else if(phase==P::Done)next=runtime.vehicleAction==A::Exit?runtime.vehicleActionDoor:car.position;
+        if(runtime.vehicleAction==A::Exit&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+            runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
+            (phase==P::GetOut||phase==P::CloseOutside)&&runtime.sampleVehicleExitPosition) {
+            StorylandNativePoint sampled;
+            if(runtime.sampleVehicleExitPosition(runtime,cars,sampled)&&std::isfinite(sampled.x)&&
+                std::isfinite(sampled.y)&&std::isfinite(sampled.z))next=sampled;
+        }
+        if(phase==P::Done)next=runtime.vehicleAction==A::Exit?runtime.vehicleActionDoor:car.position;
         if(phase==P::GetIn||phase==P::CloseInside||phase==P::Done)
             next.z=storylandVcsHelicopterEntryHeight(next.z,runtime.vehicleActionDoor.z,
                 helicopterEntry,vehicle.grounded);
         if(runtime.vehicleAction==A::Exit&&!jetSki) {
-            if(phase==P::Done&&!storylandVehicleExitDestinationClear(runtime,world,cars,target,next)&&
-                !storylandFindVehicleExitPosition(runtime,world,cars,target,runtime.vehicleExitRight,next,next)) {
-                cancel();return false;
+            if(phase==P::Done) {
+                // Prefer a destination outside the vehicle's collision.  The
+                // exit animation may overlap the vehicle, but normal walking
+                // will otherwise immediately push the detached player away.
+                if(!storylandVehicleExitPositionClear(runtime,world,cars,target,next,false)) {
+                    StorylandNativePoint clearPosition;
+                    if(storylandFindVehicleExitPositionWithSourceCheck(runtime,world,cars,target,
+                        runtime.vehicleExitRight,next,clearPosition,true))next=clearPosition;
+                    else if(!storylandVehicleExitDestinationClear(runtime,world,cars,target,next)&&
+                        !storylandFindVehicleExitPosition(runtime,world,cars,target,
+                            runtime.vehicleExitRight,next,next)) {
+                        cancel();return false;
+                    }
+                }
             }
+            player=next;
+        } else if(runtime.vehicleAction!=A::Exit) {
+            // The validated approach has reached the door; the native entry
+            // association controls the attached character with collision off.
             player=next;
         } else {
             const auto movement=storylandMoveNativeBody(world,player,next,storylandNativeCharacterBody());
@@ -5030,13 +6582,13 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
                 if(!environment||!environment->animationAssociationFlags||
                     !environment->animationAssociationFlags(pose.group,pose.animation,flags)||
                     !runtime.reactionBindings.duration) {
-                    pose={};runtime.vehicleTransitionError="Native road rollout requires its original association and get-up bindings.";
+                    pose={};runtime.vehicleTransitionError="Rolling out of the vehicle needs its rolling and standing-up animations.";
                     cancel();return false;
                 }
                 pose.getUpAnimation=storylandVehicleExitGetUpAnimation(flags);
                 pose.getUpDuration=runtime.reactionBindings.duration(pose.getUpAnimation,0);
                 if(!std::isfinite(pose.getUpDuration)||pose.getUpDuration<=0) {
-                    pose={};runtime.vehicleTransitionError="Native road rollout get-up association has no decoded duration.";
+                    pose={};runtime.vehicleTransitionError="The animation for standing up after rolling out of the vehicle has no readable duration.";
                     cancel();return false;
                 }
                 pose.getUpAfter=storylandVehiclePlayerFallDeadline(environment->gameMilliseconds,
@@ -5047,6 +6599,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             pose.velocity={c*vehicle.speed-s*vehicle.lateralSpeed,s*vehicle.speed+c*vehicle.lateralSpeed,
                 vehicleVerticalVelocity(vehicle)};
             const bool passenger=runtime.playerVehicleSeat>=0;
+            storylandRememberExitedVehicle(runtime,target);
             scriptPlayerLeavesVehicle(runtime,vehicle);
             runtime.occupiedVehicle=-1;runtime.playerVehicleSeat=-1;
             runtime.vehicleAction=A::None;runtime.transitionVehicle=-1;runtime.vehicleTransitionPrepared=false;
@@ -5064,23 +6617,43 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
         unsigned(runtime.playerVehicleSeat+1),runtime.vehicleExitRight);
     if(!noDoors&&runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
         runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::CrawlOut)
-        storylandUpdatePlayTestVehicleDoor(runtime,target,car.position,
-            runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1),runtime.vehicleExitRight,
-            phase,runtime.vehiclePhase.elapsed);
-    const bool driverContact=runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::BikeFront||
-        phase!=P::GetIn||runtime.vehiclePhase.elapsed>=.4f;
-    if(runtime.vehicleAction==A::Hijack&&!noDoors&&runtime.vehicleExitRight&&
-        runtime.playerVehicleSeat<0&&(phase==P::Open||phase==P::PullOut||
-            phase==P::GetIn||phase==P::CloseInside||phase==P::Done))
-        storylandShiftPassengerSideCarjackDriver(runtime,vehicle);
-    if(runtime.vehicleAction==A::Hijack&&scriptVehicleHasDriver(runtime,vehicle)&&driverContact&&
-        (phase==P::GetIn||phase==P::CloseInside||phase==P::Done)) {
-        if (!displaceScriptVehicleDriver(runtime,vehicle,car,runtime.vehicleActionDoor)) return true;
+        storylandVisitVehicleTransitionInterval(runtime.vehicleAction,runtime.vehicleTiming,
+            previousActionTime,runtime.vehicleActionTime,[&](P crossedPhase,float seconds) {
+                storylandUpdatePlayTestVehicleDoor(runtime,target,car.position,
+                    runtime.playerVehicleSeat<0?0u:unsigned(runtime.playerVehicleSeat+1),runtime.vehicleExitRight,
+                    crossedPhase,seconds,quickJack);
+            });
+    const float victimHitDuration = vehicle.nativeDefinition.carjackVictimHitSeconds;
+    const bool motorcycleContact = vehicle.nativeDefinition.motorcycle() &&
+        std::isfinite(victimHitDuration) && victimHitDuration > 0 &&
+        runtime.vehicleActionTime >= pullOutStart + victimHitDuration;
+    const bool automobileContact = !vehicle.nativeDefinition.motorcycle() &&
+        (phase == P::CloseInside || phase == P::Done || (!shiftedDriver && !quickJack && phase == P::GetIn));
+    if(runtime.vehicleAction==A::Hijack&&scriptVehicleHasDriver(runtime,vehicle)&&
+        (motorcycleContact || automobileContact)) {
+        if (shiftedDriver && victimHandle >= 0) {
+            storylandQueueCarjackSpeech(runtime, int(runtime.pedestrians.size()) + victimHandle,
+                runtime.vehicleActionDoor, true);
+            storylandQueueCarjackSpeech(runtime, -1, player, false);
+        }
+        if (!displaceScriptVehicleDriver(runtime,vehicle,car,runtime.vehicleActionDoor)) {
+            if (vehicle.coopControlled) return true;
+            runtime.vehicleTransitionError = "The driver's recovery animation is unavailable.";
+            cancel();
+            return false;
+        }
         runtime.crime.report(StorylandCrime::VehicleTheft,player,runtime.elapsed,false,0x80000000u|uint32_t(target));
+    }
+    if (phase == P::Done && runtime.vehicleAction == A::Hijack && scriptVehicleHasDriver(runtime, vehicle)) {
+        runtime.vehicleTransitionError = "The driver has not finished leaving the vehicle.";
+        cancel();
+        return false;
     }
     if(phase==P::Done) {
         const bool exiting=runtime.vehicleAction==A::Exit;
         const bool engineWasOn=vehicle.engineOn;
+        if(exiting)storylandRememberExitedVehicle(runtime,target);
+        else {runtime.exitedVehicleSlot=-1;runtime.exitedVehicleIdentity=0;}
         if(exiting)scriptPlayerLeavesVehicle(runtime,vehicle);
         else scriptPlayerEntersVehicle(runtime,vehicle);
         const bool passenger=runtime.playerVehicleSeat>=0;
@@ -5088,7 +6661,13 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
         if(exiting)runtime.playerVehicleSeat=-1;
         if(!passenger)vehicle.hasDriver=false;
         if(passenger)vehicle.parked=runtime.vehicleWasParked;
-        if(exiting&&!passenger&&bike&&
+        if(exiting&&!passenger&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+            runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit) {
+            vehicle.parked=true;
+            settleParkedRoadMotion(vehicle);
+        }
+        if(exiting&&!passenger&&bike&&vehicle.grounded&&
+            runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
             std::fabs(c*vehicle.speed-s*vehicle.lateralSpeed)<.1f*StorylandNativePhysicsRate&&
             std::fabs(s*vehicle.speed+c*vehicle.lateralSpeed)<.1f*StorylandNativePhysicsRate)
             vehicle.bikeStandingOverride=true;
@@ -5098,6 +6677,7 @@ static bool updateRetailVehicleTransition(StorylandPlayTestRuntime& runtime,cons
             starter.vehicle=int(target);starter.position=car.position;starter.positioned=true;
             runtime.soundEvents.push_back(starter);
         }
+        clearPlayerVehicleTransitionRequest(runtime,true);
         runtime.vehicleAction=A::None;runtime.transitionVehicle=-1;runtime.vehicleTransitionPrepared=false;runtime.verticalSpeed=0;
         runtime.vehicleEntryVariant=StorylandVehicleEntryVariant::Normal;
         if(runtime.missionEnvironment)runtime.missionEnvironment->playerVehicleTransition=false;
@@ -5127,7 +6707,7 @@ bool storylandBeginPlayTestVehicleEntry(StorylandPlayTestRuntime& runtime,
         }
     }
     if(!vehicle.nativeDefinition.retailTransitions) {
-        runtime.vehicleTransitionError="Native vehicle entry/exit animations are not loaded for model "+
+        runtime.vehicleTransitionError="Entry and exit animations are not loaded for vehicle model "+
             std::to_string(vehicle.nativeDefinition.modelId);
         return false;
     }
@@ -5161,16 +6741,19 @@ bool storylandBeginPlayTestVehicleEntry(StorylandPlayTestRuntime& runtime,
         shortcut.state=3;
     }
     if(retarget)storylandCancelPassengerSideCarjack(runtime,vehicle);
+    if(!retarget)runtime.vehicleEntryScripted=runtime.missionEnvironment&&
+        runtime.missionEnvironment->playerVehicleEntryTarget==vehicle.scriptHandle&&vehicle.scriptHandle>=0;
     runtime.playerVehicleSeat=passengerSeat;
     runtime.vehicleAction=passengerSeat<0&&scriptVehicleHasDriver(runtime,vehicle)?A::Hijack:A::Enter;
     runtime.transitionVehicle=slot;runtime.vehicleActionTime=0;
     runtime.vehicleTransitionPrepared=false;runtime.vehiclePhase={};
+    runtime.vehicleEntryDoorSelected=false;
     runtime.vehicleEntryVariant=StorylandVehicleEntryVariant::Normal;
     runtime.vehicleActionDuration=vehicle.nativeDefinition.entrySeconds+
         (runtime.vehicleAction==A::Hijack?vehicle.nativeDefinition.jackSeconds:0);
     runtime.vehicleActionStart=player;runtime.vehicleExitRight=false;
     if(!retarget)runtime.vehicleWasParked=vehicle.parked;
-    if(!storylandVcsOrdinaryBoat(vehicle.nativeDefinition)) {
+    if(!storylandVcsOrdinaryBoat(vehicle.nativeDefinition)&&!scriptVehicleHasDriver(runtime,vehicle)) {
         vehicle.parked=true;
         if(passengerSeat<0&&!vehicle.positionFrozen)vehicle.speed=0;
     }
@@ -5335,7 +6918,7 @@ bool storylandActivateAdrenaline(StorylandPlayTestRuntime& runtime,bool vcs,std:
     if(vcs&&!runtime.adrenaline.enabled) {error="Enable adrenaline before collecting the pickup.";return false;}
     auto* world=runtime.missionEnvironment;
     if(!world||runtime.health<=0||world->health<=0||runtime.wastedActive||runtime.busted) {
-        error="Adrenaline requires a living player in Play Test.";return false;
+        error="Adrenaline requires a living player in Test mode.";return false;
     }
     // VCS 1E1FA8 and LCS 1CB7E8 refill stamina for twenty game seconds.
     // LCS 348CDC applies one-third time and double locomotion animation rate.
@@ -5365,7 +6948,7 @@ void storylandRestoreZombiePedestrian(StorylandRuntimePed& ped) {
     if(ped.health>0) {
         const float damage=std::max(0.0f,saved.initialHealth-ped.health);
         ped.health=std::max(0.0f,saved.originalHealth-damage);
-        ped.armour=saved.originalArmour;
+        if(!saved.halloween)ped.armour=saved.originalArmour;
     }
     ped.hostile=ped.health>0&&saved.originalHostile;
     ped.playOptionHostile=false;ped.melee={};ped.ranged={};
@@ -5377,31 +6960,79 @@ void storylandRestoreZombiePedestrian(StorylandRuntimePed& ped) {
 }
 
 void storylandUpdateZombiePedestrian(StorylandPlayTestRuntime& runtime,StorylandRuntimePed& ped) {
-    if(!runtime.zombiePedestrians&&!ped.zombie.active)return;
+    {
+        if(!runtime.cheats.halloween||!storylandHalloweenControlAllowed(runtime)||ped.scriptHandle>=0) {
+            storylandClearHalloweenDefense(ped);
+            ped.halloweenViolenceUntil=0;
+        }
+        if(ped.halloweenPopulationSpawn&&(!runtime.cheats.halloween||ped.scriptHandle>=0)) {
+            if(ped.scriptHandle<0)ped.populationFadeOut=true;
+            ped.halloweenPopulationSpawn=false;
+            ped.halloweenBaxterCivilian=false;
+        }
+        if(!runtime.cheats.halloween&&ped.halloweenFear) {
+            ped.halloweenFear=false;
+            if(ped.fleeActive&&!ped.fleeFromPlayer)ped.clearFlee();
+            if(ped.state==StorylandPedState::Flee&&!ped.fleeActive)
+                ped.state=ped.hostile?StorylandPedState::Combat:StorylandPedState::Walk;
+        }
+    }
+    if(!runtime.zombiePedestrians&&!runtime.cheats.halloween&&!ped.zombie.active)return;
     const auto& original=ped.zombie.active?ped.zombie.originalStats:ped.stats;
-    const bool civilian=ped.scriptHandle<0&&!ped.fortBaxterSoldier&&!ped.policePursuing&&
-        ped.serviceRole==StorylandServiceRole::Civilian&&original.valid&&
-        (original.pedType==4||original.pedType==5||original.pedType==18||original.pedType==20);
+    const bool civilian=storylandHalloweenCivilian(ped,original)&&
+        (!ped.serviceVehicleIdentity&&!ped.turfWarActorId&&!ped.populationFadeOut);
     const bool available=runtime.zombiePedestrianModel<runtime.pedestrianModelStats.size()&&
         runtime.zombiePedestrianWeapon<runtime.weapons.size();
-    if(!runtime.zombiePedestrians||!runtime.crime.vcs||!civilian||!available) {
-        storylandRestoreZombiePedestrian(ped);return;
+    const bool brawn=runtime.zombiePedestrians&&runtime.crime.vcs&&civilian&&available;
+    const bool gang=storylandHalloweenStreetGang(runtime.crime.vcs,ped,original);
+    const bool military=storylandHalloweenMilitary(runtime.crime.vcs,ped,original);
+    const bool eligible=runtime.cheats.halloween&&!brawn&&!ped.emergencyScriptOwned&&
+        (military||(!ped.isPolice(runtime.crime.vcs)&&original.name!="STAT_COP"&&(gang||civilian)));
+    if(eligible&&!ped.speechIdentity)ped.speechIdentity=storylandNewCharacterSpeechIdentity();
+    const bool infected=eligible&&storylandHalloweenSelected(ped.speechIdentity,gang||military);
+    const bool chainsaw=infected&&storylandHalloweenChainsawSelected(ped.speechIdentity,gang||military);
+    const bool runner=infected&&!chainsaw&&storylandHalloweenRunnerSelected(ped.speechIdentity);
+    if(ped.zombie.active&&((!brawn&&!infected)||ped.zombie.halloween!=infected||
+        ped.zombie.chainsaw!=chainsaw||ped.zombie.runner!=runner)) {
+        storylandRestoreZombiePedestrian(ped);
     }
-    if(ped.zombie.active||ped.health<=0||ped.renderAlpha==0||ped.water.active)return;
+    if(!brawn&&!infected)return;
+    if(ped.zombie.active||ped.health<=0||ped.renderAlpha==0||ped.water.active||
+        (infected&&!storylandHalloweenControlAllowed(runtime)))return;
+    size_t weapon=runtime.zombiePedestrianWeapon;
+    if(infected) {
+        const int32_t wanted=chainsaw?11:0;
+        const auto found=std::find_if(runtime.weapons.begin(),runtime.weapons.end(),
+            [&](const auto& value){return value.nativeId==wanted&&value.fireType==0;});
+        if(found==runtime.weapons.end())return;
+        weapon=size_t(found-runtime.weapons.begin());
+    }
     auto& saved=ped.zombie;
     saved.originalModel=ped.model;saved.originalStats=ped.stats;saved.originalWeapon=ped.weapon;
     saved.originalAmmunition=ped.ammunition;saved.originalMagazine=ped.magazine;
     saved.originalHealth=ped.health;saved.originalArmour=ped.armour;
     saved.originalHostile=ped.hostile&&!ped.playOptionHostile;
-    saved.initialHealth=std::min(ped.health,StorylandBrawnZombie::shootingHealth);
-    saved.active=true;
-    ped.model=runtime.zombiePedestrianModel;
-    ped.stats=runtime.pedestrianModelStats[ped.model];
-    ped.stats.animationGroup=StorylandBrawnZombie::animationGroup;
-    ped.stats.pedType=StorylandBrawnZombie::pedestrianType;
-    ped.weapon=runtime.zombiePedestrianWeapon;ped.ammunition=0;ped.magazine=0;
-    ped.health=saved.initialHealth;ped.armour=0;
-    ped.hostile=false;ped.playOptionHostile=false;ped.melee={};ped.ranged={};
+    saved.initialHealth=brawn?std::min(ped.health,StorylandBrawnZombie::shootingHealth):ped.health;
+    saved.active=true;saved.halloween=infected;saved.chainsaw=chainsaw;saved.runner=runner;
+    if(infected&&!runner&&runtime.crime.vcs)
+        ped.stats.animationGroup=StorylandBrawnZombie::animationGroup;
+    if(runner&&ped.stats.animationGroup!=0&&runtime.missionEnvironment&&
+        runtime.missionEnvironment->animationMovementSpeed) {
+        const auto& speed=runtime.missionEnvironment->animationMovementSpeed;
+        const float sprint=speed(ped.stats.animationGroup,2),run=speed(ped.stats.animationGroup,1);
+        if(!std::isfinite(sprint)||sprint<=std::max(0.0f,run))
+            ped.stats.animationGroup=0;
+    }
+    if(brawn) {
+        ped.model=runtime.zombiePedestrianModel;
+        ped.stats=runtime.pedestrianModelStats[ped.model];
+        ped.stats.animationGroup=StorylandBrawnZombie::animationGroup;
+        ped.stats.pedType=StorylandBrawnZombie::pedestrianType;
+    }
+    ped.weapon=weapon;ped.ammunition=0;ped.magazine=0;
+    ped.health=saved.initialHealth;
+    if(brawn)ped.armour=0;
+    ped.hostile=true;ped.playOptionHostile=false;ped.melee={};ped.ranged={};
     ped.weaponCooldown=0;ped.reloading=0;ped.fireFlash=0;ped.combatSpeed=0;ped.timer=0;
     ped.clearFlee();ped.clearGunThreat();ped.state=StorylandPedState::Walk;
     ped.headValid=false;ped.torsoValid=false;ped.nativeRootValid=false;ped.weaponMuzzleValid=false;
@@ -5409,10 +7040,15 @@ void storylandUpdateZombiePedestrian(StorylandPlayTestRuntime& runtime,Storyland
 
 void StorylandPlayTestRuntime::reset(size_t pedModels,size_t vehicleModels,float hour) {
     const bool extended=extendedAndSaFeatures;
+    const bool missionRoutes=missionRoutesEnabled;
     const bool lcsCrouch=extendedLcsCrouch;
+    const bool radioEnabled=radioCarouselEnabled;
+    const auto savedCheats=cheats;
     *this={};clockHour=hour;
     lcsHud.resetMoney(money);
     extendedAndSaFeatures=extended;extendedLcsCrouch=lcsCrouch;
+    missionRoutesEnabled=missionRoutes;
+    radioCarouselEnabled=radioEnabled;cheats=savedCheats;
     for(size_t index=0;index<pedestrians.size();++index) pedestrians[index].model=pedModels?index%pedModels:0;
     for(size_t index=0;index<vehicles.size();++index) vehicles[index].model=vehicleModels?index%vehicleModels:0;
 }
@@ -5496,6 +7132,7 @@ bool storylandBeginPlayerDeath(StorylandPlayTestRuntime& runtime,
     runtime.playerReaction.reset();
     runtime.equalizerScope=false;runtime.equalizerScopeHeld=false;
     runtime.pcGrabHeld=false;runtime.pcCancelAim=false;
+    runtime.pcGrabCharge=false;runtime.pcGrabQuickStrike=false;runtime.pcGrabBodyStrike=false;
     runtime.playerCrouchPose={};
     runtime.vehicleExitPose={};
     runtime.playerJetSkiFallActive=false;
@@ -5564,7 +7201,8 @@ void StorylandPlayTestRuntime::damage(float amount,bool bleed,bool bypassArmour)
     const float absorbed=bypassArmour?0.0f:std::min(armour,amount);
     if(absorbed>0&&!crime.vcs)
         lcsHud.armourLostAt=missionEnvironment?missionEnvironment->gameMilliseconds:trafficClockMilliseconds;
-    armour-=absorbed;health=std::max(0.0f,health-(amount-absorbed));
+    armour-=absorbed;
+    if(!cheats.unlimitedHealth)health=std::max(0.0f,health-(amount-absorbed));
     storylandFinishPlayerDamage(*this,previousHealth,bleed);
 }
 bool StorylandPlayTestRuntime::inflictDamage(float amount,uint8_t kind,int32_t weapon,bool bleed,
@@ -5585,31 +7223,50 @@ bool StorylandPlayTestRuntime::inflictDamage(float amount,uint8_t kind,int32_t w
             weapon!=storylandNativeDrowningWeapon(crime.vcs)&&
             weapon!=storylandNativeExplosionWeapon(crime.vcs))return false;
     }
-    const auto result=storylandApplyNativePedDamage(health,armour,amount,true,1,
+    auto result=storylandApplyNativePedDamage(health,armour,amount,true,1,
         storylandNativeDamageBypassesArmour(crime.vcs,weapon));
     if(!result.accepted)return false;
+    StorylandDismemberment::AttackScope dismembermentEvent(dismembermentAttack, dismembermentSequence);
+    const uint8_t removed = StorylandDismemberment::damageMask(extendedAndSaFeatures,
+        crime.vcs, true, cheats.unlimitedHealth, occupiedVehicle >= 0 ||
+        (missionEnvironment && (missionEnvironment->inVehicle || missionEnvironment->playerAttachedVehicle >= 0 ||
+            (crime.vcs && missionEnvironment->activeVcsCharacterAttachment(0)))),
+        kind, weapon, piece, false, result.fatal, dismembermentAttack,
+        dismembermentRandom, playerDismemberment);
+    if (removed) {
+        result.health = 0;
+        result.fatal = true;
+        StorylandDismemberment::record(playerDismemberment, removed, elapsed, playerPosition, source);
+        storylandQueueDismembermentScream(*this,-1,playerPosition,weapon);
+    }
     const float previousHealth=health;
     if(result.armour<armour&&!crime.vcs)
         lcsHud.armourLostAt=missionEnvironment?missionEnvironment->gameMilliseconds:trafficClockMilliseconds;
-    health=result.health;armour=result.armour;
-    const auto death=storylandNativeDeathAssociation(crime.vcs,kind,weapon,piece,direction);
+    if(!cheats.unlimitedHealth)health=result.health;
+    armour=result.armour;
+    const bool meleeImpact=kind==16&&result.applied>0&&storylandIsNativeMeleeWeapon(weapons,weapon);
+    if(meleeImpact) {
+        storylandCancelMelee(playerMelee);movementSpeed=0;playerMoveBlend=0;
+    }
+    const auto death=storylandNativeDeathAssociation(crime.vcs,kind,weapon,piece,direction,removed != 0);
     storylandFinishPlayerDamage(*this,previousHealth,bleed,weapon,result.fatal?&death:nullptr,kind);
     StorylandBulletImpact impact;
     impact.weapon=weapon;impact.player=true;
-    impact.canKnockDown=!missionEnvironment||missionEnvironment->playerCanBeShotInVehicle;
+    impact.canKnockDown=!meleeImpact&&(!missionEnvironment||missionEnvironment->playerCanBeShotInVehicle);
     impact.heading=missionEnvironment?missionEnvironment->heading+90.0f:0.0f;
     impact.speed=movementSpeed;impact.verticalSpeed=verticalSpeed;
     if(source)impact.sourceDirection={source->x-playerPosition.x,source->y-playerPosition.y,0};
-    if(kind==1&&storylandPlayerBulletReactionAllowed(*this)&&
+    if((kind==1||meleeImpact)&&storylandPlayerBulletReactionAllowed(*this)&&
         storylandBeginBulletReaction(*this,playerBulletReaction,direction,impact)) {
-        if(!playerBulletReaction.knockdown)
-            playerBulletReaction.nextAllowedAt=elapsed+storylandPlayerBulletReactionInterval(crime.vcs,weapon);
-        else {grounded=false;verticalSpeed=playerBulletReaction.fall.velocity[2];}
+        if(!playerBulletReaction.knockdown) {
+            if(!meleeImpact)playerBulletReaction.nextAllowedAt=elapsed+storylandPlayerBulletReactionInterval(crime.vcs,weapon);
+        } else {grounded=false;verticalSpeed=playerBulletReaction.fall.velocity[2];}
         playerMelee={};playerReaction.clearAction();playerCrouchPose={};
         movementSpeed=0;playerMoveBlend=0;playerStopVariant=-1;playerStopTime=0;
         storylandResetPlayerSprint(*this);
     }
-    if(storylandCriticalPlayerScreenBlood(extendedAndSaFeatures,crime.vcs,kind,bleed,
+    if(storylandCriticalPlayerScreenBlood(extendedAndSaFeatures||aeroLowScreenDroplets,
+        crime.vcs||aeroLowScreenDroplets,kind,bleed,
         previousHealth,health,maximumHealth(),piece)) {
         playerCameraBloodDroplets=std::min(1.0f,playerCameraBloodDroplets+0.60f);
         ++playerCameraBloodSerial;
@@ -5623,7 +7280,8 @@ bool StorylandPlayTestRuntime::inflictDamage(float amount,uint8_t kind,int32_t w
 void StorylandPlayTestRuntime::recordCloseExecutionBlood(const StorylandNativePoint& victim,
     uint8_t kind,bool headHit,bool localPlayer) {
     const std::array<float,3> impact{victim.x,victim.y,victim.z+1.1f};
-    if(!storylandCloseExecutionScreenBlood(extendedAndSaFeatures,crime.vcs,localPlayer,
+    if(!storylandCloseExecutionScreenBlood(extendedAndSaFeatures||aeroLowScreenDroplets,
+        crime.vcs||aeroLowScreenDroplets,localPlayer,
         kind,headHit,screenBloodView,{playerPosition.x,playerPosition.y,playerPosition.z},impact))return;
     if(missionEnvironment&&missionEnvironment->sphereOnScreen&&
         !missionEnvironment->sphereOnScreen(impact,.35f))return;
@@ -5652,8 +7310,19 @@ size_t storylandAmbientPedestrianTarget(const StorylandPlayTestRuntime& runtime,
         if(!entry.second.removeFromWorld)++scripted;
     const size_t occupied=scripted+1; // The player occupies a pool slot, but is not an ambient count.
     const size_t available=runtime.pedestrians.size()>occupied?runtime.pedestrians.size()-occupied:0;
-    if(population.vcs)return storylandVcsPedestrianTarget(population,world.pedDensityMultiplier,
-        world.weatherState.rain,scripted,available);
+    if(population.vcs) {
+        const size_t normal=storylandVcsPedestrianTarget(population,world.pedDensityMultiplier,
+            world.weatherState.rain,scripted,available);
+        const StorylandNativeZone* armyBase=nullptr;
+        if(world.zones) {
+            for(const auto& zone:world.zones->information)
+                if(zone.name=="ARMYBAS") {armyBase=&zone;break;}
+            if(!armyBase)armyBase=world.zones->named("ARMYB");
+        }
+        return storylandHalloweenPedestrianTarget(normal,available,
+            runtime.cheats.halloween&&storylandHalloweenControlAllowed(runtime)&&armyBase,true,
+            armyBase&&armyBase->contains(point));
+    }
     return storylandPopulationDensityTarget(population.available,population.values.pedestrians[0],
         world.pedDensityMultiplier,available);
 }
@@ -5715,7 +7384,7 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
     size_t protectedCount=0;
     for(size_t slot=0;slot<cars.size()&&slot<runtime.vehicles.size();++slot) {
         const auto& car=runtime.vehicles[slot];
-        if(car.serviceAutopilot||car.coopControlled||car.scriptHandle>=0||car.scriptHandle==StorylandVcsPoliceHelicopterHandle||car.generator>=0||car.savedGarage>=0||car.craneCarried||
+        if(car.serviceAutopilot||car.coopControlled||car.scriptHandle>=0||car.scriptHandle==StorylandVcsPoliceHelicopterHandle||car.scriptHandle==StorylandVcsAmbientHelicopterHandle||car.generator>=0||car.savedGarage>=0||car.craneCarried||
             int(slot)==runtime.occupiedVehicle||int(slot)==runtime.transitionVehicle)++protectedCount;
     }
     const size_t available=runtime.vehicles.size()>protectedCount?runtime.vehicles.size()-protectedCount:0;
@@ -5732,7 +7401,7 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
         bool replacement=false;
         for(size_t slot=0;slot<cars.size()&&slot<runtime.vehicles.size();++slot) {
             const auto& vehicle=runtime.vehicles[slot];
-            if(vehicle.serviceAutopilot||vehicle.coopControlled||vehicle.scriptHandle>=0||vehicle.scriptHandle==StorylandVcsPoliceHelicopterHandle||vehicle.generator>=0||vehicle.savedGarage>=0||vehicle.craneCarried||
+            if(vehicle.serviceAutopilot||vehicle.coopControlled||vehicle.scriptHandle>=0||vehicle.scriptHandle==StorylandVcsPoliceHelicopterHandle||vehicle.scriptHandle==StorylandVcsAmbientHelicopterHandle||vehicle.generator>=0||vehicle.savedGarage>=0||vehicle.craneCarried||
                 int(slot)==runtime.occupiedVehicle||int(slot)==runtime.transitionVehicle||
                 int(slot)==storylandRemoteVehicleSlot(runtime))continue;
             ++ambient;
@@ -5824,6 +7493,7 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
                 const auto& present=runtime.vehicles[other];
                 if(present.health>0&&present.hasDriver&&present.scriptHandle<0&&
                     present.scriptHandle!=StorylandVcsPoliceHelicopterHandle&&
+                    present.scriptHandle!=StorylandVcsAmbientHelicopterHandle&&
                     storylandLawEnforcementRole(storylandVehicleServiceRole(runtime,present)))++officersInCars;
             }
             if(officersInCars<responseBudget.cars) {
@@ -5966,7 +7636,7 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
         const bool boat=cars[index].water;
         const int32_t scriptHandle=runtime.vehicles[index].scriptHandle;
         const auto& live=runtime.vehicles[index];
-        if(scriptHandle<0&&scriptHandle!=StorylandVcsPoliceHelicopterHandle&&
+        if(scriptHandle<0&&scriptHandle!=StorylandVcsPoliceHelicopterHandle&&scriptHandle!=StorylandVcsAmbientHelicopterHandle&&
             live.generator<0&&live.savedGarage<0&&!live.craneCarried&&
             int(index)!=runtime.occupiedVehicle&&int(index)!=runtime.transitionVehicle) {
             if(boat)++waterCount;else ++roadCount;
@@ -5979,7 +7649,7 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
                 if(character.second.persistent&&character.second.alive&&character.second.vehicle==scriptHandle)missionOwned=true;
         }
         if(runtime.vehicles[index].serviceAutopilot||int(index)==runtime.occupiedVehicle||int(index)==runtime.transitionVehicle||
-            int(index)==storylandRemoteVehicleSlot(runtime)||scriptHandle==StorylandVcsPoliceHelicopterHandle||runtime.vehicles[index].generator>=0||
+            int(index)==storylandRemoteVehicleSlot(runtime)||scriptHandle==StorylandVcsPoliceHelicopterHandle||scriptHandle==StorylandVcsAmbientHelicopterHandle||runtime.vehicles[index].generator>=0||
             missionOwned||runtime.vehicles[index].savedGarage>=0||craneOwnsVehicle(runtime,runtime.vehicles[index]))continue;
         const bool onScreen=runtime.missionEnvironment&&runtime.missionEnvironment->sphereOnScreen&&
             runtime.missionEnvironment->sphereOnScreen({cars[index].position.x,cars[index].position.y,
@@ -5988,7 +7658,8 @@ void storylandRefreshPlayTestVehicles(StorylandPlayTestRuntime& runtime,const St
             distance(cars[index].position,focus);
         const bool expired=population.vcs?range>removalDistance:
             range>160.0f||(runtime.vehicles[index].stoppedSeconds>12.0f&&
-                !runtime.vehicles[index].waitingForSignal&&range>35.0f);
+                !runtime.vehicles[index].waitingForSignal&&
+                !runtime.vehicles[index].editorTrafficAhead&&range>35.0f);
         if(!onScreen&&(!std::isfinite(range)||expired)) {
             if(place(index,boat)&&scriptHandle>=0&&runtime.missionEnvironment) {
                 const auto found=runtime.missionEnvironment->missionVehicles.find(scriptHandle);
@@ -6046,7 +7717,11 @@ void storylandUpdateAmbientPatrols(StorylandPlayTestRuntime& runtime,
     const size_t count = std::min(actors.size(), runtime.pedestrians.size());
     for (size_t index = 0; index < count; ++index) {
         auto& ped = runtime.pedestrians[index];
-        ped.patrol.running = false;
+        if(ped.patrol.role==0) {
+            ped.patrol.running=false;
+            ped.patrol.waiting=false;
+            ped.patrol.seekNode=UINT32_MAX;
+        }
         if (storylandPatrolFaction(ped) < 0 || actors[index].vehicle || actors[index].water ||
             storylandPlayerReactionHoldsTarget(runtime.playerReaction,
                 StorylandReactionTargetKind::Ambient, int32_t(index), ped.stats.modelId)) ped.patrol.clear();
@@ -6105,6 +7780,32 @@ void storylandUpdateAmbientPatrols(StorylandPlayTestRuntime& runtime,
     }
 }
 
+struct StorylandHalloweenBaxterPool {
+    const StorylandNativeZone* base=nullptr;
+    size_t ambient=0;
+    size_t free=0;
+};
+
+static StorylandHalloweenBaxterPool storylandHalloweenBaxterPool(
+    const StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
+    const std::vector<StorylandNativeTrafficActor>& actors) {
+    StorylandHalloweenBaxterPool pool;
+    for(const auto& zone:world.zones.information)
+        if(zone.name=="ARMYBAS") {pool.base=&zone;break;}
+    if(!pool.base)pool.base=world.zones.named("ARMYB");
+    const size_t occupied=std::min(actors.size(),runtime.pedestrians.size());
+    pool.free=runtime.pedestrians.size()-occupied;
+    for(size_t index=0;index<occupied;++index) {
+        const auto& ped=runtime.pedestrians[index];
+        if(pool.base&&ped.scriptHandle<0&&ped.health>0&&ped.renderAlpha>0&&
+            pool.base->contains(actors[index].position))++pool.ambient;
+        if(ped.scriptHandle<0&&!ped.renderAlpha&&!ped.serviceVehicleIdentity&&
+            !ped.turfWarActorId&&int(index)!=runtime.targetedPed&&
+            !storylandIsLivingArmyPedestrian(ped,world.paths.vcs))++pool.free;
+    }
+    return pool;
+}
+
 void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
     const StorylandNativeWorld& world,std::vector<StorylandNativeTrafficActor>& pedestrians,
     const StorylandNativePoint& player,float cameraYaw) {
@@ -6115,19 +7816,66 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
     const auto population=storylandNativePopulationAt(*runtime.missionEnvironment,player,runtime.clockHour);
     if(!population.available)return;
     const size_t target=storylandAmbientPedestrianTarget(runtime,player);
-    size_t nearby=0,slot=SIZE_MAX;
+    const bool halloween=runtime.cheats.halloween&&storylandHalloweenControlAllowed(runtime);
+    StorylandHalloweenBaxterPool baxter;
+    if(paths.vcs&&halloween)baxter=storylandHalloweenBaxterPool(runtime,world,pedestrians);
+    const StorylandNativeZone* armyBase=baxter.base;
+    if(paths.vcs&&!armyBase) {
+        for(const auto& zone:world.zones.information)
+            if(zone.name=="ARMYBAS") {armyBase=&zone;break;}
+        if(!armyBase)armyBase=world.zones.named("ARMYB");
+    }
+    const bool playerInBaxter=halloween&&armyBase&&armyBase->contains(player);
+    std::array<bool,9> availableGangs{};
+    if(halloween)for(size_t gang=0;gang<availableGangs.size();++gang) {
+        if(paths.vcs&&gang==size_t(StorylandFortBaxterRetailResponse::GangId))continue;
+        for(int32_t model:runtime.missionEnvironment->gangs[gang].pedModels)
+            if(model>0&&std::any_of(runtime.pedestrianModelStats.begin(),runtime.pedestrianModelStats.end(),
+                [model](const auto& stats){return stats.valid&&stats.modelId==uint32_t(model);}))
+                availableGangs[gang]=true;
+    }
+    const bool policeAvailable=halloween&&std::any_of(runtime.pedestrianModelStats.begin(),
+        runtime.pedestrianModelStats.end(),[&](const auto& stats){
+            const size_t index=size_t(&stats-runtime.pedestrianModelStats.data());
+            return stats.valid&&(paths.vcs?index<runtime.pedestrianModelRoles.size()&&
+                runtime.pedestrianModelRoles[index]==StorylandServiceRole::Police:stats.pedType==6);
+        });
+    size_t nearby=0,nearbyGangs=0,nearbyPolice=0,slot=SIZE_MAX,populationReplacement=SIZE_MAX;
     for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index) {
         const auto& ped=runtime.pedestrians[index];
         const float range=distance(pedestrians[index].position,player);
-        if(ped.scriptHandle<0&&!ped.serviceVehicleIdentity&&ped.renderAlpha>0&&range<115.0f)++nearby;
+        // Keep the base population from consuming the public-street target
+        // when Victor crosses the gate, and vice versa.
+        const bool samePopulationArea=!halloween||!armyBase||
+            armyBase->contains(pedestrians[index].position)==playerInBaxter;
+        if(samePopulationArea&&ped.scriptHandle<0&&!ped.serviceVehicleIdentity&&ped.renderAlpha>0&&range<115.0f)++nearby;
+        if(samePopulationArea&&halloween&&ped.health>0&&ped.renderAlpha>0&&!ped.populationFadeOut&&range<115.0f&&
+            storylandHalloweenStreetGang(paths.vcs,ped,ped.zombie.active?ped.zombie.originalStats:ped.stats))
+            ++nearbyGangs;
+        if(samePopulationArea&&halloween&&ped.health>0&&ped.renderAlpha>0&&!ped.populationFadeOut&&range<115.0f&&
+            ped.scriptHandle<0&&!ped.serviceVehicleIdentity&&ped.isPolice(paths.vcs))++nearbyPolice;
         const bool onScreen=runtime.missionEnvironment->sphereOnScreen&&
             runtime.missionEnvironment->sphereOnScreen({pedestrians[index].position.x,pedestrians[index].position.y,
                 pedestrians[index].position.z+.9f},.9f);
         if(ped.scriptHandle<0&&!ped.serviceVehicleIdentity&&ped.turfWarActorId==0&&int(index)!=runtime.targetedPed&&
+            !storylandIsLivingArmyPedestrian(ped,paths.vcs)&&
             (ped.renderAlpha==0||(!ped.policePursuing&&!ped.hostile&&!storylandIsAdditionalFortBaxterPatrol(ped)&&
                 range>120.0f&&!onScreen)))slot=index;
+        const float angle=std::atan2(pedestrians[index].position.y-player.y,
+            pedestrians[index].position.x-player.x)/radians;
+        const bool ahead=std::fabs(std::remainder(angle-cameraYaw,360.0f))<100.0f;
+        if(samePopulationArea&&halloween&&!onScreen&&!ahead&&range>40.0f&&range<115.0f&&ped.health>0&&ped.renderAlpha>0&&
+            !ped.populationFadeOut&&!ped.hostile&&!ped.fleeActive&&!ped.zombie.active&&
+            !ped.serviceVehicleIdentity&&!ped.turfWarActorId&&int(index)!=runtime.targetedPed&&
+            storylandHalloweenCivilian(ped,ped.stats))populationReplacement=index;
     }
-    if(nearby>=target)return;
+    const bool replenishGangs=halloween&&target>=6&&nearbyGangs<std::max(size_t(1),target/6)&&
+        std::any_of(availableGangs.begin(),availableGangs.end(),[](bool available){return available;});
+    const bool replenishPolice=policeAvailable&&target>=6&&nearbyPolice<std::max(size_t(1),target/8);
+    const bool forcePolice=nearby>=target&&replenishPolice&&populationReplacement!=SIZE_MAX;
+    const bool forceGang=nearby>=target&&!forcePolice&&replenishGangs&&populationReplacement!=SIZE_MAX;
+    if(nearby>=target&&!forceGang&&!forcePolice)return;
+    if(forceGang||forcePolice)slot=populationReplacement;
     if(slot==SIZE_MAX&&pedestrians.size()<runtime.pedestrians.size())slot=pedestrians.size();
     if(slot==SIZE_MAX)return;
     const auto random=[&] {return storylandNativeRandom(runtime.populationRandom);};
@@ -6135,13 +7883,6 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         return paths.vcs?storylandNativeRandomRange(runtime.populationRandom,limit):random()%limit;
     };
     const auto candidates=storylandCreateNativeTraffic(paths,player,false,runtime.pedestrians.size(),40.0f,100.0f);
-    const StorylandNativeZone* armyBase=nullptr;
-    if(paths.vcs) {
-        for(const auto& zone:world.zones.information)
-            if(zone.name=="ARMYBAS") {armyBase=&zone;break;}
-        if(!armyBase)armyBase=world.zones.named("ARMYB");
-    }
-
     // Choose the population table and PEDGRP for the actual spawn point. The
     // player's zone can be Fort Baxter while the candidate is on a public
     // pavement on the opposite side of the base wall.
@@ -6150,8 +7891,16 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         const auto localPopulation=storylandNativePopulationAt(*runtime.missionEnvironment,
             position,runtime.clockHour);
         if(!localPopulation.available)return false;
-        int kind=storylandPopulationKind(localPopulation,false,random());
-        if(paths.vcs&&runtime.extendedAndSaFeatures&&runtime.extendedGangSlotAt&&kind>=0&&kind<9) {
+        const uint32_t choice=random();
+        const int ordinaryKind=storylandPopulationKind(localPopulation,false,choice);
+        int kind=ordinaryKind;
+        if(halloween)kind=forceGang?
+            storylandHalloweenGangKind(localPopulation.values.pedestrians,availableGangs,choice):
+            forcePolice?9:storylandHalloweenPopulationKind(localPopulation.values.pedestrians,availableGangs,choice);
+        if(halloween&&kind==9&&!policeAvailable)kind=-1;
+        const bool halloweenBase=runtime.cheats.halloween&&paths.vcs&&armyBase&&armyBase->contains(position);
+        if(halloweenBase)kind=StorylandFortBaxterRetailResponse::GangId;
+        if(!halloweenBase&&paths.vcs&&runtime.extendedAndSaFeatures&&runtime.extendedGangSlotAt&&kind>=0&&kind<9) {
             const int32_t replacement=runtime.extendedGangSlotAt(position,kind);
             if((replacement>=0&&replacement<9)||
                 (replacement==StorylandExtendedHaitianGang::populationKind&&runtime.extendedHaitianGang.available))
@@ -6159,6 +7908,8 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         }
         if(!storylandArmyPopulationPositionAllowed(paths.vcs,kind,armyBase,position))
             kind=-1;
+        if(!storylandPedestrianPopulationPositionAllowed(paths.vcs,runtime.cheats.halloween,kind,armyBase,position))
+            return false;
 
         const auto& mission=*runtime.missionEnvironment;
         const bool customGang=paths.vcs&&runtime.extendedAndSaFeatures&&
@@ -6213,33 +7964,22 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         }
         if(models.empty())return false;
 
-        std::vector<size_t> nearbyModels;
-        nearbyModels.reserve(pedestrians.size());
-        for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index) {
-            if(index==slot||runtime.pedestrians[index].renderAlpha==0||
-                runtime.pedestrians[index].health<=0)continue;
-            if(std::hypot(pedestrians[index].position.x-position.x,
-                          pedestrians[index].position.y-position.y)<70.0f)
-                nearbyModels.push_back(runtime.pedestrians[index].model);
-        }
+        const auto presentModels=storylandPresentPedestrianModels(runtime,pedestrians.size(),slot);
         size_t selected=SIZE_MAX;
         if(paths.vcs&&kind<0) {
-            std::vector<uint32_t> nearbyModelIds;
-            nearbyModelIds.reserve(pedestrians.size());
-            for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index) {
-                const auto& existing=runtime.pedestrians[index];
-                if(index!=slot&&existing.renderAlpha>0&&existing.health>0&&
-                    existing.stats.valid&&distance(pedestrians[index].position,player)<115.0f)
-                    nearbyModelIds.push_back(existing.stats.modelId);
-            }
             selected=storylandChooseVcsAmbientCivilian(
                 runtime.lcsPedestrianGroups[localPopulation.values.pedestrianGroup],
-                runtime.pedestrianModelStats,runtime.pedestrianModelRoles,nearbyModelIds,random());
-        } else selected=storylandSelectVariedPedestrianModel(models,nearbyModels,random());
+                runtime.pedestrianModelStats,runtime.pedestrianModelRoles,presentModels,random());
+        } else {
+            const auto occurrences=storylandResidentPedestrianOccurrences(runtime.pedestrianModelStats,presentModels);
+            selected=storylandSelectVariedPedestrianModel(models,occurrences,random(),
+                storylandAmbientPedestrianModelLimit(paths.vcs,kind));
+        }
         if(selected==SIZE_MAX)return false;
         spawned={};
         spawned.model=selected;
         spawned.stats=runtime.pedestrianModelStats[selected];
+        spawned.halloweenPopulationSpawn=halloween&&kind>=0&&(forceGang||forcePolice||kind!=ordinaryKind);
         if(nativeGang||customGang) {
             spawned.stats.pedType=customGang?StorylandExtendedHaitianGang::pedestrianType:7+kind;
             spawned.extendedGangIdentity=customGang?StorylandExtendedHaitianGang::populationKind:-1;
@@ -6269,6 +8009,9 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         return true;
     };
     for(auto candidate:candidates) {
+        const bool candidateInBaxter=armyBase&&armyBase->contains(candidate.position);
+        if(!storylandHalloweenBaxterSpawnAllowed(halloween&&paths.vcs,playerInBaxter,candidateInBaxter,
+            baxter.ambient,target,baxter.free,runtime.pedestrians.size()))continue;
         const float angle=std::atan2(candidate.position.y-player.y,candidate.position.x-player.x)/radians;
         if(std::fabs(std::remainder(angle-cameraYaw,360.0f))<100.0f&&
             storylandTraceNativeSegment(world,{player.x,player.y,player.z+1},
@@ -6293,7 +8036,9 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
         std::array<StorylandNativeTrafficActor,3> squadActors{candidate,candidate,candidate};
         std::array<StorylandRuntimePed,3> squadPeds{spawned,spawned,spawned};
         bool squad = paths.vcs && storylandPatrolFaction(spawned) >= 0 && nearby + 3 <= target &&
-            !runtime.missionEnvironment->introMissionProtected;
+            !runtime.missionEnvironment->introMissionProtected &&
+            storylandHalloweenBaxterSpawnAllowed(halloween,playerInBaxter,candidateInBaxter,
+                baxter.ambient,target,baxter.free,runtime.pedestrians.size(),3);
         size_t appendSlot = pedestrians.size() + (slot == pedestrians.size() ? 1 : 0);
         for (size_t role = 1; role < 3 && squad; ++role) {
             if (appendSlot < runtime.pedestrians.size()) squadSlots[role] = appendSlot++;
@@ -6302,6 +8047,7 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
                     const auto& ped = runtime.pedestrians[other];
                     if (other == slot || other == squadSlots[1] || ped.scriptHandle >= 0 ||
                         ped.serviceVehicleIdentity || ped.turfWarActorId || int(other) == runtime.targetedPed ||
+                        storylandIsLivingArmyPedestrian(ped,paths.vcs) ||
                         ped.renderAlpha != 0) continue;
                     squadSlots[role] = other; break;
                 }
@@ -6319,6 +8065,11 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
             const float floor = storylandTraceNativeGround(world,high,low,followerSurface,&normal);
             if (floor >= 1 || floor < 0 || !std::isfinite(floor) || normal.z < .65f) { squad=false; break; }
             follower.position.z = high.z + (low.z-high.z)*floor;
+            if(!storylandPedestrianPopulationPositionAllowed(paths.vcs,runtime.cheats.halloween,
+                spawned.fortBaxterSoldier?StorylandFortBaxterRetailResponse::GangId:
+                    storylandPatrolFaction(spawned),armyBase,follower.position)) {
+                squad=false;break;
+            }
             if (std::fabs(follower.position.z-candidate.position.z)>1 ||
                 !storylandNativeBodyClear(world,follower.position,storylandNativeCharacterBody()) ||
                 storylandTraceNativeSegment(world,{candidate.position.x,candidate.position.y,candidate.position.z+1},
@@ -6345,16 +8096,21 @@ void storylandRefreshLcsPedestrians(StorylandPlayTestRuntime& runtime,const Stor
             auto& member = squadPeds[role];
             member.patrol.spacingRandom = variation;
             const int kind=storylandPatrolFaction(spawned);
-            if(kind>=0&&kind<9) {
-                const auto& group=runtime.missionEnvironment->gangs[size_t(kind)];
-                const int32_t model=group.pedModels[role%2];
+            const auto& gangModels=kind>=0&&kind<9?runtime.missionEnvironment->gangs[size_t(kind)].pedModels:
+                runtime.extendedHaitianGang.pedModels;
+            std::vector<size_t> choices;
+            for(int32_t model:gangModels)
                 for(size_t resident=0;resident<runtime.pedestrianModelStats.size();++resident)
-                    if(runtime.pedestrianModelStats[resident].valid&&
-                        int32_t(runtime.pedestrianModelStats[resident].modelId)==model) {
-                        member.model=resident;member.stats=runtime.pedestrianModelStats[resident];
-                        member.stats.pedType=spawned.stats.pedType;break;
-                    }
-            }
+                    if(model>0&&runtime.pedestrianModelStats[resident].valid&&
+                        runtime.pedestrianModelStats[resident].modelId==uint32_t(model))choices.push_back(resident);
+            auto present=storylandPresentPedestrianModels(runtime,pedestrians.size(),slot);
+            for(size_t previous=0;previous<role;++previous)present.push_back(squadPeds[previous].stats.modelId);
+            const auto occurrences=storylandResidentPedestrianOccurrences(runtime.pedestrianModelStats,present);
+            const size_t selected=storylandSelectVariedPedestrianModel(choices,occurrences,random(),
+                storylandAmbientPedestrianModelLimit(paths.vcs,kind));
+            if(selected==SIZE_MAX) {squad=false;break;}
+            member.model=selected;member.stats=runtime.pedestrianModelStats[selected];
+            member.stats.pedType=spawned.stats.pedType;
         }
         if (squad) {
             const uint64_t group=storylandAllocatePatrolGroup(runtime);
@@ -6434,7 +8190,7 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
     namespace H=StorylandVcsHelicopter;
     const auto& definition=vehicle.nativeDefinition;
     const auto fail=[&](const char* reason) {
-        error="Native VCS player helicopter "+std::to_string(definition.modelId)+": "+reason;
+        error="Player helicopter "+std::to_string(definition.modelId)+": "+reason;
         return false;
     };
     if(!runtime.missionEnvironment||!definition.hasNativeHandling||
@@ -6443,9 +8199,9 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
     auto& environment=*runtime.missionEnvironment;
     const float nativeStep=environment.nativeScriptTimeStep;
     if(!std::isfinite(nativeStep)||nativeStep<0||!std::isfinite(seconds)||seconds<0)
-        return fail("nonfinite or negative physical time step");
+        return fail("the elapsed time is invalid or less than zero");
     if(!std::isfinite(vehicle.rotorSpeed)||!std::isfinite(vehicle.rotorAngle)||
-        !std::isfinite(vehicle.health))return fail("nonfinite rotor or health state");
+        !std::isfinite(vehicle.health))return fail("the rotor speed or vehicle health is invalid");
     if(nativeStep==0||vehicle.positionFrozen)return true;
     const float physicalSeconds=nativeStep/StorylandNativePhysicsRate;
     const auto matrix=storylandVehicleMatrixProduct(storylandVehicleMeshFrame(definition,
@@ -6453,7 +8209,7 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
         vehicle.suspension,vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch),
         definition.previewRoot);
     if(!std::all_of(matrix.begin(),matrix.end(),[](float value){return std::isfinite(value);}))
-        return fail("original entity frame is nonfinite");
+        return fail("the vehicle position or rotation is invalid");
     const H::Frame frame{{matrix[0],matrix[1],matrix[2]},
         {matrix[4],matrix[5],matrix[6]},{matrix[8],matrix[9],matrix[10]}};
     const float angle=actor.yaw*radians,c=std::cos(angle),s=std::sin(angle);
@@ -6494,7 +8250,7 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
             definition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f),
             {runtime.windVelocity.x,runtime.windVelocity.y,runtime.windVelocity.z},
             missionCreated,matrix[14],input,powered?nativeStep:0,state))
-        return fail("native mode-6 inputs or force result are invalid");
+        return fail("the flight controls or calculated forces are invalid (mode 6)");
 
     const auto previous=actor;
     const float previousSpeed=vehicle.speed;
@@ -6517,7 +8273,7 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
     if(vehicle.collisionEnabled) {
         const auto movement=storylandMoveNativeBody(world,previous.position,actor.position,
             vehicleBody(vehicle,actor.yaw));
-        resolveVehicleBodyMovement(vehicle,actor,previous.position,movement);
+        resolveVehicleBodyMovement(vehicle,actor,previous.position,movement,physicalSeconds);
         if(movement.contact.valid&&movement.contact.normal.z>.35f&&vehicle.verticalSpeed<=0) {
             vehicle.suspensionVelocity=vehicle.verticalSpeed;
             vehicle.verticalSpeed=0;
@@ -6530,7 +8286,7 @@ static bool storylandAdvanceVcsPlayerHelicopter(StorylandPlayTestRuntime& runtim
     return true;
 }
 
-#include "src/re/reVCS/vehicles/storyland_vcs_hovercraft_runtime.inl"
+#include "src/re/reVCS/vehicles/HovercraftRuntime.inl"
 
 bool storylandAdvanceVehicleFlight(StorylandPlayTestRuntime& runtime,
     StorylandRuntimeVehicle& vehicle, StorylandNativeTrafficActor& actor,
@@ -6538,7 +8294,7 @@ bool storylandAdvanceVehicleFlight(StorylandPlayTestRuntime& runtime,
     const auto& definition = vehicle.nativeDefinition;
     if (definition.domain != StorylandVehicleDomain::Air || !definition.hasNativeFlyingHandling) return false;
     const bool helicopter = definition.vcsModelLayout ? definition.nativeType == 4 :
-        (definition.handlingFlags & 0x000F0000u) == 0x00020000u;
+        definition.appearanceClass() == 3;
     const auto& profile = definition.flyingHandling;
     const bool policeHelicopter = definition.vcsModelLayout && definition.nativeType == 4 &&
         definition.modelId == 261 && vehicle.scriptHandle == StorylandVcsPoliceHelicopterHandle &&
@@ -6548,7 +8304,13 @@ bool storylandAdvanceVehicleFlight(StorylandPlayTestRuntime& runtime,
     StorylandMissionEnvironment::VehicleScriptState policeTask;
     const StorylandMissionEnvironment::VehicleScriptState* flightTask = nullptr;
     if (navigating && runtime.missionEnvironment) {
-        if (policeHelicopter) {
+        if (vehicle.ambientHelicopter && vehicle.scriptHandle==StorylandVcsAmbientHelicopterHandle) {
+            policeTask.targetX=vehicle.ambientHelicopterTarget[0];
+            policeTask.targetY=vehicle.ambientHelicopterTarget[1];
+            policeTask.targetZ=vehicle.ambientHelicopterTarget[2];
+            policeTask.cruiseSpeed=24.0f;
+            flightTask=&policeTask;
+        } else if (policeHelicopter) {
             auto target = StorylandNativePoint{runtime.playerPosition.x, runtime.playerPosition.y,
                 runtime.playerPosition.z + 50};
             if (vehicle.aiMission == 30) {
@@ -6596,7 +8358,7 @@ bool storylandAdvanceVehicleFlight(StorylandPlayTestRuntime& runtime,
         if(storylandVcsHelicopterTargetOrigin(definition,
             {actor.position.x,actor.position.y,actor.position.z},actor.yaw,vehicle.suspension,
             vehicle.bodyRoll-vehicle.roadRoll,vehicle.bodyPitch+vehicle.roadPitch,nativeDestination,origin))return true;
-        runtime.vehiclePhysicsError="Native VCS helicopter destination requires a finite decoded entity frame.";
+        runtime.vehiclePhysicsError="The helicopter needs a valid position and rotation before a destination can be set.";
         return false;
     };
     float desiredRoll = 0;
@@ -6617,12 +8379,21 @@ bool storylandAdvanceVehicleFlight(StorylandPlayTestRuntime& runtime,
             const float dz = task.targetZ - origin[2];
             const float horizontal = std::hypot(dx, dy);
             const float wantedSpeed = std::max(0.0f, task.cruiseSpeed);
-            const float targetSpeed = helicopter ? std::min(wantedSpeed, horizontal) : wantedSpeed;
+            float targetSpeed = helicopter ? std::min(wantedSpeed, horizontal) : wantedSpeed;
             const float acceleration = std::max(.1f, profile[0] * 20 / vehicle.massMultiplier);
-            vehicle.speed = approach(vehicle.speed, targetSpeed, acceleration * seconds);
             float desiredYaw = horizontal > .1f ? std::atan2(dy, dx) / radians : actor.yaw;
             if (helicopter && vehicle.heliOrientation >= 0) desiredYaw = vehicle.heliOrientation / radians + 180;
             const float yawError = std::remainder(desiredYaw - actor.yaw, 360.0f);
+            if (policeHelicopter && vehicle.aiMission == 27) {
+                // Turn toward the target and brake before reaching it. Without
+                // this, forward thrust carries the helicopter into a wide
+                // orbit outside its gunner's horizontal range.
+                const float alignment = std::max(0.0f, std::cos(yawError * radians));
+                const float distanceToSlow = std::max(0.0f, horizontal - 5.0f);
+                targetSpeed = std::min(targetSpeed, std::sqrt(2.0f * acceleration * distanceToSlow));
+                targetSpeed *= alignment;
+            }
+            vehicle.speed = approach(vehicle.speed, targetSpeed, acceleration * seconds);
             const float turnRate = std::clamp(std::fabs(profile[2]) * 50000 / vehicle.turnMassMultiplier, 5.0f, 90.0f);
             const float turn = std::clamp(yawError, -turnRate * seconds, turnRate * seconds);
             actor.yaw += turn;
@@ -6729,7 +8500,7 @@ void storylandUpdateScriptVehicleSystems(StorylandPlayTestRuntime& runtime,
     }
     for(auto& car:runtime.vehicles) {car.pendingContactSlot=-1;car.pendingBodyImpact=false;}
     std::sort(detonate.begin(),detonate.end());detonate.erase(std::unique(detonate.begin(),detonate.end()),detonate.end());
-    for(int32_t handle:detonate) {std::string error;storylandExplodeScriptVehicle(world,handle,error);}
+    for(int32_t handle:detonate) {std::string error;storylandExplodeScriptVehicle(world,handle,error,runtime.crime.vcs);}
     std::vector<int32_t> remoteBombServices;
     for(const auto& garage:world.garages)
         if(garage.type==4&&garage.serviceUntil&&garage.serviceVehicle>=0)
@@ -6773,6 +8544,7 @@ void storylandUpdateScriptVehicleSystems(StorylandPlayTestRuntime& runtime,
         if(scripted.deleted) {vehicle.visible=false;vehicle.collisionEnabled=false;vehicle.health=0;}
         if(scripted.movedByScript) {
             actor.position={scripted.x,scripted.y,scripted.z};
+            vehicle.nativeVerticalDrift=0;
             vehicle.pedestrianSweep={};
             vehicle.wheelContactHistoryValid={};
             vehicle.wheelContactTimers={};
@@ -6788,6 +8560,8 @@ static void advanceMissionCharacterGravity(StorylandPlayTestRuntime& runtime,
     for(auto& entry:environment.missionCharacters) {
         auto& character=entry.second;
         auto& state=runtime.missionCombat[entry.first];
+        if(character.psychicControlled||state.psychicControlled||state.ragdoll.active||
+            (state.ragdoll.requested&&!state.ragdoll.failed))continue;
         const auto task=environment.characterVehicleTasks.find(entry.first);
         const bool vehicleAnimation=task!=environment.characterVehicleTasks.end()&&task->second.animating;
         const bool vehicleFall=environment.vcsPedFalls.count(entry.first)!=0;
@@ -6825,10 +8599,12 @@ static void advanceMissionCharacterGravity(StorylandPlayTestRuntime& runtime,
         // transforms. Free characters use the same feet/body convention and
         // swept collision as the player; a dismount is not an instant Z snap.
         float waterHeight=0;
+        const bool swimming=deepCharacterWater(world,{character.x,character.y,character.z},waterHeight);
+        if(swimming&&!state.water.active)state.water.verticalSpeed=state.verticalSpeed;
         if(!character.alive||character.health<=0||character.removeFromWorld||
             character.vehicle>=0||character.attached||character.positionFrozen||
             !character.loadCollision||!character.collisionEnabled||vehicleAnimation||scriptedAnimation||environment.cutscene.playing||
-            deepCharacterWater(world,{character.x,character.y,character.z},waterHeight)) {
+            swimming) {
             state.verticalSpeed=0;state.grounded=false;state.gravityPositionValid=false;
             state.airborneTime=state.landingTime=0;
             state.fall={};
@@ -6931,8 +8707,11 @@ void storylandUpdateVehicleWheelContactPose(StorylandRuntimeVehicle& vehicle,
         const auto& wheel=definition.wheels[index];
         const size_t tyre=storylandVehicleTyreIndex(definition.twoWheels(),wheel.front,
             wheel.previewPivot[0]<definition.previewRoot[12]);
+        if(vehicle.tyreStatus[tyre]==StorylandVehicleTyres::Missing)continue;
         const float steer=StorylandVcsRetailQuirks::wheelSteerDegrees(definition.vcsModelLayout,
-            definition.handlingFlags,wheel.front,vehicle.steeringAngle,vehicle.handbrake);
+            definition.handlingFlags,wheel.front,vehicle.steeringAngle,vehicle.handbrake)+
+            StorylandVehicleTyres::steeringWobble(definition.twoWheels(),wheel.front,
+                vehicle.tyreStatus[tyre],wheel.front?vehicle.wheelRotation:vehicle.rearWheelRotation);
         vehicle.wheelPositions[index]=storylandWheelPlaneCorrection(wheel,wheels[physical].radius,
             vehicle.wheelPositions[index],pose,
             {contactPoint.x,contactPoint.y,contactPoint.z},
@@ -6988,6 +8767,7 @@ bool storylandPlaceVcsTrafficVehicle(StorylandRuntimeVehicle& vehicle,
     vehicle.bodyPitch=pose.pitch;vehicle.bodyRoll=pose.roll;
     vehicle.roadPitch=0;vehicle.roadRoll=0;
     vehicle.grounded=true;vehicle.verticalSpeed=0;vehicle.suspensionVelocity=0;
+    vehicle.nativeVerticalDrift=0;
     vehicle.contactsValid=false;vehicle.suspensionAnchorValid=false;
     vehicle.vcsTrafficRail={placement.upward,0,0};
     return true;
@@ -7046,6 +8826,7 @@ bool storylandUpdateVcsTrafficSurface(StorylandRuntimeVehicle& vehicle,
     actor.groundOffset+=pose.position[2]-actor.position.z;
     actor.position.z=pose.position[2];
     vehicle.suspension=0;vehicle.suspensionVelocity=0;vehicle.verticalSpeed=0;
+    vehicle.nativeVerticalDrift=0;
     vehicle.bodyPitch=pose.pitch;vehicle.bodyRoll=pose.roll;
     vehicle.roadPitch=0;vehicle.roadRoll=0;
     vehicle.springPitchVelocity=0;vehicle.springRollVelocity=0;
@@ -7091,30 +8872,74 @@ bool storylandPlaceParkedRoadVehicle(StorylandRuntimeVehicle& vehicle,
     actor=candidate;
     vehicle.roadPitch=body.pitch;vehicle.roadRoll=-body.roll;
     vehicle.grounded=true;vehicle.verticalSpeed=0;
+    vehicle.nativeVerticalDrift=0;
     vehicle.suspensionAnchorValid=false;
     return true;
 }
 
 static bool storylandFallenRecoveryDestination(StorylandPlayTestRuntime& runtime,
     const StorylandNativePaths& paths,const StorylandNativeWorld& world,
-    const StorylandNativePoint& from,bool vehicle,StorylandNativePoint& destination,uint32_t& node) {
+    const StorylandNativePoint& from,bool vehicle,const StorylandNativeBody& body,
+    StorylandNativePoint& destination,uint32_t& node,bool settleOnGround=false) {
     const auto* environment=runtime.missionEnvironment;
     const auto* marked=environment&&paths.vcs?&environment->pathSearchMarkedNodes[vehicle?0:1]:nullptr;
-    node=storylandFindNativeFallenNode(paths,from,vehicle,marked);
-    if(node>=paths.nodes.size())return false;
-    destination=paths.nodes[node].position;destination.z+=vehicle?3.0f:2.0f;
-    if(environment) {
-        const std::array<float,3> point{destination.x,destination.y,destination.z};
-        std::string error;
-        if(environment->requestCollision&&!environment->requestCollision(point,error))return false;
-        if(environment->loadSceneCollision&&!environment->loadSceneCollision(point,error))return false;
+    const float lift=vehicle?3.0f:2.0f;
+    const auto supported=[&](const StorylandNativePoint& top,const StorylandNativePoint& bottom,
+        StorylandNativePoint& target) {
+        if(environment) {
+            const std::array<float,3> point{top.x,top.y,top.z};
+            std::string error;
+            if(environment->requestCollision&&!environment->requestCollision(point,error))return false;
+            if(environment->loadSceneCollision&&!environment->loadSceneCollision(point,error))return false;
+        }
+        const float fraction=storylandTraceNativeMapGround(world,top,bottom);
+        if(!std::isfinite(fraction)||fraction<0||fraction>=1)return false;
+        const float ground=top.z+(bottom.z-top.z)*fraction;
+        float water=0;
+        if(storylandNativeWaterHeight(world,top.x,top.y,water)&&water>ground+.05f)return false;
+        target={top.x,top.y,ground+(settleOnGround?0.0f:lift)};
+        if(storylandNativeBodyClear(world,target,body))return true;
+        target.z=ground;
+        return storylandNativeBodyClear(world,target,body);
+    };
+    std::set<uint32_t> rejected;
+    for(unsigned attempt=0;attempt<8;++attempt) {
+        node=storylandFindNativeFallenNode(paths,from,vehicle,marked,&rejected);
+        if(node>=paths.nodes.size())break;
+        const auto& position=paths.nodes[node].position;
+        if(supported({position.x,position.y,position.z+lift},
+            {position.x,position.y,position.z-6.0f},destination))return true;
+        rejected.insert(node);
     }
-    const StorylandNativePoint bottom{destination.x,destination.y,paths.nodes[node].position.z-6.0f};
-    return storylandTraceNativeMapGround(world,destination,bottom)<1;
+    node=UINT32_MAX;
+    if(!std::isfinite(from.x)||!std::isfinite(from.y))return false;
+    // A partial map may have collision but no pedestrian path at this location.
+    return supported({from.x,from.y,1000.0f},{from.x,from.y,paths.vcs?-250.0f:-100.0f},destination);
+}
+static void storylandResetFallenActorRoute(const StorylandNativePaths& paths,
+    StorylandNativeTrafficActor& actor,const StorylandNativePoint& destination,uint32_t node) {
+    actor.position=destination;actor.node=node;actor.nextNode=node;
+    actor.previousNode=UINT32_MAX;actor.distance=0;actor.blockedSeconds=0;
+    actor.groundOffset=node<paths.nodes.size()?destination.z-paths.nodes[node].position.z:0;
+    actor.crossingCommitted=false;actor.water=false;
+    actor.destinationRoute.clear();actor.destinationRouteCursor=0;
+    actor.destinationRouteValid=false;actor.destinationRouteFinished=false;
+    actor.destinationRetryAfter=0;
+    if(!actor.vehicle)storylandRejoinPedestrianRoute(paths,actor);
+}
+static void storylandResetRecoveredPedMotion(StorylandRuntimePed& ped) {
+    ped.water={};ped.bulletReaction={};ped.vehicleContact={};ped.contact.clear();
+    ped.nativeRootValid=false;ped.headValid=false;ped.torsoValid=false;ped.weaponMuzzleValid=false;
+    ped.combatSpeed=0;ped.melee={};ped.ranged={};
+    ped.lawSeekNode=UINT32_MAX;ped.lawBlockedNode=UINT32_MAX;ped.lawSeekBlockedSeconds=0;
+    ped.lawCover={};ped.lawCoverDuck=false;
+    ped.fleeLastNode=UINT32_MAX;ped.fleeNextNode=UINT32_MAX;ped.fleeRouteTime=0;
+    ped.patrol.seekNode=UINT32_MAX;ped.patrol.blockedSeconds=0;
+    ped.patrol.running=false;ped.patrol.waiting=false;
 }
 static void storylandRemapFallenSlot(int& reference,size_t removed) {
     if(reference==int(removed))reference=-1;
-    else if(reference>int(removed))--reference;
+    else if(reference>int(removed)&&reference!=INT32_MAX)--reference;
 }
 static void storylandRemoveFallenPed(StorylandPlayTestRuntime& runtime,
     std::vector<StorylandNativeTrafficActor>& actors,size_t slot) {
@@ -7133,11 +8958,14 @@ static void storylandRemoveFallenPed(StorylandPlayTestRuntime& runtime,
         if(reference==int(slot))reference=INT32_MAX;
         else if(reference>int(slot)&&size_t(reference)<runtime.pedestrians.size())--reference;
     };
-    for(auto& ped:runtime.pedestrians)storylandRemapFallenSlot(ped.melee.target,slot);
-    for(auto& state:runtime.missionCombat)storylandRemapFallenSlot(state.second.melee.target,slot);
+    for(auto& ped:runtime.pedestrians) {
+        storylandRemapFallenSlot(ped.melee.target,slot);
+        storylandRemapFallenSlot(ped.halloweenTarget,slot);
+    }
     for(auto& effect:runtime.effects)owner(effect.owner);
     for(auto& effect:runtime.worldEffects)owner(effect.owner);
     for(auto& projectile:runtime.projectiles)owner(projectile.owner);
+    runtime.movementPedestrians.clear();
 }
 static void storylandRemoveFallenCar(StorylandPlayTestRuntime& runtime,
     std::vector<StorylandNativeTrafficActor>& actors,size_t slot) {
@@ -7153,17 +8981,36 @@ static void storylandRemoveFallenCar(StorylandPlayTestRuntime& runtime,
     for(size_t index=slot;index<actors.size();++index)runtime.vehicles[index]=std::move(runtime.vehicles[index+1]);
     runtime.vehicles[actors.size()]={};
     storylandRemapFallenSlot(runtime.occupiedVehicle,slot);
+    storylandRemapFallenSlot(runtime.exitSeparationVehicleSlot,slot);
+    if(runtime.exitSeparationVehicleSlot<0)runtime.exitSeparationVehicleIdentity=0;
+    storylandRemapFallenSlot(runtime.coopRemoteVehicle,slot);
     storylandRemapFallenSlot(runtime.pendingBikeImpactVehicle,slot);
     if(runtime.pendingBikeImpactVehicle<0)runtime.pendingBikeImpact={};
     storylandRemapFallenSlot(runtime.transitionVehicle,slot);
     storylandRemapFallenSlot(runtime.playerReaction.evadingVehicle.slot,slot);
+    for(auto& ped:runtime.pedestrians) {
+        storylandRemapFallenSlot(ped.lawCover.vehicle,slot);
+        if(ped.lawCover.vehicle<0)ped.lawCover.holding=false;
+    }
     for(auto& vehicle:runtime.vehicles) {
         storylandRemapFallenSlot(vehicle.lastCollidedSlot,slot);
+        if(vehicle.pendingContactSlot==int(slot))vehicle.pendingBodyImpact=false;
         storylandRemapFallenSlot(vehicle.pendingContactSlot,slot);
     }
-    for(auto& effect:runtime.effects)storylandRemapFallenSlot(effect.vehicle,slot);
-    for(auto& effect:runtime.worldEffects)storylandRemapFallenSlot(effect.vehicle,slot);
+    const auto remapEffect=[&](StorylandRuntimeEffect& effect) {
+        if(effect.vehicle==int(slot))effect.remaining=0;
+        storylandRemapFallenSlot(effect.vehicle,slot);
+    };
+    for(auto& effect:runtime.effects)remapEffect(effect);
+    for(auto& effect:runtime.worldEffects)remapEffect(effect);
+    runtime.soundEvents.erase(std::remove_if(runtime.soundEvents.begin(),runtime.soundEvents.end(),
+        [&](const auto& event){return event.vehicle==int(slot);}),runtime.soundEvents.end());
     for(auto& event:runtime.soundEvents)storylandRemapFallenSlot(event.vehicle,slot);
+    for(auto& cannon:runtime.waterCannons) {
+        if(cannon.ownerSlot==int(slot))cannon={};
+        else storylandRemapFallenSlot(cannon.ownerSlot,slot);
+    }
+    runtime.vehiclePositions.clear();runtime.vehicleWorldMatrices.clear();runtime.movementCars.clear();
     if(environment) {
         for(auto& entry:environment->missionVehicles)storylandRemapFallenSlot(entry.second.spawnedSlot,slot);
         for(auto& entry:environment->carGenerators)storylandRemapFallenSlot(entry.spawnedSlot,slot);
@@ -7179,28 +9026,42 @@ void storylandUpdateFallenWorld(StorylandPlayTestRuntime& runtime,const Storylan
         for(size_t count=std::min(pedestrians.size(),runtime.pedestrians.size());count>0;--count) {
             const size_t slot=count-1;auto& ped=runtime.pedestrians[slot];auto& actor=pedestrians[slot];
             if(ped.scriptHandle>=0||ped.serviceVehicleIdentity||!storylandNativeEntityHasFallen(paths.vcs,actor.position.z))continue;
-            if(!storylandIsAdditionalFortBaxterPatrol(ped)) {
+            if(ped.health<=0&& !storylandIsAdditionalFortBaxterPatrol(ped)) {
                 storylandRemoveFallenPed(runtime,pedestrians,slot);continue;
             }
             StorylandNativePoint destination;uint32_t node=UINT32_MAX;
-            if(storylandFallenRecoveryDestination(runtime,paths,world,actor.position,false,destination,node)&&
-                storylandNativeBodyClear(world,destination,storylandNativeCharacterBody())) {
-                actor.position=destination;actor.node=node;actor.nextNode=node;actor.distance=0;ped.water={};
+            if(storylandFallenRecoveryDestination(runtime,paths,world,actor.position,false,
+                storylandNativeCharacterBody(),destination,node,true)) {
+                storylandResetFallenActorRoute(paths,actor,destination,node);
+                storylandResetRecoveredPedMotion(ped);
+                if(slot<runtime.movementPedestrians.size())runtime.movementPedestrians[slot]=destination;
             }
         }
         if(environment)for(auto& entry:environment->missionCharacters) {
             auto& ped=entry.second;
             if(ped.removeFromWorld||ped.vehicle>=0||ped.attached||ped.positionFrozen||ped.networkControlled||
+                !ped.collisionEnabled||ped.disableVerticalMovement||
                 !storylandNativeEntityHasFallen(paths.vcs,ped.z))continue;
-            if(ped.creationSource==1) {ped.removeFromWorld=true;ped.visible=false;continue;}
             StorylandNativePoint destination;uint32_t node=UINT32_MAX;
-            if(!storylandFallenRecoveryDestination(runtime,paths,world,{ped.x,ped.y,ped.z},false,destination,node)||
-                !storylandNativeBodyClear(world,destination,storylandNativeCharacterBody()))continue;
+            if(!storylandFallenRecoveryDestination(runtime,paths,world,{ped.x,ped.y,ped.z},false,
+                storylandNativeCharacterBody(),destination,node))continue;
             ped.x=destination.x;ped.y=destination.y;ped.z=destination.z;ped.movementSpeed=0;
+            ped.seekNode=UINT32_MAX;ped.seekRoute.clear();ped.seekRouteCursor=0;ped.seekWaitUntil=0;
+            environment->vcsPedFalls.erase(entry.first);
             const auto state=runtime.missionCombat.find(entry.first);
             if(state!=runtime.missionCombat.end()) {
                 state->second.verticalSpeed=0;state->second.airborneTime=0;
                 state->second.grounded=false;state->second.gravityPositionValid=false;state->second.water={};
+                state->second.landingTime=0;state->second.fall={};state->second.bulletReaction={};
+                state->second.vehicleContact={};state->second.contact.clear();
+                state->second.nativeRootValid=false;state->second.anchorsValid=false;state->second.muzzleValid=false;
+            }
+            for(size_t slot=0;slot<pedestrians.size()&&slot<runtime.pedestrians.size();++slot) {
+                auto& mirror=runtime.pedestrians[slot];
+                if(mirror.scriptHandle!=entry.first)continue;
+                storylandResetFallenActorRoute(paths,pedestrians[slot],destination,node);
+                storylandResetRecoveredPedMotion(mirror);
+                if(slot<runtime.movementPedestrians.size())runtime.movementPedestrians[slot]=destination;
             }
         }
     }
@@ -7208,7 +9069,7 @@ void storylandUpdateFallenWorld(StorylandPlayTestRuntime& runtime,const Storylan
     for(size_t count=std::min(cars.size(),runtime.vehicles.size());count>0;--count) {
         const size_t slot=count-1;auto& vehicle=runtime.vehicles[slot];auto& actor=cars[slot];
         if(!storylandNativeEntityHasFallen(paths.vcs,actor.position.z)||vehicle.craneCarried||
-            vehicle.positionFrozen)continue;
+            vehicle.positionFrozen||!vehicle.collisionEnabled||vehicle.coopControlled)continue;
         StorylandMissionEnvironment::VehicleScriptState* scripted=nullptr;
         if(environment) {
             const auto found=environment->missionVehicles.find(vehicle.scriptHandle);
@@ -7224,16 +9085,23 @@ void storylandUpdateFallenWorld(StorylandPlayTestRuntime& runtime,const Storylan
             int(slot)==runtime.transitionVehicle||int(slot)==storylandRemoteVehicleSlot(runtime);
         if(!retained) {storylandRemoveFallenCar(runtime,cars,slot);continue;}
         StorylandNativePoint destination;uint32_t node=UINT32_MAX;
-        if(!storylandFallenRecoveryDestination(runtime,paths,world,actor.position,true,destination,node)||
-            !storylandNativeBodyClear(world,destination,vehicleBody(vehicle,actor.yaw)))continue;
-        actor.position=destination;actor.node=node;actor.nextNode=node;actor.previousNode=UINT32_MAX;
-        actor.distance=0;actor.groundOffset=3;actor.blockedSeconds=0;
+        if(!storylandFallenRecoveryDestination(runtime,paths,world,actor.position,true,
+            vehicleBody(vehicle,actor.yaw),destination,node))continue;
+        storylandResetFallenActorRoute(paths,actor,destination,node);
+        vehicle.scriptTravel.begin({destination.x,destination.y,destination.z});
         vehicle.speed=0;vehicle.lateralSpeed=0;vehicle.verticalSpeed=0;vehicle.grounded=false;
+        vehicle.angularVelocity={};vehicle.yawVelocity=0;
+        vehicle.suspensionVelocity=0;vehicle.springRollVelocity=0;vehicle.springPitchVelocity=0;
+        vehicle.nativeRest={};
+        vehicle.nativeVerticalDrift=0;
+        vehicle.pedestrianSweep={};vehicle.pendingContactSlot=-1;
+        vehicle.lastCollidedSlot=-1;vehicle.bodyContact=false;
         vehicle.contactsValid=false;vehicle.wheelContacts={};vehicle.wheelContactTimers={};
         vehicle.wheelContactHistoryValid={};
         vehicle.suspensionAnchorValid=false;
         vehicle.wheelTravelInitialized=false;vehicle.skidContactValid={};vehicle.skidRoadContact=false;
         vehicle.bloodyTyres={};
+        runtime.vehiclePositions.clear();runtime.vehicleWorldMatrices.clear();runtime.movementCars.clear();
         if(scripted) {
             scripted->x=destination.x;scripted->y=destination.y;scripted->z=destination.z;
             scripted->speed=0;scripted->velocity={0,0,0};scripted->velocityChangedByScript=false;
@@ -7262,14 +9130,23 @@ bool storylandRecoverFallenPlayer(StorylandPlayTestRuntime& runtime,const Storyl
             !storylandNativeEntityHasFallen(world.paths.vcs,player.z))return false;
         uint32_t node=UINT32_MAX;
         const auto& paths=runtime.livePaths.nodes.empty()?world.paths:runtime.livePaths;
-        if(!storylandFallenRecoveryDestination(runtime,paths,world,player,false,destination,node)||
-            !storylandNativeBodyClear(world,destination,storylandNativeCharacterBody()))return false;
+        if(!storylandFallenRecoveryDestination(runtime,paths,world,player,false,
+            storylandNativeCharacterBody(),destination,node))return false;
     }
     player=destination;runtime.playerPosition=destination;runtime.fallenPlayerVehicleRepositioned=false;
     runtime.verticalSpeed=0;runtime.grounded=false;runtime.airborneTime=0;runtime.landingTime=0;
     runtime.playerFall={};
     runtime.jumpLaunching=false;runtime.jumpHorizontalValid=false;runtime.jumpFromLaunch=false;
     runtime.jumpHorizontalVelocity={0,0};runtime.jumpLaunchTime=0;runtime.playerWater={};
+    runtime.playerBulletReaction={};runtime.playerVehicleContact={};
+    runtime.playerReaction.reset();runtime.playerJetSkiFall={};runtime.playerJetSkiFallActive=false;
+    runtime.vehicleExitPose={};runtime.pendingBikeImpact={};runtime.pendingBikeImpactVehicle=-1;
+    if(runtime.occupiedVehicle<0) {
+        runtime.vehicleAction=StorylandVehicleAction::None;runtime.transitionVehicle=-1;
+        runtime.vehicleTransitionPrepared=false;runtime.vehicleActionTime=0;
+    }
+    runtime.extendedMovement.cancel();runtime.extendedMovement.highestFallZ=destination.z;
+    runtime.playerAnimationMoveDelta={};runtime.playerAnimationMoveDeltaValid=false;
     runtime.statisticsPosition=destination;runtime.statisticsPositionValid=true;
     if(environment) {
         environment->x=destination.x;environment->y=destination.y;environment->z=destination.z;
@@ -7797,6 +9674,135 @@ void storylandDispatchVcsAmbulance(StorylandPlayTestRuntime& runtime,
     }
 }
 
+// Optional traffic flyovers are separate from the wanted helicopter manager.
+// The available PSP executable establishes the wanted manager, but not the
+// timing or source of no-wanted flyovers, so these intervals are host policy.
+static void storylandUpdateVcsAmbientHelicopter(StorylandPlayTestRuntime& runtime,
+    std::vector<StorylandNativeTrafficActor>& cars,const StorylandNativePoint& player,
+    const StorylandNativeWorld& world) {
+    auto* environment=runtime.missionEnvironment;
+    if (!environment || !runtime.crime.vcs || runtime.paused || runtime.pauseMenu) return;
+    const bool exterior=runtime.visibleArea==0 && !environment->cutscene.playing &&
+        !environment->camera.active && runtime.health>0 && !runtime.busted && !runtime.wastedActive;
+    bool active=false;
+    for (size_t count=std::min(cars.size(),runtime.vehicles.size());count>0;--count) {
+        const size_t index=count-1;
+        auto& vehicle=runtime.vehicles[index];
+        if (vehicle.scriptHandle!=StorylandVcsAmbientHelicopterHandle) continue;
+        if (int(index)==runtime.occupiedVehicle || int(index)==runtime.transitionVehicle ||
+            int(index)==storylandRemoteVehicleSlot(runtime) || vehicle.coopControlled || vehicle.coopSeatReserved) {
+            vehicle.ambientHelicopter=false;
+            vehicle.scriptHandle=-1;
+            vehicle.aiActive=false;
+            vehicle.aiMission=0;
+            continue;
+        }
+        if (!vehicle.ambientHelicopter && vehicle.aiActive && vehicle.aiMission==20 &&
+            vehicle.nativeDefinition.vcsModelLayout && vehicle.nativeDefinition.nativeType==4) {
+            // Save files retain mission 20 and the owner tag but not the
+            // transient target. Continue along the saved heading after load.
+            const float heading=cars[index].yaw*radians;
+            vehicle.ambientHelicopter=true;
+            vehicle.ambientHelicopterTarget={cars[index].position.x+std::cos(heading)*425.0f,
+                cars[index].position.y+std::sin(heading)*425.0f,cars[index].position.z};
+        }
+        if (!vehicle.ambientHelicopter || vehicle.health<=0 || vehicle.wrecked || !vehicle.visible) {
+            vehicle.ambientHelicopter=false;
+            vehicle.scriptHandle=-1;
+            vehicle.aiActive=false;
+            vehicle.aiMission=0;
+            continue;
+        }
+        const auto& position=cars[index].position;
+        const float range=std::hypot(position.x-player.x,position.y-player.y);
+        const float destination=std::hypot(position.x-vehicle.ambientHelicopterTarget[0],
+            position.y-vehicle.ambientHelicopterTarget[1]);
+        const float rawRadius=vehicle.nativeDefinition.collision ?
+            vehicle.nativeDefinition.collision->boundingRadius : 1.0f;
+        const float radius=std::isfinite(rawRadius)?std::max(1.0f,rawRadius):1.0f;
+        const bool onScreen=environment->sphereOnScreen &&
+            environment->sphereOnScreen({position.x,position.y,position.z},radius);
+        if ((!exterior || destination<35.0f || range>700.0f) && !onScreen) {
+            storylandRemoveFallenCar(runtime,cars,index);
+            continue;
+        }
+        active=true;
+    }
+    if (!exterior || active || runtime.wanted>0 || !environment->sphereOnScreen ||
+        !environment->groundHeightAt || cars.size()+2>=runtime.vehicles.size() ||
+        !std::isfinite(player.x) || !std::isfinite(player.y) || !std::isfinite(player.z)) return;
+    const uint32_t now=environment->gameMilliseconds;
+    if (!runtime.ambientHelicopterNextDispatch) {
+        runtime.ambientHelicopterNextDispatch=now+20000u;
+        return;
+    }
+    if (int32_t(now-runtime.ambientHelicopterNextDispatch)<0) return;
+    runtime.ambientHelicopterNextDispatch=now+75000u;
+    // Alternate between a civilian Maverick and a non-pursuit police Maverick.
+    // Each is drawn and simulated as its real native vehicle model.
+    const bool police=(environment->nextNativeRandom()&1u)!=0;
+    const uint32_t modelId=police?261u:213u;
+    const size_t model=storylandResidentPopulationVehicle(runtime,modelId);
+    if (model==SIZE_MAX || model>=runtime.modelDefinitions.size()) return;
+    const auto& definition=runtime.modelDefinitions[model];
+    if (!definition.vcsModelLayout || definition.nativeType!=4 ||
+        definition.domain!=StorylandVehicleDomain::Air || !definition.hasNativeFlyingHandling ||
+        !definition.collision) return;
+    StorylandRuntimeVehicle vehicle;
+    vehicle.model=model;
+    storylandApplyVehicleDefinition(vehicle,definition);
+    if (!storylandAssignVehicleDriver(runtime,vehicle,environment->nextNativeRandom())) return;
+    if (model<runtime.modelExtents.size()) {
+        vehicle.halfWidth=runtime.modelExtents[model][0];
+        vehicle.halfLength=runtime.modelExtents[model][1];
+        vehicle.bodyHeight=runtime.modelExtents[model][2];
+    }
+    const float rawRadius=definition.collision->boundingRadius;
+    if (!std::isfinite(rawRadius) || rawRadius<=0.0f || rawRadius>35.0f) return;
+    for (unsigned attempt=0;attempt<8;++attempt) {
+        const float angle=float(environment->nextNativeRandom()&65535u)*(6.28318530718f/65536.0f);
+        const StorylandNativePoint direction{std::cos(angle),std::sin(angle),0};
+        const StorylandNativePoint normal{-direction.y,direction.x,0};
+        const float side=(float(environment->nextNativeRandom()&255u)/255.0f-.5f)*140.0f;
+        StorylandNativePoint center{player.x+normal.x*side,player.y+normal.y*side,player.z};
+        if (!StorylandAmbientPlanes::routeAvoidsFortBaxter(world,center,direction,rawRadius)) continue;
+        float altitude=0;
+        if (!StorylandAmbientPlanes::routeAltitude(world,center,direction,rawRadius,altitude) ||
+            altitude>player.z+StorylandAmbientPlanes::maximumHeightAboveFocus) continue;
+        StorylandNativePoint origin{center.x-direction.x*325.0f,center.y-direction.y*325.0f,altitude};
+        StorylandNativePoint target{center.x+direction.x*425.0f,center.y+direction.y*425.0f,altitude};
+        if (environment->sphereOnScreen({origin.x,origin.y,origin.z},rawRadius+5.0f)) continue;
+        StorylandNativeTrafficActor actor;
+        actor.vehicle=true;
+        actor.node=actor.nextNode=UINT32_MAX;
+        actor.position=origin;
+        actor.yaw=std::atan2(direction.y,direction.x)/radians;
+        const auto body=vehicleBody(vehicle,actor.yaw);
+        if (!storylandMoveNativeBody(world,origin,origin,body).clear) continue;
+        bool occupied=false;
+        for (size_t other=0;other<cars.size()&&other<runtime.vehicles.size();++other) {
+            const auto& existing=runtime.vehicles[other];
+            if (existing.collisionEnabled&&existing.visible&&
+                storylandNativeVehicleBodiesOverlap(origin,body,cars[other].position,
+                    vehicleBody(existing,cars[other].yaw))) {occupied=true;break;}
+        }
+        if (occupied) continue;
+        vehicle.scriptHandle=StorylandVcsAmbientHelicopterHandle;
+        vehicle.ambientHelicopter=true;
+        vehicle.ambientHelicopterTarget={target.x,target.y,target.z};
+        vehicle.aiActive=true;
+        vehicle.aiMission=20;
+        vehicle.parked=false;
+        vehicle.hasDriver=true;
+        vehicle.rotorSpeed=.22f;
+        vehicle.grounded=false;
+        const size_t slot=cars.size();
+        cars.push_back(actor);
+        runtime.vehicles[slot]=std::move(vehicle);
+        return;
+    }
+}
+
 // POLMAV spawn admission follows the native wanted budget and manager timer.
 // Pursuit and departure use Storyland's existing flight integrator pending a
 // native mission-27 controller; they are not a retail flight-parity claim.
@@ -7836,6 +9842,9 @@ static void storylandUpdateVcsPoliceHelicopter(StorylandPlayTestRuntime& runtime
             cars[index].blockedSeconds = 0;
         }
         if (vehicle.aiMission == 30) {
+            // PSP 1ED178 counts tracked helicopters before retiring those
+            // already flying away, so they still occupy the dispatch budget.
+            ++active;
             // Keep the departure visible for at least a second before applying
             // the native 170-unit retirement distance.
             cars[index].blockedSeconds += std::min(seconds, .1f);
@@ -7923,11 +9932,71 @@ void storylandUpdatePlayTestVehicleEffects(StorylandPlayTestRuntime& runtime,
     vehicleRunningEffectsImpl(runtime,actor,vehicle,std::min(seconds,.1f),world);
 }
 
+bool storylandVehicleBodyWrecked(const StorylandPlayTestRuntime& runtime,size_t index) {
+    const auto& vehicle=runtime.vehicles[index];
+    if(vehicle.wrecked)return true;
+    if(!runtime.missionEnvironment)return false;
+    const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+    return found!=runtime.missionEnvironment->missionVehicles.end()&&found->second.scriptStatus==5;
+}
+
+bool storylandVehicleBodyAbandoned(const StorylandPlayTestRuntime& runtime,size_t index) {
+    const auto& vehicle=runtime.vehicles[index];
+    if(vehicle.wrecked)return true;
+    const bool passengerExit=runtime.vehicleAction==StorylandVehicleAction::Exit&&
+        runtime.playerVehicleSeat>=0&&int(index)==runtime.transitionVehicle;
+    const bool movingEntry=storylandPlayerSeekingVehicle(runtime,index)&&
+        scriptVehicleHasDriver(runtime,vehicle);
+    if((int(index)==runtime.occupiedVehicle&&runtime.playerVehicleSeat<0)||
+        (int(index)==runtime.transitionVehicle&&!passengerExit&&!movingEntry)||
+        int(index)==storylandRemoteVehicleSlot(runtime)||vehicle.coopControlled)return false;
+    if(runtime.missionEnvironment) {
+        const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+        if(found!=runtime.missionEnvironment->missionVehicles.end()) {
+            const auto status=found->second.scriptStatus;
+            if(status==4||status==5)return true;
+            if(status==0||status==2||status==3||status==13)return false;
+        }
+    }
+    return vehicle.parked||(!vehicle.hasDriver&&!vehicle.missionDriver);
+}
+
+static void updatePedestrianSnowFootprints(StorylandPlayTestRuntime& runtime,
+    const StorylandNativeWorld& world,const std::vector<StorylandNativeTrafficActor>& actors,
+    const StorylandNativePoint& player) {
+    const bool exterior=runtime.cheats.christmas&&runtime.visibleArea==0&&
+        (!runtime.missionEnvironment||!runtime.missionEnvironment->cutscene.playing);
+    for(size_t index=0;index<actors.size()&&index<runtime.pedestrians.size();++index) {
+        auto& ped=runtime.pedestrians[index];
+        const auto& actor=actors[index];
+        const bool walking=exterior&&ped.scriptHandle<0&&ped.health>0&&
+            ped.state!=StorylandPedState::Dead&&!ped.water.active&&!ped.bulletReaction.knockdown&&
+            !ped.serviceVehicleIdentity&&std::hypot(actor.position.x-player.x,actor.position.y-player.y)<70;
+        storylandUpdateSnowFootsteps(runtime.snowFootprints,ped.snowFootsteps,world,
+            actor.position,actor.yaw,walking);
+    }
+    if(!runtime.missionEnvironment)return;
+    for(const auto& entry:runtime.missionEnvironment->missionCharacters) {
+        const auto found=runtime.missionCombat.find(entry.first);
+        if(found==runtime.missionCombat.end())continue;
+        const auto& character=entry.second;
+        auto& state=found->second;
+        const bool walking=exterior&&character.alive&&character.health>0&&character.visible&&
+            !character.removeFromWorld&&!character.attached&&!character.positionFrozen&&
+            character.collisionEnabled&&character.vehicle<0&&(!runtime.crime.vcs||state.grounded)&&!state.water.active&&
+            !state.bulletReaction.knockdown&&
+            std::hypot(character.x-player.x,character.y-player.y)<70;
+        storylandUpdateSnowFootsteps(runtime.snowFootprints,state.snowFootsteps,world,
+            {character.x,character.y,character.z},character.heading+90,walking);
+    }
+}
+
 void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const StorylandNativePaths& paths,
     std::vector<StorylandNativeTrafficActor>& pedestrians,std::vector<StorylandNativeTrafficActor>& cars,
     const StorylandNativePoint& player,float seconds,const StorylandNativeWorld* world) {
     if(!runtime.vehiclePhysicsError.empty()||runtime.paused||runtime.pauseMenu||
         !std::isfinite(seconds)||seconds<=0)return;
+    for(auto& vehicle:runtime.vehicles)storylandUpdateIvHandling(vehicle,runtime.cheats.ivHandling);
     for(size_t index=0;index<cars.size()&&index<runtime.vehicles.size();++index) {
         const auto& position=cars[index].position;
         runtime.vehicles[index].scriptTravel.begin({position.x,position.y,position.z});
@@ -7954,19 +10023,22 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         return std::isfinite(height);
     };
     storylandUpdateRubbishRuntime(runtime,cars,player,seconds,rubbishAllowed,rubbishGround);
-    runtime.fallenWorldFrame=paths.vcs&&runtime.missionEnvironment?
-        runtime.missionEnvironment->nativeFrameCounter:runtime.fallenWorldFrame+1;
+    ++runtime.fallenWorldFrame;
     if(world)storylandUpdateFallenWorld(runtime,paths,*world,pedestrians,cars);
+    for(size_t slot=0;slot<cars.size()&&slot<runtime.vehicles.size();++slot) {
+        const auto& vehicle=runtime.vehicles[slot];
+        if(vehicle.pendingCrewModel>=0||std::any_of(vehicle.pendingAdditionalCrew.begin(),
+            vehicle.pendingAdditionalCrew.end(),[](const auto& crew){return crew.model>=0;}))
+            storylandRestorePendingVcsCrew(runtime,pedestrians,cars,slot);
+    }
     if(world&&paths.vcs) {
+        storylandUpdateVcsAmbientHelicopter(runtime,cars,player,*world);
         storylandUpdateVcsPoliceHelicopter(runtime,cars,player,*world,seconds);
         storylandDispatchVcsFireEngine(runtime,*world,paths,pedestrians,cars,player);
         storylandDispatchVcsAmbulance(runtime,*world,paths,pedestrians,cars,player);
         for(size_t slot=0;slot<cars.size()&&slot<runtime.vehicles.size();++slot) {
             auto& vehicle=runtime.vehicles[slot];
-            if(vehicle.pendingCrewModel>=0) {
-                storylandRestorePendingVcsCrew(runtime,pedestrians,cars,slot);
-                continue;
-            }
+            if(vehicle.pendingCrewModel>=0)continue;
             if(!vehicle.serviceAutopilot||!vehicle.hasDriver||vehicle.serviceCrewIdentity)continue;
             const auto model=vehicle.nativeDefinition.modelId;
             if(model==194||model==227)
@@ -8004,17 +10076,32 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
     }
     runtime.statisticsPosition=player;runtime.statisticsPositionValid=true;
     runtime.radioPopupTime=std::max(0.0f,runtime.radioPopupTime-dt);
+    runtime.radioCarousel.advance(dt);
     const double clockSeconds=runtime.missionEnvironment?
         double(runtime.missionEnvironment->nativeFrameMilliseconds)*.001:double(dt);
     runtime.trafficClockRemainder+=double(std::llround(double(clockSeconds)*1000000))*.001;
     const auto clockAdvance=uint32_t(runtime.trafficClockRemainder);
     runtime.trafficClockMilliseconds+=clockAdvance;runtime.trafficClockRemainder-=clockAdvance;
     runtime.elapsed+=clockSeconds;
+    const auto* planeEnvironment = runtime.missionEnvironment;
+    const bool planeExterior = runtime.extendedAndSaFeatures && runtime.visibleArea == 0 &&
+        (!planeEnvironment || (!planeEnvironment->cutscene.playing && !planeEnvironment->camera.active));
+    StorylandAmbientPlanes::Visibility planeVisibility;
+    if (planeEnvironment && planeEnvironment->sphereOnScreen) {
+        planeVisibility = [planeEnvironment](const StorylandNativePoint& point, float radius) {
+            return planeEnvironment->sphereOnScreen({point.x, point.y, point.z}, radius);
+        };
+    }
+    StorylandAmbientPlanes::advance(runtime.ambientPlanes, world, player, clockSeconds,
+        planeExterior, planeVisibility);
+    StorylandDismemberment::advance(runtime, world, dt);
+    runtime.snowFootprints.advance(float(clockSeconds),runtime.cheats.christmas);
     if(!runtime.crime.vcs&&clockSeconds>0)runtime.lcsHud.advanceMoney(runtime.money);
     storylandUpdateMilitaryResponse(runtime,world,player);
     for(auto& skid:runtime.roadSkids)skid.remaining-=dt;
     runtime.roadSkids.erase(std::remove_if(runtime.roadSkids.begin(),runtime.roadSkids.end(),
         [](const auto& skid){return skid.remaining<=0;}),runtime.roadSkids.end());
+    storylandUpdateRoadSkidTrails(runtime.roadSkidTrails,runtime.trafficClockMilliseconds);
     storylandAdvanceClockSeconds(runtime,clockSeconds);
     runtime.respawnFade=std::max(0.0f,runtime.respawnFade-dt);
     if(runtime.weaponBuybackAvailable&&std::hypot(player.x-runtime.weaponBuybackPosition.x,
@@ -8023,9 +10110,26 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         runtime.confiscatedWeapons.clear();
     }
     if (runtime.health<=0) runtime.playerDeathTime+=dt;
-    else {runtime.playerDeathTime=0;runtime.playerDeath={};}
+    else {
+        runtime.playerDeathTime=0;runtime.playerDeath={};
+        if (runtime.playerDismemberment.removedMask) runtime.playerDismemberment = {};
+    }
     runtime.vehicleContactPairsThisFrame.clear();
-    for(auto& vehicle:runtime.vehicles) {
+    for(size_t index=0;index<runtime.vehicles.size();++index) {
+        auto& vehicle=runtime.vehicles[index];
+        vehicle.nativeVerticalDrift=0;
+        if(index<cars.size())flushVehicleTyreBursts(runtime,vehicle,cars[index],index);
+        // Static collision runs before passive driving. Establish its native
+        // status now so an unattended bike receives abandoned-body restitution.
+        vehicle.abandonedBody=storylandVehicleBodyAbandoned(runtime,index);
+        if(!vehicle.abandonedBody)vehicle.nativeRest={};
+        if(runtime.missionEnvironment) {
+            const auto found=runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
+            if(found!=runtime.missionEnvironment->missionVehicles.end()&&found->second.movedByScript)
+                vehicle.nativeRest={};
+        }
+        vehicle.roadContactDeltaSpeed=0;
+        vehicle.hitStaticWallThisFrame=false;
         vehicle.vcsJetSkiContactImpulse=0;vehicle.vcsJetSkiContactNormal={};
         vehicle.bikeTyreAcceleration=0;vehicle.bikeTyreAccelerationWorld={};
         vehicle.bikeBeingPickedUp=false;
@@ -8033,23 +10137,72 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
     if(runtime.transitionVehicle>=0&&size_t(runtime.transitionVehicle)<runtime.vehicles.size()&&
         (runtime.vehicleAction==StorylandVehicleAction::Enter||runtime.vehicleAction==StorylandVehicleAction::Hijack))
         runtime.vehicles[size_t(runtime.transitionVehicle)].bikeBeingPickedUp=true;
+    // Exit anchors are attached to the vehicle, including movement caused by
+    // the penetration and vehicle-pair recovery that runs at the start of a
+    // traffic tick.  Snapshot before those corrections, not after them.
+    const int32_t exitTrackedSlot=runtime.vehicleAction==StorylandVehicleAction::Exit?
+        runtime.transitionVehicle:-1;
+    const bool trackExitActor=exitTrackedSlot>=0&&size_t(exitTrackedSlot)<cars.size()&&
+        size_t(exitTrackedSlot)<runtime.vehicles.size();
+    const StorylandNativePoint exitPositionBefore=trackExitActor?
+        cars[size_t(exitTrackedSlot)].position:StorylandNativePoint{};
+    const float exitYawBefore=trackExitActor?cars[size_t(exitTrackedSlot)].yaw:0.0f;
+    const bool trackExitSuspension=trackExitActor&&!cars[size_t(exitTrackedSlot)].water&&
+        runtime.vehicles[size_t(exitTrackedSlot)].nativeDefinition.domain==StorylandVehicleDomain::Road&&
+        runtime.vehicles[size_t(exitTrackedSlot)].nativeDefinition.hasNativeSuspension;
+    const float exitSuspensionBefore=trackExitSuspension?
+        runtime.vehicles[size_t(exitTrackedSlot)].suspension:0.0f;
+    if(trackExitActor&&runtime.vehicles[size_t(exitTrackedSlot)].nativeDefinition.domain==
+        StorylandVehicleDomain::Road) {
+        runtime.exitSeparationVehicleSlot=exitTrackedSlot;
+        runtime.exitSeparationVehicleIdentity=storylandVehicleContactIdentity(runtime,size_t(exitTrackedSlot));
+    }
+    int32_t exitSeparationSlot=runtime.exitSeparationVehicleSlot;
+    if(exitSeparationSlot<0||size_t(exitSeparationSlot)>=cars.size()||
+        size_t(exitSeparationSlot)>=runtime.vehicles.size()||
+        !runtime.exitSeparationVehicleIdentity||
+        runtime.vehicles[size_t(exitSeparationSlot)].pedestrianSweep.identity!=runtime.exitSeparationVehicleIdentity||
+        runtime.vehicles[size_t(exitSeparationSlot)].pedestrianSweep.model!=
+            runtime.vehicles[size_t(exitSeparationSlot)].nativeDefinition.modelId) {
+        exitSeparationSlot=-1;
+        runtime.exitSeparationVehicleSlot=-1;
+        runtime.exitSeparationVehicleIdentity=0;
+    }
+    // Both pair-recovery passes draw from the same budget for this tick.
+    float exitSeparationRemaining=exitSeparationSlot>=0?dt:0.0f;
     if(world)for(size_t i=0;i<cars.size()&&i<runtime.vehicles.size();++i) {
         runtime.vehicles[i].bodyContact=false;
         if(!scriptVehicleFrozen(runtime,runtime.vehicles[i]) && runtime.vehicles[i].nativeDefinition.domain != StorylandVehicleDomain::Air)
-            recoverVehicle(*world,cars[i],runtime.vehicles[i]);
+            recoverVehicle(*world,cars[i],runtime.vehicles[i],dt,&runtime,int32_t(i));
     }
-    separateVehiclePairs(runtime,cars,world);
+    separateVehiclePairs(runtime,cars,world,dt,exitSeparationSlot,
+        exitSeparationSlot>=0?&exitSeparationRemaining:nullptr);
     const auto carPositions=cars;
+    std::vector<StorylandRoadTraffic::FollowingVehicle> trafficObservations;
+    trafficObservations.reserve(std::min(carPositions.size(),runtime.vehicles.size()));
+    for(size_t index=0;index<carPositions.size()&&index<runtime.vehicles.size();++index) {
+        const auto& actor=carPositions[index];
+        const auto& vehicle=runtime.vehicles[index];
+        trafficObservations.push_back({actor.position.x,actor.position.y,actor.position.z,
+            actor.yaw*radians,vehicle.speed,vehicle.lateralSpeed,vehicle.halfLength,vehicle.halfWidth,
+            actor.water,vehicle.craneCarried,vehicle.convoy,vehicle.collisionEnabled});
+    }
     for(size_t index=0;index<cars.size()&&index<runtime.vehicles.size();++index) {
         auto& actor=cars[index];auto& vehicle=runtime.vehicles[index];
+        vehicle.editorAiTargetSpeedValid=false;
+        vehicle.editorSteeringSupported=false;
+        vehicle.editorTrafficAhead=false;
+        vehicle.editorPedestrianAhead=false;
         if((int(index)==runtime.occupiedVehicle&&runtime.playerVehicleSeat<0)||
             int(index)==storylandRemoteVehicleSlot(runtime))vehicle.vcsTrafficRail.active=false;
-        if (vehicle.coopControlled) {
+        if(!vehicle.coopControlled&&storylandVehicleExplosionDue(vehicle,actor.water,dt,
+            storylandVehicleHasAttachedScriptFire(runtime,vehicle),
+            runtime.waterIsLava&&world&&world->waterEnabled))
+            storylandDetonatePlayTestVehicle(runtime,world,cars,pedestrians,player,index);
+        if (vehicle.coopControlled||vehicle.psychicControlled) {
             storylandUpdatePlayTestVehicleEffects(runtime, actor, vehicle, dt, world);
             continue;
         }
-        if(storylandVehicleExplosionDue(vehicle,actor.water,dt))
-            storylandDetonatePlayTestVehicle(runtime,world,cars,pedestrians,player,index);
         if(runtime.missionEnvironment) {
             const auto& mission=*runtime.missionEnvironment;
             if(vehicleAttachedToRope(runtime,vehicle))continue;
@@ -8152,7 +10305,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         if (vehicle.nativeDefinition.domain == StorylandVehicleDomain::Air) {
             if(nativeHovercraft) {
                 if(!world) {
-                    runtime.vehiclePhysicsError="Native VCS hovercraft requires the live collision world.";
+                    runtime.vehiclePhysicsError="The hovercraft needs the loaded map collision shapes.";
                     return;
                 }
                 if(!storylandAdvanceVcsHovercraft(runtime,vehicle,actor,*world,index,dt,
@@ -8162,7 +10315,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             }
             if(playerHelicopter) {
                 if(!world) {
-                    runtime.vehiclePhysicsError="Native VCS player helicopter requires the live collision world.";
+                    runtime.vehiclePhysicsError="The helicopter needs the loaded map collision shapes.";
                     return;
                 }
                 if(!storylandAdvanceVcsPlayerHelicopter(runtime,vehicle,actor,*world,dt,
@@ -8181,47 +10334,13 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             vehicle.lateralSpeed = 0;
             vehicle.throttle = 0;
         }
-        const bool passengerMovingExit=runtime.vehicleAction==StorylandVehicleAction::Exit&&
-            runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::MovingExit&&
+        const bool passengerExit=runtime.vehicleAction==StorylandVehicleAction::Exit&&
             runtime.playerVehicleSeat>=0&&int(index)==runtime.transitionVehicle;
+        const bool movingEntryTarget=storylandPlayerSeekingVehicle(runtime,index)&&scriptVehicleHasDriver(runtime,vehicle);
         const bool controlled=(int(index)==runtime.occupiedVehicle&&runtime.playerVehicleSeat<0)||
-            (int(index)==runtime.transitionVehicle&&!passengerMovingExit)||
+            (int(index)==runtime.transitionVehicle&&!passengerExit&&!movingEntryTarget)||
             int(index)==storylandRemoteVehicleSlot(runtime);
-        const bool responseVehicle=storylandLawEnforcementRole(storylandVehicleServiceRole(runtime,vehicle));
-        const bool wasPursuing=vehicle.policePursuing;
-        const bool canRespond=responseVehicle&&!controlled&&vehicle.scriptHandle<0&&vehicle.hasDriver&&
-            runtime.wanted>0&&!runtime.policeIgnorePlayer&&runtime.health>0&&
-            runtime.playerControl&&runtime.visibleArea==0;
-        if(paths.vcs) {
-            const float playerRange=distance(actor.position,player);
-            const bool seen=canRespond&&world&&
-                playerRange<storylandVcsPoliceResponse::VehicleSightDistance&&
-                storylandTraceNativeSegment(*world,
-                    {actor.position.x,actor.position.y,actor.position.z+1.2f},
-                    {player.x,player.y,player.z+1.2f})>=.99f;
-            const bool noticed=canRespond&&
-                storylandVcsPoliceResponse::noticedVehicle(playerRange,seen);
-            if(noticed)vehicle.policeLastSeenAt=runtime.elapsed;
-            vehicle.policePursuing=canRespond&&(noticed||
-                (wasPursuing&&storylandVcsPoliceResponse::continueVehicle(playerRange,
-                    runtime.elapsed,vehicle.policeLastSeenAt)));
-        } else {
-            const float playerRange=distance(actor.position,player);
-            const bool sighted=canRespond&&world&&playerRange<
-                storylandLcsPoliceResponse::VehicleSightDistance&&
-                storylandTraceNativeSegment(*world,
-                    {actor.position.x,actor.position.y,actor.position.z+1.2f},
-                    {player.x,player.y,player.z+1.2f})>=.99f;
-            const bool noticed=canRespond&&storylandLcsPoliceResponse::noticedVehicle(playerRange,sighted);
-            if(noticed)vehicle.policeLastSeenAt=runtime.elapsed;
-            vehicle.policePursuing=canRespond&&(noticed||
-                (wasPursuing&&storylandLcsPoliceResponse::continueVehicle(playerRange,
-                    runtime.elapsed,vehicle.policeLastSeenAt)));
-        }
-        if(vehicle.policePursuing)vehicle.siren=true;
-        else if(wasPursuing&&!controlled&&vehicle.scriptHandle<0)vehicle.siren=false;
-        if(paths.vcs&&vehicle.vcsViceUnit)
-            storylandUpdateVcsViceExitRequest(runtime,cars,index,player,dt);
+        storylandUpdatePoliceVehicleRoutine(runtime,world,cars,pedestrians,index,player,dt,controlled);
         const bool driverExiting=runtime.vehicleAction==StorylandVehicleAction::Exit&&
             int(index)==runtime.transitionVehicle&&runtime.playerVehicleSeat<0;
         const bool scriptedPassive=scripted&&(scripted->scriptStatus==4||scripted->scriptStatus==5||
@@ -8239,6 +10358,19 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             const bool driverMustBrake=driverExiting&&
                 runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit;
             advancePassiveRoadVehicle(runtime,vehicle,actor,*world,paths,status,driverMustBrake,dt);
+            if(scripted) {
+                scripted->x=actor.position.x;scripted->y=actor.position.y;scripted->z=actor.position.z;
+                scripted->heading=actor.yaw-90.0f;scripted->speed=vehicle.speed;
+                scripted->movedByScript=false;
+            }
+            storylandUpdatePlayTestVehicleEffects(runtime,actor,vehicle,dt,world);
+            continue;
+        }
+        if(world&&driverExiting&&!actor.water&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road) {
+            const bool normal=runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit;
+            releaseVehicleDriverInput(vehicle);
+            vehicle.braking=normal;vehicle.handbrake=normal;
+            settleRoadVehicle(vehicle,actor,*world,paths,dt,runtime.gravity);
             if(scripted) {
                 scripted->x=actor.position.x;scripted->y=actor.position.y;scripted->z=actor.position.z;
                 scripted->heading=actor.yaw-90.0f;scripted->speed=vehicle.speed;
@@ -8268,9 +10400,9 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             const bool nativeTyres=vehicle.nativeHandling&&vehicle.nativeDefinition.hasNativeSuspension;
             if(nativeTyres) {
                 if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,actor,*world,0);
-                const float rain=std::clamp(runtime.missionEnvironment->weatherState.rain,0.0f,1.0f);
-                applyVehicleTyreForces(vehicle,actor,0,0,rain,dt,false,false,
-                    runtime.missionEnvironment->controllerMode);
+                const float wetRoads=storylandNativeWetRoads(runtime.missionEnvironment->weatherState);
+                applyVehicleTyreForces(vehicle,actor,0,0,wetRoads,dt,false,false,
+                    runtime.missionEnvironment->controllerMode,runtime.cheats.christmas);
             }
             settleRoadVehicle(vehicle,actor,*world,paths,dt,runtime.gravity,!nativeTyres);
             scripted->x=actor.position.x;scripted->y=actor.position.y;scripted->z=actor.position.z;
@@ -8281,6 +10413,20 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         }
         const bool temporaryForward=scripted&&scripted->temporaryAction==8;
         const bool scriptDriven=scripted&&scripted->drivingToTarget&&!temporaryForward;
+        if(paths.vcs&&scriptDriven&&scripted->boatAutopilot&&actor.water&&!controlled&&
+            !vehicle.boatAnchored&&vehicle.health>0&&!vehicle.water.engineFlooded&&world) {
+            if(!storylandVcsBoatPropulsionAvailable(vehicle.nativeDefinition)||
+                !std::isfinite(vehicle.mass)||vehicle.mass<=0||
+                !std::isfinite(vehicle.turnMassMultiplier)||vehicle.turnMassMultiplier<=0||
+                !std::isfinite(vehicle.nativeDefinition.turnMass)||vehicle.nativeDefinition.turnMass<=0) {
+                runtime.vehiclePhysicsError="The scripted boat needs its native handling and collision model.";
+                return;
+            }
+            advanceVcsScriptBoat(runtime,*world,actor,vehicle,*scripted,carPositions,index,dt);
+            if(!runtime.vehiclePhysicsError.empty())return;
+            storylandUpdatePlayTestVehicleEffects(runtime,actor,vehicle,dt,world);
+            continue;
+        }
         const bool routeDriven=scriptDriven&&!controlled&&!actor.water&&
             vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&vehicle.health>0&&
             !vehicle.water.engineFlooded;
@@ -8288,7 +10434,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             (scripted->aiMission==12||scripted->aiMission==13);
         const float destinationRadius=vehicle.serviceAutopilot?
             vehicle.serviceAutopilot->arrivalRadius:(accurateRoute?1.0f:3.0f);
-        if (!routeDriven&&actor.destinationRouteValid) {
+        if (!routeDriven&&!vehicle.policePursuing&&actor.destinationRouteValid) {
             actor.destinationRouteValid=false;
             actor.destinationRouteFinished=false;
             actor.destinationRoute.clear();
@@ -8367,9 +10513,9 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         const bool missionStop=!temporaryForward&&!paths.vcs&&
             (vehicle.autoPilotMission==0||vehicle.autoPilotMission==10||vehicle.autoPilotMission==11);
         if(!paths.vcs&&vehicle.autoPilotMission>=0)vehicle.handbrake=missionStop;
-        const uint8_t drivingStyle=!paths.vcs&&!actor.water&&scripted?scripted->drivingStyle:0;
+        const int8_t drivingStyle=scripted?scripted->drivingStyle:vehicle.drivingStyle;
         const bool obeyLights=!vehicle.policePursuing&&!nativeTargetedMission&&
-            (paths.vcs?vehicle.drivingStyle<=1&&vehicle.aiMission!=5:drivingStyle!=4);
+            (paths.vcs?vehicle.drivingStyle<=1&&vehicle.aiMission!=5:StorylandRoadTraffic::lcsObeysLights(drivingStyle));
         if (vehicle.aiActive &&
             (vehicle.aiMission == 0 || vehicle.aiMission == 10 || vehicle.aiMission == 11) &&
             !temporaryForward && !routeDriven) {
@@ -8379,7 +10525,11 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             continue;
         }
         float signalSpeedLimit=std::numeric_limits<float>::infinity();
+        float hazardSpeedLimit=std::numeric_limits<float>::infinity();
         float target=routeDriven?std::max(0.0f,scripted->cruiseSpeed):8.0f;
+        if(vehicle.editorSpeedOverride&&std::isfinite(vehicle.editorDesiredSpeed))
+            target=std::max(0.0f,vehicle.editorDesiredSpeed);
+        if(vehicle.policePursuing&&!actor.water)target=vehicle.policeRoutine.cruiseSpeed;
         float cruiseTarget=target;
         StorylandVcsVehicleSteering::RoadLink currentRoad, followingRoad;
         bool nativeRoadTyres=paths.vcs&&world&&routeDriven&&
@@ -8397,10 +10547,16 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 (vehicle.drivingStyle==2||vehicle.drivingStyle==3)))&&
             vehicle.nativeHandling&&vehicle.nativeDefinition.hasNativeSuspension&&vehicle.nativeDefinition.collision;
         if(nativeTargetedMission&&!nativeDirectTyres) {
-            runtime.vehiclePhysicsError="Native targeted car controls require original handling, suspension and collision.";
+            runtime.vehiclePhysicsError="Vehicle driving controls need the handling settings, suspension, and collision shape.";
             return;
         }
         const bool nativeTyres=nativeDirectTyres||nativeRoadTyres;
+        const bool physicalRoadVehicle=!actor.water&&
+            vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
+        const bool nativeRoadPhysics=world&&physicalRoadVehicle&&vehicle.nativeHandling&&
+            usesNativeVehicleSuspension(vehicle.nativeDefinition)&&vehicle.nativeDefinition.collision;
+        const bool physicalTyres=nativeTyres||nativeRoadPhysics;
+        if(nativeRoadPhysics)vehicle.vcsTrafficRail.active=false;
         const StorylandMissionEnvironment::VehicleScriptState* scriptTask = nullptr;
         if (vehicle.aiActive && runtime.missionEnvironment) {
             const auto task = runtime.missionEnvironment->missionVehicles.find(vehicle.scriptHandle);
@@ -8447,26 +10603,27 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             directBlock=!holdPlayer;
             target=cruiseTarget=std::max(0.0f,scriptTask->cruiseSpeed);
         }
-        if(vehicle.policePursuing) {
-            blockTarget=player;
+        if(vehicle.policePursuing&&vehicle.policeRoutine.target.valid) {
+            blockTarget=vehicle.policeRoutine.target.position;
             blockingVehicle=true;
-            if(paths.vcs) {
-                const float playerRange=distance(actor.position,player);
-                const bool clearRoad=world&&
-                    storylandTraceNativeSegment(*world,
-                        {actor.position.x,actor.position.y,actor.position.z+1.0f},
-                        {player.x,player.y,player.z+1.0f})>=.99f;
-                directBlock=storylandVcsPoliceResponse::directIntercept(playerRange,clearRoad,
-                    runtime.wanted,runtime.occupiedVehicle>=0,
-                    float(vehicle.straightLineDistance));
-            } else {
-                const bool roadClear=world&&
-                    storylandTraceNativeSegment(*world,
-                        {actor.position.x,actor.position.y,actor.position.z+1.0f},
-                        {player.x,player.y,player.z+1.0f})>=.99f;
-                directBlock=storylandLcsPoliceResponse::directIntercept(
-                    distance(actor.position,player),roadClear,runtime.wanted,
-                    runtime.occupiedVehicle>=0,float(vehicle.straightLineDistance));
+            const bool roadClear=world&&storylandTraceNativeSegment(*world,
+                {actor.position.x,actor.position.y,actor.position.z+1.0f},
+                {blockTarget.x,blockTarget.y,blockTarget.z+1.0f})>=.99f;
+            directBlock=StorylandPoliceVehicle::closeMission(vehicle.policeRoutine.mission)&&roadClear;
+            if(vehicle.policeRoutine.targetVisible&&
+                vehicle.policeRoutine.mission==StorylandPoliceVehicle::Mission::BlockClose) {
+                auto velocity=runtime.pedestrianContactPlayerVelocity;
+                if(runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<cars.size()&&
+                    size_t(runtime.occupiedVehicle)<runtime.vehicles.size()) {
+                    const auto& other=runtime.vehicles[size_t(runtime.occupiedVehicle)];
+                    const float yaw=cars[size_t(runtime.occupiedVehicle)].yaw*radians;
+                    velocity={std::cos(yaw)*other.speed-std::sin(yaw)*other.lateralSpeed,
+                        std::sin(yaw)*other.speed+std::cos(yaw)*other.lateralSpeed,0};
+                }
+                const float speed=std::hypot(velocity.x,velocity.y);
+                const float scale=std::min(1.0f,.13f*StorylandVehicleStepsPerSecond/
+                    std::max(.0001f,speed))*60.0f/StorylandVehicleStepsPerSecond;
+                blockTarget.x+=velocity.x*scale;blockTarget.y+=velocity.y*scale;
             }
         }
         if (scriptTask && (vehicle.aiMission == 15 || (!paths.vcs && vehicle.aiMission == 16))) {
@@ -8491,32 +10648,25 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             if (scriptTask) target = std::max(0.0f, scriptTask->cruiseSpeed);
             if (routeDriven) target=paths.vcs?std::max(0.0f,scripted->cruiseSpeed):
                 scripted->cruiseSpeed>0?scripted->cruiseSpeed:5.0f;
+            if(vehicle.editorSpeedOverride&&std::isfinite(vehicle.editorDesiredSpeed))
+                target=std::max(0.0f,vehicle.editorDesiredSpeed);
             cruiseTarget=target;
-            if(vehicle.policePursuing&&!actor.water)
-                target=std::max(target,paths.vcs?
-                    storylandVcsPoliceResponse::pursuitCruise(runtime.wanted):
-                    storylandLcsPoliceResponse::pursuitCruise(runtime.wanted));
+            if(vehicle.policePursuing&&!actor.water)target=cruiseTarget=vehicle.policeRoutine.cruiseSpeed;
             for(const auto& link:node.links)if(obeyLights&&!actor.water&&!link.nativeLanes&&link.target==actor.nextNode&&link.trafficLight&&
-                std::fmod(runtime.elapsed+float(actor.node%2)*12,24.0f)<10)target=0;
-            for(const auto& link:node.links)if(obeyLights&&!actor.water&&link.target==actor.nextNode&&link.signalApplies&&
-                actor.nextNode<paths.nodes.size()&&storylandRetailTrafficLight(link.signalGroup,
-                    runtime.trafficClockMilliseconds,std::hypot(runtime.windVelocity.x,runtime.windVelocity.y),
-                    runtime.trafficLightsForcedGreen,paths.vcs)!=StorylandTrafficLight::Green) {
-                const float edge=distance(node.position,paths.nodes[actor.nextNode].position);
-                // Native stop test uses the car-link midpoint and the approaching
-                // direction, with an eight-unit approach interval (0x312E84..ED8).
-                const float remaining=link.nativeStopLine?
-                    (link.stopPosition.x-actor.position.x)*link.stopDirection.x+
-                    (link.stopPosition.y-actor.position.y)*link.stopDirection.y:
-                    edge*.5f-actor.distance;
-                if(remaining>0&&remaining<8.0f) {
-                    vehicle.waitingForSignal=true;
-                    const float clearance=std::max(0.0f,remaining-vehicle.halfLength-.25f);
-                    signalSpeedLimit=std::min(signalSpeedLimit,clearance/dt);
-                    target=std::min(target,std::min(clearance/dt,
-                        std::sqrt(2*std::max(1.0f,vehicle.handlingBrake)*clearance)));
-                }
-            }
+                std::fmod(runtime.elapsed+float(actor.node%2)*12,24.0f)<10)hazardSpeedLimit=0;
+            if (obeyLights && !actor.water) StorylandTrafficSignals::forApproachingLinks(paths, actor,
+                [&](const StorylandNativePathLink& link, float remaining) {
+                    if (!std::isfinite(remaining) || remaining <= 0.0f || remaining >= 8.0f ||
+                        storylandRetailTrafficLight(link.signalGroup, runtime.trafficClockMilliseconds,
+                            std::hypot(runtime.windVelocity.x, runtime.windVelocity.y),
+                            runtime.trafficLightsForcedGreen, paths.vcs) == StorylandTrafficLight::Green)
+                        return;
+                    vehicle.waitingForSignal = true;
+                    const float clearance = std::max(0.0f, remaining - vehicle.halfLength - .25f);
+                    signalSpeedLimit = std::min(signalSpeedLimit, clearance / dt);
+                    hazardSpeedLimit = std::min(hazardSpeedLimit, std::min(clearance / dt,
+                        std::sqrt(2 * std::max(1.0f, vehicle.handlingBrake) * clearance)));
+                });
         }
         const float forwardX=std::cos(actor.yaw*radians),forwardY=std::sin(actor.yaw*radians);
         const auto ahead=[&](StorylandNativePoint point,float limit) {
@@ -8529,59 +10679,49 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             ahead(player,vehicle.halfLength+1.0f+brakingDistance);
         bool trafficAhead = false;
         float followingSpeedLimit = std::numeric_limits<float>::infinity();
-        for(size_t other=0;other<cars.size();++other)
-            if(other!=index&&other<runtime.vehicles.size()&&!(ramPlayer&&int(other)==runtime.occupiedVehicle)&&
-                !runtime.vehicles[other].craneCarried&&cars[other].water==actor.water&&
-                !(vehicle.convoy && runtime.vehicles[other].convoy) &&
-                ahead(cars[other].position,vehicle.halfLength+runtime.vehicles[other].halfLength+1.5f+brakingDistance)) {
-                trafficAhead=true;
-                vehicle.waitingForSignal=vehicle.waitingForSignal||runtime.vehicles[other].waitingForSignal;
-                // CarCtrl follows a moving car by closing-speed braking, not
-                // by cutting its cruise target to zero every simulation step.
-                // Work in actual front/rear bumper clearance, preserving the
-                // lead vehicle's velocity and a small speed-dependent gap.
-                const auto& lead=runtime.vehicles[other];
-                const float dx=cars[other].position.x-actor.position.x;
-                const float dy=cars[other].position.y-actor.position.y;
-                const float clearance=std::max(0.0f,dx*forwardX+dy*forwardY-
-                    vehicle.halfLength-lead.halfLength);
-                const float leadYaw=cars[other].yaw*radians;
-                const float leadVelocity=std::max(0.0f,lead.speed*(
-                    std::cos(leadYaw)*forwardX+std::sin(leadYaw)*forwardY));
-                const float gap=1.0f+std::max(0.0f,vehicle.speed)*0.22f;
-                const float closing=std::sqrt(2.0f*std::max(0.5f,vehicle.handlingBrake)*
-                    std::max(0.0f,clearance-gap));
-                followingSpeedLimit=std::min(followingSpeedLimit,leadVelocity+closing);
-            }
+        const StorylandRoadTraffic::FollowingVehicle follower{actor.position.x,actor.position.y,
+            actor.position.z,actor.yaw*radians,vehicle.speed,vehicle.lateralSpeed,
+            vehicle.halfLength,vehicle.halfWidth,actor.water,vehicle.craneCarried,vehicle.convoy};
+        for(size_t other=0;other<trafficObservations.size();++other) {
+            const auto& lead=trafficObservations[other];
+            if(other==index||(ramPlayer&&int(other)==runtime.occupiedVehicle)||lead.craneCarried||
+                lead.water!=actor.water||(vehicle.convoy&&lead.convoy))continue;
+            const auto limit=StorylandRoadTraffic::followingLimit(follower,lead,brakingDistance,
+                vehicle.handlingBrake);
+            if(!limit.ahead)continue;
+            trafficAhead=true;
+            followingSpeedLimit=std::min(followingSpeedLimit,limit.speed);
+        }
         bool pedestrianAhead=playerAhead;
         for(size_t ped=0;ped<pedestrians.size()&&ped<runtime.pedestrians.size();++ped) {
-            if(runtime.pedestrians[ped].serviceVehicleIdentity)continue;
+            if(runtime.pedestrians[ped].serviceVehicleIdentity||runtime.pedestrians[ped].renderAlpha==0)continue;
             if(ahead(pedestrians[ped].position,vehicle.halfLength+1.0f+brakingDistance)) {pedestrianAhead=true;break;}
         }
         if(!paths.vcs) {
-            if(actor.water)target=!paths.vcs&&scripted&&scripted->autoPilotMission>=0?
-                std::max(0.0f,scripted->cruiseSpeed):5.0f;
             if(vehicle.autoPilotMission==1&&scripted)cruiseTarget=std::max(0.0f,scripted->cruiseSpeed);
-            // Native styles 0/4 use the traffic-limited speed, while style 1
-            // averages that limit with cruise speed. The existing danger scan's
-            // blocked limit is zero. Red lights remain a separate, strict cap.
-            // Style 4 ignores pedestrian anticipation in native CarCtrl, too;
-            // physical collision handling still runs below.
-            if(trafficAhead)target=std::min(target,actor.water?
-                (drivingStyle==1?cruiseTarget*.5f:0.0f):followingSpeedLimit);
-            if(drivingStyle!=4&&pedestrianAhead)
-                target=std::min(target,drivingStyle==1?cruiseTarget*.5f:0.0f);
+            if(actor.water) {
+                target=scripted&&scripted->autoPilotMission>=0?std::max(0.0f,scripted->cruiseSpeed):5.0f;
+                if(trafficAhead||pedestrianAhead)target=0.0f;
+            } else if(trafficAhead||pedestrianAhead) {
+                hazardSpeedLimit=std::min(hazardSpeedLimit,StorylandRoadTraffic::lcsTrafficSpeedLimit(drivingStyle,cruiseTarget,
+                    followingSpeedLimit,pedestrianAhead));
+            }
         } else if(!nativeTyres||(nativeRoadTyres&&vehicle.drivingStyle!=2&&vehicle.drivingStyle!=3)) {
             if(actor.water) target=5.0f;
-            if (playerAhead && vehicle.drivingStyle != 3) target=0;
+            if (playerAhead && vehicle.drivingStyle != 3) hazardSpeedLimit=0;
             else if (vehicle.drivingStyle != 3) {
-                if(trafficAhead)target=std::min(target,actor.water?
+                if(trafficAhead)hazardSpeedLimit=std::min(hazardSpeedLimit,actor.water?
                     (vehicle.drivingStyle==2?1.0f:vehicle.drivingStyle==1?2.0f:0.0f):
                     followingSpeedLimit);
-                if(pedestrianAhead)target=std::min(target,vehicle.drivingStyle==2?1.0f:
+                if(pedestrianAhead)hazardSpeedLimit=std::min(hazardSpeedLimit,vehicle.drivingStyle==2?1.0f:
                     vehicle.drivingStyle==1?2.0f:0.0f);
             }
         }
+        target=std::min(target,hazardSpeedLimit);
+        vehicle.editorTrafficAhead=trafficAhead;
+        vehicle.editorPedestrianAhead=pedestrianAhead;
+        if(vehicle.editorSpeedOverride&&std::isfinite(vehicle.editorDesiredSpeed))
+            target=std::min(target,std::max(0.0f,vehicle.editorDesiredSpeed));
         if (blockingVehicle&&!nativePlayerPursuit)
             target = std::min(target, std::max(0.0f, distance(actor.position, blockTarget) - 1));
         float cornerDistance=0;
@@ -8605,7 +10745,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             const float braking=std::max(1.0f,vehicle.handlingBrake);
             target=std::min(target,std::sqrt(2.0f*braking*std::max(0.0f,remaining-1.5f)));
         }
-        if((missionStop&&!routeDriven)||holdPlayer||vehicle.vcsViceExitRequested) {target=0;vehicle.throttle=0;}
+        if((missionStop&&!routeDriven)||holdPlayer||vehicle.policeRoutine.leaveRequested) {target=0;vehicle.throttle=0;}
         if(temporaryForward) {
             target=std::max(0.0f,vehicle.handlingTopSpeed);
             signalSpeedLimit=std::numeric_limits<float>::infinity();
@@ -8651,7 +10791,61 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             const float brake=std::max(.5f,std::min(vehicle.handlingBrake*.2f,2.0f));
             target=std::min(target,std::sqrt(2.0f*brake*std::max(0.0f,remaining)));
         }
+        if(vehicle.policePursuing&&physicalRoadVehicle&&!directBlock&&!routeDriven&&
+            (!actor.destinationRouteValid||actor.destinationRouteFinished||
+                storylandVehicleRouteDistance(blockTarget,actor.destinationRouteTarget)>
+                    float(vehicle.straightLineDistance))) {
+            storylandPrepareVehicleDestinationRoute(paths,actor,blockTarget,
+                world?&world->zones:nullptr,vehicle.avoidLevelTransitions,
+                runtime.missionEnvironment?&runtime.missionEnvironment->roadChanges:nullptr,
+                vehicle.straightLineDistance,ignoreDisabledRoads);
+        }
+        const bool followRoadRoute=physicalRoadVehicle&&!nativeTyres&&!missionStop&&
+            !holdPlayer&&!temporaryForward&&!directBlock&&
+            !(routeDriven&&actor.destinationRouteFinished)&&
+            actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()&&actor.node!=actor.nextNode;
+        StorylandNativePoint roadFollowTarget{};
+        bool roadSteeringTargetValid=false;
+        bool physicalCornerBraking=false;
+        if(physicalRoadVehicle&&!nativeTyres&&!missionStop&&!holdPlayer&&!temporaryForward) {
+            if(directBlock) {
+                roadFollowTarget=blockTarget;
+                roadSteeringTargetValid=true;
+            } else if(routeDriven&&actor.destinationRouteFinished) {
+                roadFollowTarget={scripted->targetX,scripted->targetY,scripted->targetZ};
+                roadSteeringTargetValid=true;
+            } else if(followRoadRoute) {
+                const float lookAhead=std::clamp(3.5f+std::fabs(vehicle.speed)*.55f,4.0f,17.0f);
+                if(!StorylandVehicleRoadFollow::lookAhead(paths,actor,lookAhead,
+                    world?&world->zones:nullptr,vehicle.avoidLevelTransitions,
+                    vehicle.lanePolicySet&&vehicle.fastLane,ignoreDisabledRoads,roadFollowTarget))
+                    roadFollowTarget=paths.nodes[actor.nextNode].position;
+                roadSteeringTargetValid=true;
+            }
+        }
+        if(roadSteeringTargetValid) {
+            const float wheelbase=storylandVehicleWheelbase(vehicle.nativeDefinition,vehicle.halfLength*1.6f);
+            const float turnLimit=StorylandVehicleRoadFollow::cornerSpeedLimit(target,
+                actor.yaw,actor.position,roadFollowTarget,std::max(.2f,vehicle.traction),wheelbase);
+            physicalCornerBraking=vehicle.speed>turnLimit;
+            target=std::min(target,turnLimit);
+        }
+        if(nativeRoadPhysics&&!nativeTyres) {
+            const float steeringOverride=vehicle.editorSteeringOverride?vehicle.editorSteeringAngle:
+                roadSteeringTargetValid?std::numeric_limits<float>::quiet_NaN():0.0f;
+            StorylandVehicleRoadFollow::updateSteering(vehicle.steeringAngle,actor.yaw,actor.position,
+                roadFollowTarget,vehicle.speed,
+                storylandVehicleWheelbase(vehicle.nativeDefinition,vehicle.halfLength*1.6f),
+                std::max(1.0f,vehicle.handlingSteerLock),dt,vehicle.nativeDefinition.twoWheels(),steeringOverride);
+            vehicle.steeringInputValid=false;
+        }
+        vehicle.editorAiTargetSpeed=target;
+        vehicle.editorAiTargetSpeedValid=std::isfinite(target);
+        vehicle.editorSteeringSupported=physicalTyres||roadSteeringTargetValid;
         const float previousSpeed=vehicle.speed;
+        const float transmissionSpeed=vehicle.nativeHandling&&!actor.water&&
+            vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road?
+            roadVehicleForwardSpeed(vehicle):vehicle.speed;
         const float engine=std::clamp(vehicle.handlingEngine*0.72f*
             std::sqrt(1500.0f/std::max(100.0f,vehicle.mass)),1.5f,14.0f);
         const bool nativeTraffic=paths.vcs&&vehicle.nativeHandling&&!actor.water&&
@@ -8680,62 +10874,87 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             scripted->temporaryAction=recovery.action;
             scripted->temporaryActionUntil=recovery.deadline;
         }
+        const float originalScriptCruise=nativeTyres?scripted->cruiseSpeed:0.0f;
+        if(nativeTyres&&vehicle.editorSpeedOverride&&std::isfinite(vehicle.editorDesiredSpeed))
+            scripted->cruiseSpeed=std::max(0.0f,vehicle.editorDesiredSpeed);
         const auto nativeControls=nativeTyres?
             storylandVcsTrafficControls(runtime,actor,vehicle,*scripted,index,carPositions,pedestrians,player,
                 nativeRoadTyres?&currentRoad:nullptr,nativeRoadTyres?&followingRoad:nullptr,
                 cruiseTarget>0?std::clamp(target/cruiseTarget,0.0f,1.0f):0.0f):
             StorylandVcsVehicleSteering::Controls{};
+        if(nativeTyres)scripted->cruiseSpeed=originalScriptCruise;
         if(nativeTyres) {
             recovery.drivingStyle=vehicle.drivingStyle;
             vehicle.steeringAngle=nativeControls.steering/radians;
+            if(vehicle.editorSteeringOverride&&std::isfinite(vehicle.editorSteeringAngle))
+                vehicle.steeringAngle=std::clamp(vehicle.editorSteeringAngle,
+                    -std::fabs(vehicle.handlingSteerLock),std::fabs(vehicle.handlingSteerLock));
             vehicle.steeringInputValid=false;
             vehicle.handbrake=nativeControls.handbrake;
             vehicle.throttle=vehicle.engineOn&&vehicle.health>0&&!vehicle.water.engineFlooded?
                 nativeControls.accelerator:0.0f;
             vehicle.braking=nativeControls.brake>0.0f;
             if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,actor,*world,0);
-            const bool nativeContactRetention=vehicle.nativeDefinition.vcsModelLayout&&
-                vehicle.nativeDefinition.nativeType==0&&vehicle.contactsValid;
-            const bool nativeBikeRetention=vehicle.nativeDefinition.motorcycle()&&vehicle.contactsValid;
-            const bool drivenWheelsOnGround=nativeContactRetention?
-                StorylandVcsVehicleContactTimers::contactCounts(vehicle.wheelContactTimers,
-                    vehicle.nativeDefinition.driveType).driven>0:
-                nativeBikeRetention?StorylandVcsVehicleContactTimers::bikeRearWheelContact(
-                    vehicle.wheelContactTimers):
-                storylandVehicleDriveGrip(vehicle.nativeDefinition,vehicle.wheelContacts,
-                    vehicle.grounded,vehicle.contactsValid)>0;
+            const bool drivenWheelsOnGround=vehicleHasDrivenWheelContact(vehicle);
             const float drive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,
-                vehicle.speed,vehicle.throttle,dt,drivenWheelsOnGround)/vehicle.massMultiplier;
+                transmissionSpeed,vehicle.throttle,dt,drivenWheelsOnGround)/vehicle.massMultiplier;
             const float brake=storylandRetailVehicleBrakeDelta(vehicle.nativeDefinition,nativeControls.brake,dt);
-            const float rain=runtime.missionEnvironment?
-                std::clamp(runtime.missionEnvironment->weatherState.rain,0.0f,1.0f):0.0f;
-            applyVehicleTyreForces(vehicle,actor,drive*dt,brake,rain,dt,false,false,
-                runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0);
+            const float wetRoads=runtime.missionEnvironment?
+                storylandNativeWetRoads(runtime.missionEnvironment->weatherState):0;
+            applyVehicleTyreForces(vehicle,actor,drive*dt,brake,wetRoads,dt,false,false,
+                runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0,runtime.cheats.christmas);
             StorylandVcsVehicleSteering::expireReverse(recovery,
                 runtime.missionEnvironment->gameMilliseconds,creationSource);
             scripted->temporaryAction=recovery.action;
             vehicle.drivingStyle=scripted->drivingStyle=recovery.drivingStyle;
+        } else if(nativeRoadPhysics) {
+            if(!vehicle.policePursuing&&vehicle.nativeDefinition.maximumAiVelocity>0)
+                target=std::min(target,vehicle.nativeDefinition.maximumAiVelocity*StorylandVehicleStepsPerSecond);
+            if(missionStop||holdPlayer)target=0;
+            vehicle.handbrake=missionStop||holdPlayer;
+            float accelerator=target>vehicle.speed+.05f?1.0f:0.0f;
+            float brakePressure=vehicle.speed>target+.05f?1.0f:0.0f;
+            if(followRoadRoute) {
+                constexpr float worldSpeedToAiSpeed=60.0f/StorylandVehicleStepsPerSecond;
+                const auto pedals=StorylandRoadTraffic::roadPedals(target*worldSpeedToAiSpeed,
+                    vehicle.speed*worldSpeedToAiSpeed);
+                accelerator=pedals.accelerator;
+                // The bumper and stop-line speed envelopes above use the full service brake.
+                // Keep that brake available once either envelope calls for deceleration.
+                brakePressure=hazardSpeedLimit<=target?std::max(pedals.brake,brakePressure):pedals.brake;
+            }
+            vehicle.throttle=vehicle.engineOn&&vehicle.health>0&&!vehicle.water.engineFlooded?accelerator:0.0f;
+            vehicle.braking=brakePressure>0.0f;
+            if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,actor,*world,0);
+            const bool drivenWheelsOnGround=vehicleHasDrivenWheelContact(vehicle);
+            const float drive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,
+                transmissionSpeed,vehicle.throttle,dt,drivenWheelsOnGround)/vehicle.massMultiplier;
+            const float brake=storylandRetailVehicleBrakeDelta(vehicle.nativeDefinition,brakePressure,dt);
+            const float wetRoads=runtime.missionEnvironment?
+                storylandNativeWetRoads(runtime.missionEnvironment->weatherState):0;
+            applyVehicleTyreForces(vehicle,actor,drive*dt,brake,wetRoads,dt,false,false,
+                runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0,runtime.cheats.christmas);
         } else if(nativeTraffic) {
-            if(vehicle.nativeDefinition.maximumAiVelocity>0)
+            if(!vehicle.policePursuing&&vehicle.nativeDefinition.maximumAiVelocity>0)
                 target=std::min(target,vehicle.nativeDefinition.maximumAiVelocity*StorylandVehicleStepsPerSecond);
             vehicle.throttle=vehicle.engineOn&&vehicle.health>0&&!vehicle.water.engineFlooded&&
                 target>vehicle.speed?1.0f:0.0f;
         }
         float trafficEngine=nativeTraffic?engine*vehicle.throttle:engine;
-        if(!nativeTyres&&nativeTraffic&&world&&vehicle.nativeDefinition.hasNativeSuspension&&
+        if(!physicalTyres&&nativeTraffic&&world&&vehicle.nativeDefinition.hasNativeSuspension&&
             !vehicle.contactsValid)
             updateVehicleWheelContacts(vehicle,actor,*world,0);
-        if(!nativeTyres&&vehicle.nativeHandling&&(paths.vcs||!actor.water||vehicle.nativeDefinition.nativeType!=1)) {
+        if(!physicalTyres&&vehicle.nativeHandling&&(paths.vcs||!actor.water||vehicle.nativeDefinition.nativeType!=1)) {
             const float grip=vehicle.traction*9.81f*(actor.water?(vehicle.nativeDefinition.driveType=='4'?1.0f:.5f):storylandVehicleDriveGrip(vehicle.nativeDefinition,vehicle.wheelContacts,
                 vehicle.grounded,paths.vcs?vehicle.contactsValid:vehicle.suspensionAnchorValid));
             const float nativeDrive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,
-                vehicle.speed,nativeTraffic?vehicle.throttle:1.0f,dt,grip>0);
+                transmissionSpeed,nativeTraffic?vehicle.throttle:1.0f,dt,grip>0);
             trafficEngine=std::clamp(nativeDrive/vehicle.massMultiplier,0.0f,grip);
             if(!actor.water&&vehicle.grounded&&!vehicle.nativeDefinition.hasNativeSuspension)
                 trafficEngine=std::max(0.0f,trafficEngine-runtime.gravity*std::sin(vehicle.roadPitch*radians));
-            if(vehicle.nativeDefinition.maximumAiVelocity>0)target=std::min(target,vehicle.nativeDefinition.maximumAiVelocity*StorylandVehicleStepsPerSecond);
+            if(!vehicle.policePursuing&&vehicle.nativeDefinition.maximumAiVelocity>0)target=std::min(target,vehicle.nativeDefinition.maximumAiVelocity*StorylandVehicleStepsPerSecond);
         }
-        if(!nativeTyres) {
+        if(!physicalTyres) {
             if(nativeTraffic && target < vehicle.speed) {
                 // An AI target-speed reduction requests the native brake rate.
                 // The approach operation itself limits braking to the target;
@@ -8746,14 +10965,14 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 vehicle.speed=approach(vehicle.speed,target,std::min(nativeBrake,availableGrip));
             } else vehicle.speed=approach(vehicle.speed,target,trafficEngine*dt);
         }
-        if(!nativeTyres&&nativeTraffic&&world&&routeDriven&&(vehicle.aiMission==8||vehicle.aiMission==12)&&
+        if(!physicalTyres&&nativeTraffic&&world&&routeDriven&&(vehicle.aiMission==8||vehicle.aiMission==12)&&
             vehicle.nativeDefinition.hasNativeSuspension) {
             vehicle.handbrake=false;
             if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,actor,*world,0);
-            const float rain=runtime.missionEnvironment?
-                std::clamp(runtime.missionEnvironment->weatherState.rain,0.0f,1.0f):0.0f;
-            applyVehicleTyreForces(vehicle,actor,0,0,rain,dt,false,false,
-                runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0);
+            const float wetRoads=runtime.missionEnvironment?
+                storylandNativeWetRoads(runtime.missionEnvironment->weatherState):0;
+            applyVehicleTyreForces(vehicle,actor,0,0,wetRoads,dt,false,false,
+                runtime.missionEnvironment?runtime.missionEnvironment->controllerMode:0,runtime.cheats.christmas);
         }
         if(vehicle.nativeHandling&&!actor.water) {
             float& vertical=vehicleVerticalVelocity(vehicle);
@@ -8767,13 +10986,10 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             vehicle.springRollVelocity*=angularResistance;
             for(float& angularSpeed:vehicle.angularVelocity)angularSpeed*=angularResistance;
         }
-        vehicle.speed=std::min(vehicle.speed,signalSpeedLimit);
-        const bool physicalRoadFollow = !nativeTyres && !actor.water && !missionStop &&
-            !holdPlayer && !temporaryForward && !directBlock &&
-            actor.node < paths.nodes.size() && actor.nextNode < paths.nodes.size() &&
-            actor.node != actor.nextNode;
+        if(!physicalTyres)vehicle.speed=std::min(vehicle.speed,signalSpeedLimit);
+        const bool physicalRoadFollow=physicalRoadVehicle&&!physicalTyres&&roadSteeringTargetValid;
         vehicle.longitudinalAcceleration=(vehicle.speed-previousSpeed)/dt;
-        if(!nativeTyres && !physicalRoadFollow)
+        if(!physicalTyres && !physicalRoadFollow)
             vehicle.steeringAngle=approach(vehicle.steeringAngle,0,dt*80);
         if(!vehicle.nativeDefinition.hasNativeSuspension) {
         vehicle.suspensionVelocity+=(-vehicle.suspension*(25.0f*vehicle.handlingSuspensionForce)-
@@ -8786,48 +11002,21 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         else vehicle.stoppedSeconds=0;
         if(actor.blockedSeconds>0.0f)actor.blockedSeconds=std::max(0.0f,actor.blockedSeconds-dt);
         const auto previousActor=actor;
-        StorylandNativePoint roadFollowTarget{};
-        bool physicalCornerBraking = false;
-        if (physicalRoadFollow) {
-            const float lookAhead = std::clamp(3.5f + std::max(0.0f, vehicle.speed) * 0.55f,
-                4.0f, 17.0f);
-            if (!StorylandVehicleRoadFollow::lookAhead(paths, actor, lookAhead,
-                world ? &world->zones : nullptr, vehicle.avoidLevelTransitions,
-                vehicle.lanePolicySet && vehicle.fastLane, ignoreDisabledRoads, roadFollowTarget))
-                roadFollowTarget = paths.nodes[actor.nextNode].position;
-            const float wheelbase = storylandVehicleWheelbase(vehicle.nativeDefinition,
-                vehicle.halfLength * 1.6f);
-            const float grip = std::max(0.2f, vehicle.traction);
-            const float turnLimit = StorylandVehicleRoadFollow::cornerSpeedLimit(target,
-                actor.yaw, actor.position, roadFollowTarget, grip, wheelbase);
-            if (vehicle.speed > turnLimit) {
-                const float brake = std::max(0.5f, vehicle.handlingBrake) * dt;
-                vehicle.speed = approach(vehicle.speed, turnLimit, brake);
-                physicalCornerBraking = true;
-            }
-        }
-        const bool physicalCoasting=vehicle.speed<0||nativeTyres;
-        if(physicalCoasting) {
-            const float headingCosine=std::cos(actor.yaw*radians),headingSine=std::sin(actor.yaw*radians);
-            actor.position.x+=(headingCosine*vehicle.speed-headingSine*vehicle.lateralSpeed)*dt;
-            actor.position.y+=(headingSine*vehicle.speed+headingCosine*vehicle.lateralSpeed)*dt;
-            const float rotation=vehicle.yawVelocity*dt;
-            const float c=std::cos(rotation*radians),s=std::sin(rotation*radians);
-            const float speed=vehicle.speed,lateral=vehicle.lateralSpeed;
-            vehicle.speed=c*speed+s*lateral;vehicle.lateralSpeed=c*lateral-s*speed;
-            actor.yaw+=rotation;
-        } else if(missionStop||holdPlayer||temporaryForward) {
-            actor.position.x+=std::cos(actor.yaw*radians)*vehicle.speed*dt;
-            actor.position.y+=std::sin(actor.yaw*radians)*vehicle.speed*dt;
-        } else if (physicalRoadFollow) {
-            StorylandVehicleRoadFollow::integrate(actor, vehicle.steeringAngle,
-                vehicle.yawVelocity, vehicle.speed, vehicle.lateralSpeed,
-                storylandVehicleWheelbase(vehicle.nativeDefinition, vehicle.halfLength * 1.6f),
-                std::max(1.0f, vehicle.handlingSteerLock), dt, roadFollowTarget,
-                vehicle.nativeDefinition.twoWheels());
-            StorylandVehicleRoadFollow::updateProgress(paths, actor,
-                world ? &world->zones : nullptr, vehicle.avoidLevelTransitions,
-                vehicle.lanePolicySet && vehicle.fastLane, ignoreDisabledRoads);
+        const bool advancePhysicalBody=physicalRoadVehicle||nativeTyres||vehicle.speed<0||
+            missionStop||holdPlayer||temporaryForward;
+        if(physicalRoadFollow) {
+            const float contactGrip=storylandVehicleContactGrip(vehicle.nativeDefinition,vehicle.wheelContacts,
+                vehicle.grounded,vehicle.contactsValid);
+            StorylandVehicleRoadFollow::integrate(actor,vehicle.steeringAngle,
+                vehicle.yawVelocity,vehicle.speed,vehicle.lateralSpeed,
+                storylandVehicleWheelbase(vehicle.nativeDefinition,vehicle.halfLength*1.6f),
+                std::max(1.0f,vehicle.handlingSteerLock),dt,roadFollowTarget,
+                vehicle.nativeDefinition.twoWheels(),
+                vehicle.editorSteeringOverride?vehicle.editorSteeringAngle:
+                    std::numeric_limits<float>::quiet_NaN(),
+                vehicle.traction,contactGrip,vehicle.turnMassMultiplier);
+        } else if(advancePhysicalBody) {
+            StorylandVehicleRoadFollow::advanceBody(actor,vehicle.speed,vehicle.lateralSpeed,vehicle.yawVelocity,dt);
         } else if (routeDriven && actor.destinationRouteFinished) {
             const float response=std::clamp(vehicle.handlingSteerLock*2.0f /
                 std::max(0.5f,vehicle.turnMassMultiplier),12.0f,90.0f);
@@ -8862,20 +11051,22 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             storylandAdvanceNativeTraffic(paths,actor,dt*vehicle.speed/8,world ? &world->zones : nullptr,
                 vehicle.avoidLevelTransitions,vehicle.lanePolicySet && vehicle.fastLane,ignoreDisabledRoads);
         }
-        if(!physicalCoasting && !physicalRoadFollow) {
+        if(!advancePhysicalBody&&!physicalRoadFollow) {
             actor.position.x-=std::sin(actor.yaw*radians)*vehicle.lateralSpeed*dt;
             actor.position.y+=std::cos(actor.yaw*radians)*vehicle.lateralSpeed*dt;
         }
+        if(!actor.water)advanceVehicleVerticalDrift(vehicle,actor.position,dt);
         const float turn=std::remainder(actor.yaw-previousActor.yaw,360.0f)*radians;
-        vehicle.yawVelocity=turn/(dt*radians);
+        if(!advancePhysicalBody)vehicle.yawVelocity=turn/(dt*radians);
         const float steer=std::atan(turn*storylandVehicleWheelbase(vehicle.nativeDefinition,vehicle.halfLength*1.6f)/
             std::max(0.01f,std::fabs(vehicle.speed)*dt))/radians;
-        if(!nativeTyres && !physicalRoadFollow)vehicle.steeringAngle=approach(vehicle.steeringAngle,
+        if(!advancePhysicalBody&&!physicalRoadFollow)vehicle.steeringAngle=approach(vehicle.steeringAngle,
             std::clamp(steer,-vehicle.handlingSteerLock,vehicle.handlingSteerLock),dt*180);
         if(holdPlayer)vehicle.steeringAngle=0;
-        vehicle.braking=physicalCornerBraking||(nativeTyres?nativeControls.brake>0.0f:
-            missionStop||holdPlayer||vehicle.longitudinalAcceleration<-1||
-                (nativeTraffic&&target<previousSpeed-0.01f));
+        if(!nativeTyres&&!(nativeRoadPhysics&&followRoadRoute))
+            vehicle.braking=missionStop||holdPlayer||vehicle.longitudinalAcceleration<-1||
+                (nativeTraffic&&target<previousSpeed-0.01f);
+        vehicle.braking=vehicle.braking||physicalCornerBraking;
         if (!vehicle.alarmMilliseconds || vehicle.alarmMilliseconds == UINT16_MAX)
             vehicle.headlightsOn=storylandVehicleLampsRequired(runtime,vehicle)&&vehicle.health>0;
         StorylandNativePoint collisionPoint;
@@ -8886,18 +11077,20 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             if(!actor.water && !vehicle.nativeDefinition.hasNativeSuspension &&
                vehicleGroundHeight(*world,actor.position.x,actor.position.y,previousActor.position.z,floor) &&
                std::fabs(floor-previousActor.position.z)<0.85f)actor.position.z=floor;
-            const auto move=nativeTyres?moveNativeVehicleBody(*world,previousActor,actor,vehicle):
+            const auto move=physicalTyres?moveNativeVehicleBody(*world,previousActor,actor,vehicle):
                 storylandMoveNativeBody(*world,previousActor.position,actor.position,
                     supportedVehicleBody(*world,vehicle,actor));
             const float wanted=distance(actor.position,previousActor.position);
             const float made=distance(move.position,previousActor.position);
-            volumeBlocked=!move.clear||(!nativeTyres&&move.blocked&&made<wanted*0.15f);
+            volumeBlocked=!move.clear||(!physicalTyres&&move.blocked&&made<wanted*0.15f);
             worldContact=move.contact;
             if(move.blocked&&!worldContact.valid)vehicle.speed=std::min(vehicle.speed,2.0f);
             if(move.clear)actor.position=move.position;
         }
-        const bool worldBlocked=volumeBlocked||(world&&!nativeTyres&&
-            vehicleWorldBlocked(*world,previousActor,actor,vehicle,&collisionPoint,&worldContact));
+        StorylandNativeContact obstructionContact;
+        const bool worldBlocked=volumeBlocked||(world&&!physicalTyres&&
+            vehicleWorldBlocked(*world,previousActor,actor,vehicle,&collisionPoint,&obstructionContact));
+        if(obstructionContact.valid)worldContact=obstructionContact;
         bool blocked=worldBlocked,playerCollision=false;
         int32_t collidedVehicle=-1;
         StorylandNativeContact pairContact;
@@ -8931,6 +11124,10 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 if(collidedVehicle<0) {
                     collidedVehicle=int32_t(other);
                     pairContact=sampledContact;
+                    pairContact.bodyPosition=candidate.position;
+                    pairContact.bodyPositionValid=true;
+                    pairContact.bodyYaw=candidate.yaw;
+                    pairContact.bodyYawValid=true;
                 }
                 vehicle.lastCollidedSlot=int32_t(other);
                 runtime.vehicles[other].lastCollidedSlot=int32_t(index);
@@ -8943,55 +11140,79 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         if(vehicle.vcsTrafficRail.active&&(worldContact.valid||collidedVehicle>=0))
             vehicle.vcsTrafficRail.active=false;
         if(blocked||worldContact.valid) {
-            float impact=std::fabs(vehicle.speed);
+            float impact=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road?0.0f:std::fabs(vehicle.speed);
             if(collidedVehicle>=0&&!worldBlocked)
-                impact=transferVehicleContact(runtime,previousActor,vehicle,cars[size_t(collidedVehicle)],
-                    runtime.vehicles[size_t(collidedVehicle)],pairContact);
+                impact=transferVehicleContact(runtime,actor,vehicle,cars[size_t(collidedVehicle)],
+                    runtime.vehicles[size_t(collidedVehicle)],pairContact,dt);
             else if(worldContact.valid) {
-                const auto hit=applyVehicleWorldImpulse(vehicle,previousActor,worldContact);
+                const auto hit=world?applyVehicleNativeObjectImpulse(runtime,*world,vehicle,actor,
+                    worldContact,int32_t(index),dt):applyVehicleWorldImpulse(vehicle,actor,worldContact,dt);
                 impact=hit.closingSpeed;
-                storylandEjectVcsMissionBikeRiders(runtime,previousActor,vehicle,
-                    vehicleBikeImpact(vehicle,previousActor,worldContact,
+                if(hit.impulse>0) {worldContact.normal=hit.normal;worldContact.point=hit.point;}
+                storylandEjectVcsMissionBikeRiders(runtime,actor,vehicle,
+                    vehicleBikeImpact(vehicle,actor,worldContact,
                         hit.impulse/std::max(1.0f,vehicle.mass),false));
             }
             const bool damagingImpact=impact>1.0f&&vehicle.impactCooldown<=0;
             if(blocked) {
+                const float movingYaw=actor.yaw;
                 actor=worldBlocked?previousActor:lastSafeActor;
+                rebaseVehicleMotionHeading(vehicle,movingYaw,actor.yaw);
                 if(collidedVehicle>=0)actor.blockedSeconds=std::max(actor.blockedSeconds,0.65f);
             }
-            vehicleImpact(runtime,actor,vehicle,impact,worldContact.valid?&worldContact.point:
-                worldBlocked?&collisionPoint:nullptr);
+            if(worldContact.valid||pairContact.valid||vehicle.nativeDefinition.domain!=StorylandVehicleDomain::Road)
+                vehicleImpact(runtime,actor,vehicle,impact,worldContact.valid?&worldContact.point:
+                    pairContact.valid?&pairContact.point:worldBlocked?&collisionPoint:nullptr);
             const float damage=!damagingImpact?0.0f:paths.vcs?
                 (vehicle.onlyDamagedByPlayer?0:storylandVehicleCollisionDamage(vehicle,impact*5,false)):
                 (vehicle.canBeDamaged&&!(vehicle.damageProofs&8u)&&
                     storylandLcsVehicleDamageSourceAllowed(runtime,index,playerCollision)?impact*5:0);
+            const float previousHealth=vehicle.health;
             vehicle.health = std::max(0.0f, vehicle.health - damage);
+            if(damage>0) {
+                StorylandMissionEnvironment::DamageSource source;
+                if(!worldBlocked&&collidedVehicle>=0&&size_t(collidedVehicle)<runtime.vehicles.size()&&
+                    runtime.vehicles[size_t(collidedVehicle)].scriptHandle>=0)
+                    source={StorylandMissionEnvironment::DamageSourceKind::Vehicle,
+                        runtime.vehicles[size_t(collidedVehicle)].scriptHandle};
+                storylandCaptureVehicleFireSource(runtime,index,source,true);
+                if(previousHealth>0&&vehicle.health<=0)
+                    storylandArmVehicleLethalExplosion(runtime,index,source,false);
+            }
             if (damage > 0) {
                 vehicle.visiblyDamaged = true;
                 if (vehicle.doorDamage[0] == 0) vehicle.doorDamage[0] = 1;
             }
-            if(!worldContact.valid&&!pairContact.valid)vehicle.suspensionVelocity+=std::min(2.0f,impact*0.16f);
+            if(vehicle.nativeDefinition.domain!=StorylandVehicleDomain::Road&&
+                !worldContact.valid&&!pairContact.valid)vehicle.suspensionVelocity+=std::min(2.0f,impact*0.16f);
             if(worldBlocked&&!worldContact.valid) {vehicle.speed=0;vehicle.lateralSpeed=0;}
         }
 
         if(world&&!actor.water) {
+            retainVehicleVerticalDrift(vehicle,previousActor.position,actor.position);
             const auto supportedPosition=actor.position;
-            actor.position.z=previousActor.position.z;
+            if(!usesNativeVehicleSuspension(vehicle.nativeDefinition))
+                actor.position.z=previousActor.position.z;
             applyVehicleGravity(vehicle,actor.position,*world,dt,runtime.gravity,actor.yaw);
             const auto settled=storylandMoveNativeBody(*world,supportedPosition,actor.position,supportedVehicleBody(*world,vehicle,actor));
-            resolveVehicleBodyMovement(vehicle,actor,supportedPosition,settled);
+            resolveVehicleBodyMovement(vehicle,actor,supportedPosition,settled,dt,&runtime,world,int32_t(index));
             const auto support=supportedVehicleBody(*world,vehicle,actor);
             updateVehicleRoadReference(vehicle,support.pitch,-support.roll);
-            if(actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
-                const auto& from=paths.nodes[actor.node].position;
-                const auto& to=paths.nodes[actor.nextNode].position;
-                const float length=distance(from,to);
-                const float ratio=length>0.001f?std::clamp(actor.distance/length,0.0f,1.0f):0.0f;
-                actor.groundOffset=actor.position.z-(from.z+(to.z-from.z)*ratio);
-            }
         } else if(world&&actor.water) {
             actor.position.z=previousActor.position.z;
             applyVehicleWater(vehicle,actor.position,*world,dt,runtime.gravity,true,actor.yaw);
+        }
+        if(physicalRoadVehicle&&!nativeTyres&&!actor.destinationRouteFinished) {
+            StorylandVehicleRoadFollow::updateProgress(paths,actor,
+                world?&world->zones:nullptr,vehicle.avoidLevelTransitions,
+                vehicle.lanePolicySet&&vehicle.fastLane,ignoreDisabledRoads);
+        }
+        if(world&&!actor.water&&actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
+            const auto& from=paths.nodes[actor.node].position;
+            const auto& to=paths.nodes[actor.nextNode].position;
+            const float length=distance(from,to);
+            const float ratio=length>.001f?std::clamp(actor.distance/length,0.0f,1.0f):0.0f;
+            actor.groundOffset=actor.position.z-(from.z+(to.z-from.z)*ratio);
         }
         if (routeDriven) {
             scripted->x=actor.position.x;
@@ -9021,7 +11242,26 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             }
         }
     }
-    separateVehiclePairs(runtime,cars,world);
+    separateVehiclePairs(runtime,cars,world,dt,exitSeparationSlot,
+        exitSeparationSlot>=0?&exitSeparationRemaining:nullptr);
+    if(exitSeparationSlot>=0&&(!trackExitActor||exitTrackedSlot!=exitSeparationSlot)) {
+        const size_t slot=size_t(exitSeparationSlot);
+        bool overlapping=false;
+        for(size_t other=0;other<cars.size()&&other<runtime.vehicles.size();++other) {
+            if(other==slot)continue;
+            const float x=cars[slot].position.x-cars[other].position.x;
+            const float y=cars[slot].position.y-cars[other].position.y;
+            const float reach=runtime.vehicles[slot].halfLength+runtime.vehicles[slot].halfWidth+
+                runtime.vehicles[other].halfLength+runtime.vehicles[other].halfWidth+8.0f;
+            if(x*x+y*y>reach*reach)continue;
+            if(overlapVehicles(cars[slot],runtime.vehicles[slot],
+                cars[other],runtime.vehicles[other])) {overlapping=true;break;}
+        }
+        if(!overlapping) {
+            runtime.exitSeparationVehicleSlot=-1;
+            runtime.exitSeparationVehicleIdentity=0;
+        }
+    }
     if(world)for(size_t i=0;i<cars.size()&&i<runtime.vehicles.size();++i)
         if(runtime.vehicles[i].nativeDefinition.domain!=StorylandVehicleDomain::Air&&
             !scriptVehicleFrozen(runtime,runtime.vehicles[i])&&
@@ -9031,40 +11271,68 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 auto& vehicle=runtime.vehicles[i];
                 const bool retailTrafficSurface=storylandUpdateVcsTrafficSurface(vehicle,cars[i],*world,
                     runtime.missionEnvironment?runtime.missionEnvironment->nativeFrameCounter:runtime.fallenWorldFrame);
-                const float physicsSeconds=retailTrafficSurface||vehicleAttachedToRope(runtime,vehicle)?0.0f:dt;
+                const bool sleeping=refreshSleepingVehicle(vehicle,cars[i],*world);
+                const float physicsSeconds=retailTrafficSurface||sleeping||
+                    vehicleAttachedToRope(runtime,vehicle)?0.0f:dt;
                 const bool playerDriver=int(i)==runtime.occupiedVehicle&&runtime.playerVehicleSeat<0&&
                     int(i)!=storylandRemoteVehicleSlot(runtime);
                 const bool driverInput=playerDriver&&runtime.vehicleAction!=StorylandVehicleAction::Exit;
                 updateVehicleWheelContacts(vehicle,cars[i],*world,physicsSeconds,driverInput,
-                    runtime.gravity,playerDriver);
+                    runtime.gravity,playerDriver,&runtime,int32_t(i));
+                const bool normalDriverExit=playerDriver&&runtime.vehicleAction==StorylandVehicleAction::Exit&&
+                    runtime.transitionVehicle==int(i)&&runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit;
+                const bool unattendedParked=vehicle.abandonedBody&&vehicle.parked&&
+                    !vehicle.hasDriver&&!vehicle.missionDriver&&!vehicle.coopControlled;
+                if(physicsSeconds>0&&(normalDriverExit||unattendedParked))settleParkedRoadMotion(vehicle);
                 if(paths.vcs&&runtime.missionEnvironment&&(vehicle.bodyContact||
                     std::any_of(vehicle.wheelContacts.begin(),vehicle.wheelContacts.end(),
                         [](bool contact){return contact;})))
                     vehicle.lastNativeVehicleContactAt=runtime.missionEnvironment->gameMilliseconds;
             }
-    if(runtime.vehicleAction==StorylandVehicleAction::Exit&&runtime.transitionVehicle>=0&&
-        (runtime.playerVehicleSeat<0||runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::MovingExit)&&
+    if(trackExitActor&&runtime.vehicleAction==StorylandVehicleAction::Exit&&
+        runtime.transitionVehicle==exitTrackedSlot&&runtime.transitionVehicle>=0&&
         size_t(runtime.transitionVehicle)<cars.size()&&
-        size_t(runtime.transitionVehicle)<carPositions.size()) {
+        size_t(runtime.transitionVehicle)<runtime.vehicles.size()) {
         const size_t slot=size_t(runtime.transitionVehicle);
-        const auto& previous=carPositions[slot];
         const auto& current=cars[slot];
-        const float angle=(current.yaw-previous.yaw)*radians;
+        const float angle=(current.yaw-exitYawBefore)*radians;
         const float cosine=std::cos(angle),sine=std::sin(angle);
-        const float x=runtime.vehicleActionDoor.x-previous.position.x;
-        const float y=runtime.vehicleActionDoor.y-previous.position.y;
+        const float x=runtime.vehicleActionDoor.x-exitPositionBefore.x;
+        const float y=runtime.vehicleActionDoor.y-exitPositionBefore.y;
         runtime.vehicleActionDoor.x=current.position.x+cosine*x-sine*y;
         runtime.vehicleActionDoor.y=current.position.y+sine*x+cosine*y;
-        runtime.vehicleActionDoor.z+=current.position.z-previous.position.z;
+        float verticalTravel=current.position.z-exitPositionBefore.z;
+        if(trackExitSuspension&&int32_t(slot)==exitTrackedSlot&&
+            slot<runtime.vehicles.size()&&!current.water&&
+            runtime.vehicles[slot].nativeDefinition.hasNativeSuspension)
+            verticalTravel+=runtime.vehicles[slot].suspension-exitSuspensionBefore;
+        runtime.vehicleActionDoor.z+=verticalTravel;
     }
     runtime.playerPosition=player;
     refreshMovementCars(runtime,cars);
+    storylandAdvanceBoatScreenSpray(runtime.boatScreenSpray,
+        paths.vcs&&(runtime.extendedAndSaFeatures||runtime.aeroUltraHighScreenDroplets)&&world&&!cinematic&&runtime.health>0&&
+            runtime.occupiedVehicle<0&&runtime.visibleArea==0,
+        storylandBoatSprayPlayerAtSurface(runtime.playerWater.active,runtime.playerWater.underwater),
+        player,dt,carPositions,cars,runtime.vehicles,
+        [&](float x,float y,float& surface) {
+            return world&&storylandNativeWaterHeight(*world,x,y,surface);
+        });
     if(world)storylandUpdateVehiclePedestrianImpacts(runtime,*world,pedestrians,cars,carPositions,player,dt);
     for(size_t index=0;index<cars.size()&&index<runtime.vehicles.size();++index) {
         auto& vehicle=runtime.vehicles[index];
         storylandUpdateBloodyTyres(runtime,cars[index],vehicle,world,dt);
-        if(paths.vcs&&!scriptVehicleFrozen(runtime,vehicle))
-            storylandEjectVcsMissionBikeRiders(runtime,cars[index],vehicle,vehicleBikeSpin(vehicle,cars[index]));
+        if(!scriptVehicleFrozen(runtime,vehicle)&&vehicle.nativeDefinition.twoWheels()) {
+            const auto motion=vehicleBikeSpin(vehicle,cars[index],bikePhysicsTime(runtime));
+            const bool playerDriver=int32_t(index)==runtime.occupiedVehicle&&runtime.playerVehicleSeat<0;
+            const auto impact=vehicleBikeRecordedImpact(vehicle,cars[index],playerDriver);
+            if(paths.vcs)storylandEjectVcsMissionBikeRiders(runtime,cars[index],vehicle,impact.eject?impact:motion);
+            if(int32_t(index)==runtime.occupiedVehicle&&impact.eject&&
+                (runtime.pendingBikeImpactVehicle!=runtime.occupiedVehicle||impact.damage>runtime.pendingBikeImpact.damage)) {
+                runtime.pendingBikeImpactVehicle=runtime.occupiedVehicle;
+                runtime.pendingBikeImpact=impact;
+            }
+        }
         const bool eligible=runtime.occupiedVehicle<0&&runtime.vehicleAction==StorylandVehicleAction::None&&
             runtime.health>0&&runtime.playerControl&&vehicle.hasDriver&&vehicle.health>0;
         const bool contact=eligible&&index<carPositions.size()&&storylandSweptVehicleTouchesPlayer(
@@ -9083,9 +11351,9 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         storylandAdvanceVcsMissionPedFalls(runtime,*world,dt);
         advanceMissionCharacterGravity(runtime,*world,dt);
     }
-    if(paths.vcs)storylandSyncVcsServicePassengers(runtime,pedestrians,cars);
+    storylandSyncVcsServicePassengers(runtime,pedestrians,cars);
     runtime.movementPedestrians.clear();for(const auto& actor:pedestrians)runtime.movementPedestrians.push_back(actor.position);
-    if (world && paths.vcs && !cinematic) {
+    if (world && runtime.missionEnvironment && !cinematic) {
         const auto placeServiceOccupant = [&](size_t truckSlot, size_t pedSlot, StorylandNativePoint& position,int seat) {
                 const auto& truck = runtime.vehicles[truckSlot];
                 const auto& actor = cars[truckSlot];
@@ -9133,7 +11401,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             storylandStampCharacterSoundEvent(runtime,speech);
             runtime.soundEvents.push_back(speech);
         }
-        storylandHandoffVcsViceDrivers(runtime,pedestrians,cars,placeServiceDriver);
+        storylandHandoffPoliceDrivers(runtime,pedestrians,cars,placeServiceDriver);
         std::vector<uint64_t> seatedCrew;
         seatedCrew.reserve(pedestrians.size());
         for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index)
@@ -9159,7 +11427,13 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
     auto contactObstacles=storylandPedContactObstacles(runtime);
     for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index) {
         auto& actor=pedestrians[index];auto& ped=runtime.pedestrians[index];
-        if(ped.serviceVehicleIdentity)continue;
+        if(!runtime.cheats.christmas)ped.winterSlipWait=-1.0f;
+        ped.zombie.sprinting=false;
+        if(ped.serviceVehicleIdentity) {
+            storylandInterruptAmbientRoutine(runtime,index);
+            if(ped.zombie.active)storylandRestoreZombiePedestrian(ped);
+            continue;
+        }
         if (ped.naturalPedType < 0) ped.naturalPedType = ped.stats.pedType;
         storylandUpdateZombiePedestrian(runtime,ped);
         if(ped.scriptHandle>=0) {
@@ -9168,26 +11442,91 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             storylandClearVcsFirefighterTask(ped);
         }
         if (ped.scriptHandle >= 0 && runtime.missionEnvironment &&
-            runtime.missionEnvironment->missionCharacters.count(ped.scriptHandle)) continue;
+            runtime.missionEnvironment->missionCharacters.count(ped.scriptHandle)) {
+            storylandInterruptAmbientRoutine(runtime,index);continue;
+        }
         if (ped.scriptHandle >= 0) ped.scriptHandle = -1;
         storylandAdvancePopulationPedestrian(ped,runtime.missionEnvironment&&
             runtime.missionEnvironment->killFrenzyStatus==1);
         if(ped.renderAlpha==0) {
+            storylandInterruptAmbientRoutine(runtime,index);
             storylandClearVcsFirefighterTask(ped);
             continue;
         }
+        if(ped.psychicControlled||ped.ragdoll.active||(ped.ragdoll.requested&&!ped.ragdoll.failed)) {
+            ped.combatSpeed=0;
+            if(ped.health<=0) {
+                ped.state=StorylandPedState::Dead;ped.deathTime+=dt;
+                ped.clearFlee();ped.clearGunThreat();
+                storylandInterruptAmbientRoutine(runtime,index);
+                storylandClearVcsMedicTask(ped);storylandClearVcsFirefighterTask(ped);
+            }
+            continue;
+        }
+        if(cinematic&&ped.health>0) {ped.combatSpeed=0;continue;}
+        if(!ped.routine.random)ped.routine.random=actor.routeSeed%2147483646u+1u;
         float waterHeight=0;
         if(world&&deepCharacterWater(*world,actor.position,waterHeight)) {
+            storylandInterruptAmbientRoutine(runtime,index);
+            if(cinematic) {ped.combatSpeed=0;continue;}
+            const float entryVelocity=ped.water.active?ped.water.verticalSpeed:
+                ped.bulletReaction.knockdown?ped.bulletReaction.fall.velocity[2]:0;
+            if(!ped.water.active)ped.water.verticalSpeed=entryVelocity;
             if(ped.bulletReaction.knockdown)ped.bulletReaction={};
             storylandClearVcsFirefighterTask(ped);
+            const float origin=ped.nativeRootValid?ped.nativeRoot.z-actor.position.z:1.04f;
+            const auto body=storylandSamplePedWaterBody(*world,ped.stats.modelId,
+                actor.position,actor.yaw,origin,waterHeight);
             const auto water=storylandStepWaterCharacter(ped.water,actor.position.z,waterHeight,true,
                 false,false,true,dt,runtime.crime.vcs,ped.combatSpeed,
-                ped.naturalPedType>=0?ped.naturalPedType:ped.stats.pedType);
+                ped.naturalPedType>=0?ped.naturalPedType:ped.stats.pedType,
+                true,false,false,&body,ped.health>0);
             const auto previous=actor.position;
             auto next=previous;next.z=water.height;
-            const auto movement=storylandMovePlayTestCharacter(*world,runtime,previous,next,int(index),true);
+            if(runtime.crime.vcs&&ped.health>0&&!ped.water.drowning) {
+                StorylandNativePoint target{previous.x+std::cos(actor.yaw*radians),
+                    previous.y+std::sin(actor.yaw*radians),previous.z};
+                uint8_t moveState=storylandAmbientPedContactMoveState(ped);
+                if(ped.fleeActive) {
+                    if(ped.fleeFromPlayer)ped.fleePosition=player;
+                    target={previous.x+(previous.x-ped.fleePosition.x),
+                        previous.y+(previous.y-ped.fleePosition.y),previous.z};
+                    moveState=ped.fleeWalking?2:4;
+                    ped.timer=std::max(0.0f,ped.timer-dt);
+                } else if(ped.policePursuing&&ped.policeLastKnownPositionValid) {
+                    target=ped.policeCanSeePlayer?player:ped.policeLastKnownPosition;
+                    moveState=std::hypot(target.x-previous.x,target.y-previous.y)>1.0f?4:1;
+                } else if(ped.state==StorylandPedState::Walk&&actor.nextNode<paths.nodes.size()) {
+                    target=paths.nodes[actor.nextNode].position;
+                    if(std::hypot(target.x-previous.x,target.y-previous.y)<.1f)moveState=1;
+                }
+                if(ped.patrol.group&&ped.patrol.role&&!ped.fleeActive&&!ped.policePursuing)
+                    for(size_t other=0;other<pedestrians.size()&&other<runtime.pedestrians.size();++other)
+                        if(runtime.pedestrians[other].patrol.group==ped.patrol.group&&
+                            runtime.pedestrians[other].patrol.role==0) {
+                            const auto& leader=pedestrians[other];
+                            const auto formation=storylandVcsFormationTarget(ped.patrol.role,
+                                {leader.position.x,leader.position.y,leader.position.z},
+                                leader.yaw-90,ped.patrol.spacingRandom);
+                            target={formation[0],formation[1],previous.z};
+                            moveState=std::hypot(target.x-previous.x,target.y-previous.y)>.5f?2:1;
+                            break;
+                        }
+                const float travel=storylandStepPedSurfaceSwimming(ped.water,moveState,dt,
+                    runtime.reactionBindings);
+                const float rate=ped.stats.valid?ped.stats.headingChangeRate:15.0f;
+                const auto swim=StorylandPedNavigation::step({previous.x,previous.y,previous.z},
+                    actor.yaw,{target.x,target.y,previous.z},dt>0?travel/dt:0,
+                    rate*50.0f,dt,.05f);
+                next.x=swim.position[0];next.y=swim.position[1];actor.yaw=swim.heading;
+            } else if(runtime.crime.vcs)
+                storylandStepPedSurfaceSwimming(ped.water,1,dt,runtime.reactionBindings);
+            const auto movement=storylandMovePlayTestCharacter(*world,runtime,previous,next,
+                int(index),true,false);
             if(movement.clear)actor.position=movement.position;
             if(movement.blocked)ped.water.verticalSpeed=0;
+            ped.combatSpeed=dt>0?std::hypot(actor.position.x-previous.x,
+                actor.position.y-previous.y)/dt:0;
             const auto damage=storylandApplyNativePedDamage(ped.health,ped.armour,water.damage,false,
                 ped.stats.valid?ped.stats.defendWeakness:1.0f,true);
             if(damage.accepted) {
@@ -9204,17 +11543,24 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 }
                 ped.health=damage.health;ped.armour=damage.armour;
             }
-            ped.state=ped.health<=0?StorylandPedState::Dead:StorylandPedState::Idle;
-            ped.combatSpeed=0;ped.melee={};ped.hostile=false;ped.clearFlee();ped.clearGunThreat();
+            if(ped.health<=0) {
+                ped.state=StorylandPedState::Dead;ped.combatSpeed=0;
+                ped.hostile=false;ped.clearFlee();
+            } else if(!runtime.crime.vcs) {
+                ped.state=StorylandPedState::Idle;ped.combatSpeed=0;
+                ped.hostile=false;ped.clearFlee();
+            }
+            ped.melee={};ped.ranged={};ped.contact.clear();ped.clearGunThreat();
             if(ped.health<=0)ped.deathTime+=dt;
             if(water.entered)runtime.soundEvents.emplace_back(StorylandPlayTestSound::WaterSplash);
             storylandUpdateSwimmingParticles(runtime,ped.water,actor.position,waterHeight,
-                actor.yaw,ped.combatSpeed,ped.water.verticalSpeed,dt,water.entered,ped.health>0);
+                actor.yaw,ped.combatSpeed,entryVelocity,dt,water.entered,ped.health>0);
             runtime.movementPedestrians[index]=actor.position;
             continue;
         }
         storylandStepWaterCharacter(ped.water,actor.position.z,0,false,false,false,true,dt,runtime.crime.vcs);
         if(ped.health<=0) {
+            storylandInterruptAmbientRoutine(runtime,index);
             if(world&&ped.bulletReaction.knockdown)
                 storylandAdvanceBulletKnockdown(runtime,*world,ped.bulletReaction,
                     actor.position,actor.yaw,dt,int32_t(index));
@@ -9233,12 +11579,14 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         if(world&&ped.bulletReaction.knockdown&&
             storylandAdvanceBulletKnockdown(runtime,*world,ped.bulletReaction,
                 actor.position,actor.yaw,dt,int32_t(index))) {
+            storylandInterruptAmbientRoutine(runtime,index);
             runtime.movementPedestrians[index]=actor.position;
             ped.melee={};ped.ranged={};ped.contact.clear();ped.combatSpeed=0;
             storylandClearVcsMedicTask(ped);storylandClearVcsFirefighterTask(ped);
             continue;
         }
         if(ped.bulletReaction.active(runtime.elapsed)) {
+            storylandInterruptAmbientRoutine(runtime,index);
             ped.melee={};ped.ranged={};ped.contact.clear();ped.combatSpeed=0;
             storylandClearVcsMedicTask(ped);
             storylandClearVcsFirefighterTask(ped);
@@ -9246,12 +11594,14 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
         }
         if(storylandPlayerReactionHoldsTarget(runtime.playerReaction,StorylandReactionTargetKind::Ambient,
             int32_t(index),ped.stats.modelId)) {
+            storylandInterruptAmbientRoutine(runtime,index);
             ped.melee={};ped.ranged={};ped.combatSpeed=0;
             storylandClearVcsMedicTask(ped);
             storylandClearVcsFirefighterTask(ped);
             continue;
         }
-        const bool fleeTimerExpired=ped.fleeActive&&ped.timer<dt;
+        ped.routine.advance(dt);
+        const bool fleeTimerExpired=ped.fleeActive&&ped.timer<=dt;
         ped.timer=std::max(0.0f,ped.timer-dt);
         const bool civilian=ped.scriptHandle<0&&!ped.fortBaxterSoldier&&!ped.policePursuing&&
             ped.serviceRole==StorylandServiceRole::Civilian&&ped.stats.valid&&
@@ -9273,18 +11623,32 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             ped.hostile=true;ped.clearFlee();ped.clearGunThreat();
             ped.weaponCooldown=std::max(ped.weaponCooldown,.25f);
         }
-        const bool zombieTarget=ped.zombie.active&&runtime.health>0&&!runtime.wastedActive&&
-            (!runtime.missionEnvironment||!runtime.missionEnvironment->cutscene.playing)&&
-            std::fabs(actor.position.z-player.z)<3.0f;
+        const bool zombieControl=storylandHalloweenControlAllowed(runtime);
+        const bool directZombiePursuit=ped.zombie.active&&!storylandLcsHalloweenAggressor(runtime,ped);
+        const int zombieTargetIndex=zombieControl?storylandZombieSelectTarget(runtime,index,pedestrians,player):-2;
+        const bool zombieTarget=zombieTargetIndex!=-2;
+        const StorylandNativePoint zombieTargetPosition=zombieTargetIndex>=0?
+            pedestrians[size_t(zombieTargetIndex)].position:player;
         if(ped.zombie.active) {
-            ped.hostile=false;ped.playOptionHostile=false;ped.melee={};ped.ranged={};
+            ped.hostile=zombieTarget;ped.playOptionHostile=false;ped.ranged={};
             ped.clearFlee();ped.clearGunThreat();
+            if(!zombieControl&&!runtime.crime.vcs)ped.melee={};
+        }
+        const int halloweenThreat=zombieControl?storylandHalloweenFindThreat(runtime,index,pedestrians):-1;
+        if(halloweenThreat>=0&&!ped.zombie.active) {
+            if(!ped.fleeActive||ped.halloweenFear) {
+                ped.startFlee(pedestrians[size_t(halloweenThreat)].position,2.0f);
+                ped.halloweenFear=true;
+            }
+        } else if(ped.halloweenFear) {
+            ped.halloweenFear=false;
+            if(ped.fleeActive&&!ped.fleeFromPlayer)ped.clearFlee();
         }
         bool danger=false;
         StorylandNativePoint dangerPosition;
         // Running is not an attack. Only an approaching vehicle on a collision
         // course causes an automatic flee response.
-        if(!ped.zombie.active)for(size_t car=0;car<cars.size()&&car<runtime.vehicles.size();++car) {
+        if(!directZombiePursuit)for(size_t car=0;car<cars.size()&&car<runtime.vehicles.size();++car) {
             if(runtime.vehicles[car].craneCarried||!runtime.vehicles[car].collisionEnabled||
                 !runtime.vehicles[car].visible)continue;
             const float signedSpeed=runtime.vehicles[car].speed;
@@ -9321,6 +11685,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 if(movement.clear)actor.position=movement.position;
                 runtime.movementPedestrians[index]=actor.position;
             })) {
+            storylandInterruptAmbientRoutine(runtime,index);
             if(!medicWasTreating&&ped.emergencyTreating) {
                 StorylandPlayTestSoundEvent speech(StorylandPlayTestSound::Damage);
                 speech.speaker=int(index);speech.position=actor.position;speech.positioned=true;
@@ -9371,78 +11736,177 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                         }
                     }
                 }
-            }))continue;
+            })) {storylandInterruptAmbientRoutine(runtime,index);continue;}
         if(ped.fleeActive) {
             if(ped.fleeFromPlayer)ped.fleePosition=player;
             if(fleeTimerExpired) {
                 const float range=std::hypot(actor.position.x-ped.fleePosition.x,
                     actor.position.y-ped.fleePosition.y);
                 if(ped.fleeFromPlayer&&range<30.0f)ped.timer=5;
-                else ped.clearFlee();
+                else {
+                    const bool walking=ped.fleeWalking;
+                    ped.clearFlee();ped.routine.rejoinRoute=true;
+                    if(!ped.hostile&&!ped.policePursuing&&(ped.routine.nextRandom()&1u)) {
+                        const float duration=walking?ped.routine.roadLookSeconds():2.5f;
+                        ped.routine.begin(StorylandPedRoutinePhase::FinishFlee,duration);
+                        ped.routine.fleeRecoveryWalking=walking;
+                    }
+                }
             }
         }
-        if(ped.zombie.active) {
+        if(directZombiePursuit) {
             ped.state=zombieTarget&&ped.coughTime<=0&&
-                std::hypot(actor.position.x-player.x,actor.position.y-player.y)>StorylandBrawnZombie::arrivalRadius?
+                std::hypot(actor.position.x-zombieTargetPosition.x,actor.position.y-zombieTargetPosition.y)>StorylandBrawnZombie::arrivalRadius?
                 StorylandPedState::Walk:StorylandPedState::Idle;
         } else if(danger)ped.startFlee(dangerPosition,2);
         else if(ped.coughTime>0||ped.threatWaiting)ped.state=StorylandPedState::Idle;
         else if(ped.fleeActive)ped.state=StorylandPedState::Flee;
         else if(ped.hostile) ped.state=StorylandPedState::Combat;
         else if(ped.timer==0)ped.state=StorylandPedState::Walk;
+        if(!storylandAmbientRoutineAvailable(ped))storylandInterruptAmbientRoutine(runtime,index);
+        else {
+            auto& routine=ped.routine;
+            const auto* currentLink=storylandAmbientPedestrianLink(paths,actor);
+            if(routine.active()&&!routine.chatting()&&routine.remaining<=0&&
+                (!routine.crossing()||!currentLink||!currentLink->crossesRoad))routine.clear();
+            if((routine.rejoinRoute||!storylandAmbientPedestrianLink(paths,actor))&&
+                routine.phase!=StorylandPedRoutinePhase::NoRoute) {
+                const auto route=storylandRejoinPedestrianRoute(paths,actor);
+                if(route.found) {
+                    routine.rejoinRoute=false;
+                    routine.routeNode=routine.routeNext=UINT32_MAX;
+                } else if(!routine.active())routine.begin(StorylandPedRoutinePhase::NoRoute,1.0f);
+            }
+            storylandAdvanceAmbientChat(runtime,paths,world,pedestrians,index,dt);
+            if(routine.active()) {ped.state=StorylandPedState::Idle;ped.combatSpeed=0;}
+        }
         float speed=ped.state==StorylandPedState::Flee?
             (ped.fleeWalking?runtime.pedestrianWalkSpeed:runtime.pedestrianRunSpeed):
             ped.state==StorylandPedState::Walk?runtime.pedestrianWalkSpeed:0;
+        const bool sprinting=directZombiePursuit&&ped.zombie.runner&&zombieTarget&&
+            !ped.melee.active&&speed>0&&std::hypot(actor.position.x-zombieTargetPosition.x,
+                actor.position.y-zombieTargetPosition.y)>3.0f;
+        if(sprinting)speed=runtime.sprintSpeed;
+        if(ped.melee.active) {speed=0;actor.yaw=ped.melee.heading;}
         if(speed>0&&ped.stats.valid&&runtime.missionEnvironment&&
             runtime.missionEnvironment->animationMovementSpeed) {
-            const int32_t movement=ped.state==StorylandPedState::Flee&&!ped.fleeWalking?1:0;
+            const int32_t movement=sprinting?2:ped.state==StorylandPedState::Flee&&!ped.fleeWalking?1:0;
             const int32_t weapon=ped.weapon<runtime.weapons.size()?runtime.weapons[ped.weapon].nativeId:0;
             const int32_t group=storylandNativePedWeaponLocomotionGroup(paths.vcs,weapon,ped.stats.animationGroup);
             const float nativeSpeed=runtime.missionEnvironment->animationMovementSpeed(group,movement);
             if(std::isfinite(nativeSpeed)&&nativeSpeed>0)speed=nativeSpeed;
         }
-        bool controlledCrossing=false;
-        if(!ped.zombie.active&&actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
-            const auto& links=paths.nodes[actor.node].links;
-            const auto crossing=std::find_if(links.begin(),links.end(),[&](const auto& l){return l.target==actor.nextNode&&l.crossesRoad;});
-            controlledCrossing=crossing!=links.end()&&crossing->trafficLight;
-            if(controlledCrossing&&!actor.crossingCommitted&&ped.state==StorylandPedState::Walk&&
-                storylandRetailPedestrianLight(runtime.trafficClockMilliseconds,paths.vcs)!=StorylandTrafficLight::Green) {
-                speed=0;ped.state=StorylandPedState::Idle;
-            }
-            if(crossing!=links.end())for(size_t car=0;car<cars.size()&&car<runtime.vehicles.size();++car) {
+        bool nearbyCrossingRoute=true;
+        if(ped.patrol.group&&ped.patrol.role) {
+            const auto projection=storylandRejoinPedestrianRoute(paths,actor);
+            nearbyCrossingRoute=projection.found&&projection.separation<=2.0f;
+        }
+        bool crossingRoute=false;
+        if(!directZombiePursuit&&nearbyCrossingRoute&&
+            actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
+            const auto* crossing=storylandAmbientPedestrianLink(paths,actor);
+            crossingRoute=crossing&&crossing->crossesRoad;
+            bool approaching=false;
+            if(crossingRoute&&!actor.crossingCommitted)for(size_t car=0;car<cars.size()&&car<runtime.vehicles.size();++car) {
                 if(runtime.vehicles[car].craneCarried||!runtime.vehicles[car].collisionEnabled||
                     !runtime.vehicles[car].visible)continue;
-                if(std::fabs(actor.position.z-cars[car].position.z)>1.5f)continue;
-                const float c=std::cos(cars[car].yaw*radians),s=std::sin(cars[car].yaw*radians);
                 const auto& end=paths.nodes[actor.nextNode].position;
-                const float x=(actor.position.x+end.x)*.5f-cars[car].position.x,
-                    y=(actor.position.y+end.y)*.5f-cars[car].position.y;
-                const float along=x*c+y*s,lateral=std::fabs(-x*s+y*c);
-                if(along>-runtime.vehicles[car].halfLength&&along<runtime.vehicles[car].speed*2.0f+4&&
-                    lateral<runtime.vehicles[car].halfWidth+1.5f) {speed=0;break;}
+                if(storylandPedCrossingVehicleApproaches(actor.position,end,cars[car].position,
+                    cars[car].yaw,runtime.vehicles[car].speed,runtime.vehicles[car].halfLength,
+                    runtime.vehicles[car].halfWidth)) {approaching=true;break;}
             }
+            if(storylandAmbientRoutineAvailable(ped)) {
+                auto& routine=ped.routine;
+                const bool newEdge=routine.routeNode!=actor.node||routine.routeNext!=actor.nextNode;
+                if(newEdge) {
+                    routine.routeNode=actor.node;routine.routeNext=actor.nextNode;routine.crossingReady=false;
+                    if(routine.crossing())routine.clear();
+                    if(crossingRoute&&actor.distance>.5f)actor.crossingCommitted=true;
+                    else if(!crossingRoute&&actor.nextNode==actor.previousNode&&!routine.active())
+                        routine.begin(StorylandPedRoutinePhase::DoubleBack,3.5f);
+                }
+                if(crossingRoute&&!actor.crossingCommitted) {
+                    if(!routine.active()&&!routine.crossingReady)
+                        routine.begin(crossing->trafficLight?StorylandPedRoutinePhase::TrafficLight:
+                            StorylandPedRoutinePhase::CrossRoad,crossing->trafficLight?.5f:1.0f);
+                    const bool green=storylandRetailPedestrianLight(runtime.trafficClockMilliseconds,paths.vcs)==
+                        StorylandTrafficLight::Green;
+                    if(storylandAdvancePedCrossingWait(routine,green,approaching)) {
+                        speed=0;ped.state=StorylandPedState::Idle;
+                    } else if(!routine.active())ped.state=StorylandPedState::Walk;
+                }
+                if(routine.active()) {speed=0;ped.state=StorylandPedState::Idle;}
+            }
+        }
+        const bool winterWalking=world&&runtime.visibleArea==0&&!cinematic&&
+            ped.state==StorylandPedState::Walk&&speed>.1f&&civilian&&
+            storylandWinterElderly(ped.stats)&&!ped.hostile&&!ped.zombie.active&&
+            !ped.fleeActive&&!ped.extendedCrouch&&!ped.melee.active&&!ped.ranged.active&&
+            !ped.emergencyScriptOwned&&!ped.turfWarActorId&&!ped.patrol.group&&
+            !ped.contact.active()&&!ped.populationFadeOut&&ped.renderAlpha==255;
+        if(storylandWinterSlipDue(ped.winterSlipWait,runtime.winterSlipRandom,
+            runtime.cheats.christmas,winterWalking,dt)) {
+            const auto& position=actor.position;
+            uint8_t surface=0;
+            StorylandNativePoint normal{};
+            const float ground=storylandTraceNativeGround(*world,
+                {position.x,position.y,position.z+.20f},
+                {position.x,position.y,position.z-.25f},surface,&normal);
+            float water=0;
+            const bool wet=storylandNativeWaterHeight(*world,position.x,position.y,water)&&
+                water>position.z+.02f;
+            const bool exposed=storylandTraceNativeBuildings(*world,
+                {position.x,position.y,position.z+1.8f},
+                {position.x,position.y,position.z+50.0f})>=.999f;
+            const auto duration=[&](int32_t id) {
+                if(runtime.missionEnvironment&&runtime.missionEnvironment->animationDuration) {
+                    const float value=runtime.missionEnvironment->animationDuration(0,id);
+                    if(std::isfinite(value)&&value>0.0f)return value;
+                }
+                return runtime.reactionBindings.duration?runtime.reactionBindings.duration(id,0):0.0f;
+            };
+            const auto flags=[&](int32_t id,uint16_t& value) {
+                if(runtime.missionEnvironment&&runtime.missionEnvironment->animationAssociationFlags&&
+                    runtime.missionEnvironment->animationAssociationFlags(0,id,value))return true;
+                return runtime.reactionBindings.associationFlags&&
+                    runtime.reactionBindings.associationFlags(id,0,value);
+            };
+            const uint32_t now=runtime.missionEnvironment?runtime.missionEnvironment->gameMilliseconds:
+                runtime.trafficClockMilliseconds;
+            if(std::isfinite(ground)&&ground>=0.0f&&ground<1.0f&&normal.z>.65f&&!wet&&exposed&&
+                storylandBeginWinterSlip(ped.bulletReaction,paths.vcs,
+                    storylandWinterRandom(runtime.winterSlipRandom)<.25f,runtime.elapsed,now,duration,flags)) {
+                ped.state=StorylandPedState::Idle;ped.timer=0;ped.combatSpeed=0;
+                ped.clearGunThreat();ped.contact.clear();
+                runtime.movementPedestrians[index]=actor.position;
+                continue;
+            }
+            // A sheltered or unsupported pedestrian can try again later.
+            ped.winterSlipWait=10.0f;
         }
         const auto previous=actor;
         const bool fleeing=ped.state==StorylandPedState::Flee&&ped.fleeActive;
-        if(ped.zombie.active&&zombieTarget&&speed>0) {
-            const float dx=player.x-actor.position.x,dy=player.y-actor.position.y;
-            const float length=std::hypot(dx,dy);
-            const float advance=std::min(speed*dt,std::max(0.0f,length-StorylandBrawnZombie::arrivalRadius));
-            if(length>0&&advance>0) {
-                actor.position.x+=dx*advance/length;actor.position.y+=dy*advance/length;
-                actor.yaw=std::atan2(dy,dx)/radians;
-            }
+        const float headingRate=ped.stats.valid&&std::isfinite(ped.stats.headingChangeRate)?
+            std::max(0.0f,ped.stats.headingChangeRate)*StorylandNativePhysicsRate:375.0f;
+        bool followingAmbientRoute=false;
+        if(directZombiePursuit&&zombieTarget&&speed>0) {
+            const auto next=StorylandPedNavigation::step(
+                {actor.position.x,actor.position.y,actor.position.z},actor.yaw,
+                {zombieTargetPosition.x,zombieTargetPosition.y,zombieTargetPosition.z},
+                speed,headingRate,dt,StorylandBrawnZombie::arrivalRadius);
+            actor.position={next.position[0],next.position[1],next.position[2]};
+            actor.yaw=next.heading;
+            speed=dt>0?next.travelled/dt:0;
+            if(speed<=.00001f)ped.state=StorylandPedState::Idle;
         } else if(fleeing&&speed>0) {
             const auto target=pedestrianFleeDestination(ped,actor,paths,world,dt);
-            const float dx=target.x-actor.position.x,dy=target.y-actor.position.y;
-            const float length=std::hypot(dx,dy);
-            if(length>.0001f) {
-                const float advance=std::min(speed*dt,length);
-                actor.position.x+=dx*advance/length;actor.position.y+=dy*advance/length;
-                actor.yaw=std::atan2(dy,dx)/radians;
-            }
-        } else if(!ped.zombie.active) {
+            const auto next=StorylandPedNavigation::step(
+                {actor.position.x,actor.position.y,actor.position.z},actor.yaw,
+                {target.x,target.y,target.z},speed,headingRate,dt);
+            actor.position={next.position[0],next.position[1],next.position[2]};
+            actor.yaw=next.heading;
+            speed=dt>0?next.travelled/dt:0;
+        } else if(!directZombiePursuit) {
             size_t leader=SIZE_MAX;
             if(ped.patrol.group&&ped.patrol.role&&storylandPatrolFaction(ped)>=0)
                 for(size_t other=0;other<pedestrians.size()&&other<runtime.pedestrians.size();++other)
@@ -9452,8 +11916,28 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                     }
             if(leader!=SIZE_MAX) {
                 const auto& lead=pedestrians[leader];
-                const auto target=storylandVcsFormationTarget(ped.patrol.role,
+                auto target=storylandVcsFormationTarget(ped.patrol.role,
                     {lead.position.x,lead.position.y,lead.position.z},lead.yaw-90,ped.patrol.spacingRandom);
+                bool followingNode=false;
+                if(world) {
+                    const auto clear=storylandTraceNativeSegment(*world,
+                        {actor.position.x,actor.position.y,actor.position.z+1.0f},
+                        {target[0],target[1],target[2]+1.0f})>=.99f;
+                    if(clear)ped.patrol.seekNode=UINT32_MAX;
+                    else {
+                        const auto node=ped.patrol.seekNode;
+                        if(node>=paths.nodes.size()||paths.nodes[node].disabled||
+                            distance(actor.position,paths.nodes[node].position)<1.25f) {
+                            ped.patrol.seekNode=StorylandLawNavigation::seekNode(paths,actor.position,
+                                {target[0],target[1],target[2]},uint16_t(actor.routeSeed));
+                        }
+                        if(ped.patrol.seekNode<paths.nodes.size()) {
+                            const auto& point=paths.nodes[ped.patrol.seekNode].position;
+                            target={point.x,point.y,point.z};
+                            followingNode=true;
+                        }
+                    }
+                }
                 float runSpeed=runtime.pedestrianRunSpeed;
                 if(runtime.missionEnvironment&&runtime.missionEnvironment->animationMovementSpeed) {
                     const int32_t weapon=ped.weapon<runtime.weapons.size()?runtime.weapons[ped.weapon].nativeId:0;
@@ -9462,7 +11946,8 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                     if(std::isfinite(nativeRun)&&nativeRun>0)runSpeed=nativeRun;
                 }
                 const auto next=storylandStepPatrolFollower({actor.position.x,actor.position.y,actor.position.z},
-                    actor.yaw,target,speed,speed>0?runSpeed:0,dt);
+                    actor.yaw,target,speed,speed>0?runSpeed:0,dt,ped.patrol.running,
+                    !followingNode&&ped.patrol.waiting,headingRate);
                 actor.position={next.position[0],next.position[1],next.position[2]};
                 actor.yaw=next.heading;
                 const float requestedDistance=std::hypot(actor.position.x-previous.position.x,
@@ -9470,10 +11955,19 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 // Arrival and turning in place are not failed movement attempts.
                 speed=dt>0?requestedDistance/dt:0;
                 ped.patrol.running=next.running&&requestedDistance>.00001f;
+                ped.patrol.waiting=!followingNode&&next.waiting;
                 if(requestedDistance<.00001f)ped.state=StorylandPedState::Idle;
-                // Keep navigation references current without moving the body to a node.
-                actor.node=lead.node;actor.nextNode=lead.nextNode;actor.distance=lead.distance;
-            } else storylandAdvanceNativeTraffic(paths,actor,dt*speed/1.25f);
+            } else if(speed>0) {
+                const auto route=storylandPreviewPedestrianRoute(paths,actor,dt*speed);
+                const auto next=StorylandPedNavigation::step(
+                    {actor.position.x,actor.position.y,actor.position.z},actor.yaw,
+                    {route.position.x,route.position.y,route.position.z},speed,headingRate,dt);
+                actor.position={next.position[0],next.position[1],next.position[2]};
+                actor.yaw=next.heading;
+                speed=dt>0?next.travelled/dt:0;
+                if(speed<=.00001f)ped.state=StorylandPedState::Idle;
+                followingAmbientRoute=true;
+            }
         }
         if(paths.vcs&&ped.fortBaxterSoldier&&world) {
             const StorylandNativeZone* base=nullptr;
@@ -9484,6 +11978,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 // Turn back on the same retail path; never let a generated
                 // base patrol wander onto the streets outside the fence.
                 actor=previous;
+                followingAmbientRoute=false;
                 if(previous.node<paths.nodes.size()&&previous.nextNode<paths.nodes.size()) {
                     const auto& backlinks=paths.nodes[previous.nextNode].links;
                     if(std::any_of(backlinks.begin(),backlinks.end(),[&](const auto& link) {
@@ -9516,15 +12011,18 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             if(speed>0&&(move.blocked||!supported)) {
                 const float angle=std::atan2(candidate.y-previous.position.y,candidate.x-previous.position.x);
                 for(float turn:{0.7f,-0.7f,1.4f,-1.4f}) {
-                    StorylandNativePoint side{previous.position.x+std::cos(angle+turn)*speed*dt,
-                        previous.position.y+std::sin(angle+turn)*speed*dt,previous.position.z};
+                    const auto next=StorylandPedNavigation::step(
+                        {previous.position.x,previous.position.y,previous.position.z},previous.yaw,
+                        {previous.position.x+std::cos(angle+turn),previous.position.y+std::sin(angle+turn),
+                            previous.position.z},speed,headingRate,dt);
+                    StorylandNativePoint side{next.position[0],next.position[1],next.position[2]};
                     const StorylandNativePoint sideTop{side.x,side.y,side.z+0.36f},sideBottom{side.x,side.y,side.z-0.75f};
                     const float sideFloor=storylandTraceNativeGround(*world,sideTop,sideBottom,surface);
                     if(sideFloor>=1&&!world->collisionModels.empty())continue;
                     if(sideFloor<1)side.z=sideTop.z+(sideBottom.z-sideTop.z)*sideFloor;
                     const auto detour=storylandMoveAmbientPedestrian(runtime,*world,index,
                         previous.position,side,previous.yaw,dt,contactObstacles);
-                    if(detour.clear&&!detour.blocked) {move=detour;break;}
+                    if(detour.clear&&!detour.blocked) {move=detour;actor.yaw=next.heading;break;}
                 }
             }
             const float progress=std::hypot(move.position.x-previous.position.x,move.position.y-previous.position.y);
@@ -9539,7 +12037,7 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             if(!move.clear || (speed>0&&!ped.contact.active()&&progress<speed*dt*0.2f)) {
                 const float facing=actor.yaw;
                 actor=previous;actor.blockedSeconds+=dt;
-                if(ped.patrol.group&&ped.patrol.role)actor.yaw=facing;
+                actor.yaw=facing;
                 if(ped.state==StorylandPedState::Walk&&!ped.contact.obstructed&&!ped.contact.active()) {
                     ped.state=StorylandPedState::Idle;ped.timer=.2f;
                 }
@@ -9556,6 +12054,10 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                 }
             } else {
                 actor.position=move.position;actor.blockedSeconds=0;
+                if(followingAmbientRoute) {
+                    actor=storylandCommitPedestrianRoute(paths,previous,move.position,actor.yaw);
+                    actor.blockedSeconds=0;
+                }
                 if(fleeing&&ped.fleeLastNode<paths.nodes.size()&&ped.fleeNextNode<paths.nodes.size()) {
                     actor.node=ped.fleeLastNode;actor.nextNode=ped.fleeNextNode;
                     actor.previousNode=UINT32_MAX;actor.crossingCommitted=false;
@@ -9565,7 +12067,6 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
                     actor.distance=length>.0001f?std::clamp(((actor.position.x-from.x)*(to.x-from.x)+
                         (actor.position.y-from.y)*(to.y-from.y)+(actor.position.z-from.z)*(to.z-from.z))/length,0.0f,length):0;
                 }
-                if(controlledCrossing&&actor.node==previous.node&&progress>.001f)actor.crossingCommitted=true;
                 if(actor.node<paths.nodes.size()&&actor.nextNode<paths.nodes.size()) {
                     const auto& a=paths.nodes[actor.node].position;const auto& b=paths.nodes[actor.nextNode].position;
                     const float edge=distance(a,b),t=edge>0?std::clamp(actor.distance/edge,0.0f,1.0f):0;
@@ -9574,14 +12075,25 @@ void storylandUpdatePlayTestTraffic(StorylandPlayTestRuntime& runtime,const Stor
             }
             runtime.movementPedestrians[index]=actor.position;
             storylandPublishPedContact(contactObstacles,uint64_t(index)+1,actor.position,ped.contact);
-        }
+        } else if(followingAmbientRoute)
+            actor=storylandCommitPedestrianRoute(paths,previous,actor.position,actor.yaw);
+        if(crossingRoute&&actor.node==previous.node&&speed>0&&!ped.routine.active()&&
+            std::hypot(actor.position.x-previous.position.x,actor.position.y-previous.position.y)>.001f)
+            actor.crossingCommitted=true;
+        ped.zombie.sprinting=sprinting&&std::hypot(actor.position.x-previous.position.x,
+            actor.position.y-previous.position.y)>.001f;
     }
     if(world)storylandResolvePedestrianContacts(runtime,*world,pedestrians,dt,contactObstacles);
+    if(world)updatePedestrianSnowFootprints(runtime,*world,pedestrians,player);
     for(size_t index=0;index<cars.size()&&index<runtime.vehicles.size();++index) {
         const auto& position=cars[index].position;
         runtime.vehicles[index].scriptTravel.finish({position.x,position.y,position.z});
     }
     storylandRefreshPlayTestVehicles(runtime, paths, cars, player, runtime.vehicles.size(),world,&pedestrians);
+    if (runtime.missionEnvironment) {
+        for (size_t index = 0; index < cars.size() && index < runtime.vehicles.size(); ++index)
+            storylandInitializeVcsVehicleComponents(runtime.vehicles[index], *runtime.missionEnvironment);
+    }
     refreshMovementCars(runtime,cars);
 }
 static bool storylandUpdateEntryExitTransition(StorylandPlayTestRuntime& runtime,StorylandNativePoint& player,
@@ -9984,6 +12496,27 @@ static StorylandLcsEntityExtensionState::Task* storylandRefreshLcsPlayerWalkTarg
 void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     StorylandNativePoint& player,float& heading,float cameraYaw,const StorylandPlayTestInput& rawInput,
     bool jump,bool interact,std::vector<StorylandNativeTrafficActor>& cars,float seconds) {
+    for(auto& vehicle:runtime.vehicles)storylandUpdateIvHandling(vehicle,runtime.cheats.ivHandling);
+    if(!runtime.paused&&!runtime.pauseMenu&&std::isfinite(seconds)&&seconds>0) {
+        const bool walking=runtime.cheats.christmas&&runtime.visibleArea==0&&runtime.health>0&&
+            runtime.grounded&&!runtime.jumpLaunching&&!runtime.playerWater.active&&
+            !runtime.playerBulletReaction.knockdown&&runtime.occupiedVehicle<0&&
+            runtime.vehicleAction==StorylandVehicleAction::None&&
+            runtime.debugMovement==StorylandDebugMovement::Walking&&
+            (!runtime.missionEnvironment||(!runtime.missionEnvironment->cutscene.playing&&
+                !runtime.missionEnvironment->playerPositionFrozen&&
+                runtime.missionEnvironment->playerAttachedVehicle<0&&
+                !runtime.missionEnvironment->activeVcsCharacterAttachment(runtime.crime.vcs?0:1)));
+        storylandUpdateSnowFootsteps(runtime.snowFootprints,runtime.playerSnowFootsteps,
+            world,player,heading,walking);
+    }
+    if(!runtime.paused&&!runtime.pauseMenu&&std::isfinite(seconds)&&seconds>0) {
+        const auto* roadChanges=runtime.missionEnvironment?&runtime.missionEnvironment->roadChanges:nullptr;
+        const auto destination=storylandResolveMissionGpsDestination(runtime.pauseMapWaypoint,
+            runtime.missionEnvironment,player,runtime.missionRoutesEnabled,world.paths.vcs);
+        runtime.gpsRoute.update(world.paths,player,destination,
+            runtime.extendedAndSaFeatures,roadChanges);
+    }
     if(!runtime.paused&&!runtime.pauseMenu&&std::isfinite(seconds)&&seconds>0) {
         runtime.playerAnimationMoveDelta={};
         runtime.playerAnimationMoveDeltaValid=false;
@@ -9998,6 +12531,11 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         runtime.vehicleAction==StorylandVehicleAction::None&&
         runtime.playerReaction.action!=StorylandPlayerReaction::EvadeDive)
         storylandAdvanceVcsFootstepMarkCounter(runtime.missionEnvironment->playerVcsFootstepMarks);
+    if(runtime.playerRagdoll.active||(runtime.playerRagdoll.requested&&!runtime.playerRagdoll.failed)) {
+        player=runtime.playerPosition;
+        runtime.playerBulletReaction={};runtime.playerJetSkiFallActive=false;
+        return;
+    }
     if(runtime.playerBulletReaction.knockdown&&!runtime.paused&&!runtime.pauseMenu&&
         std::isfinite(seconds)&&seconds>0) {
         auto* environment=runtime.missionEnvironment;
@@ -10032,6 +12570,8 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
     runtime.playerPosition=player;
     auto* environment=runtime.missionEnvironment;
     auto& sprintState=runtime.playerSprint;
+    if(environment&&runtime.cheats.unlimitedSprint&&environment->playerSprintEnergy<environment->playerSprintMaximum)
+        environment->playerSprintEnergy=environment->playerSprintMaximum;
     if(!sprintState.association&&runtime.playerSprintBlend>0) {
         sprintState.association=true;
         sprintState.blendDelta=runtime.playerSprintFading?-1.0f:2.0f;
@@ -10084,13 +12624,9 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         const bool inWater = runtime.occupiedVehicle < 0 &&
             deepCharacterWater(world, player, waterHeight);
         auto& boundary = environment->vcsSwimmingBoundary;
-        const float force = boundary.advance(player.x, player.y, inWater);
+        const float force = boundary.advance(player.x, player.y, inWater, dt);
         if (inWater) {
-            boundary.velocity += force * StorylandNativePhysicsRate /
-                std::max(1.0f, runtime.playerMass);
-            boundary.velocity *= std::exp(-4.0f * dt);
-            boundary.velocity = std::clamp(boundary.velocity,
-                -4.0f * StorylandNativePhysicsRate, 4.0f * StorylandNativePhysicsRate);
+            boundary.advanceCurrent(force, runtime.playerMass, dt, StorylandNativePhysicsRate);
         }
     }
     auto input=storylandDelayedMovementInput(runtime,rawInput,environment?environment->drunkInputDelay:0);
@@ -10281,7 +12817,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             if (target >= 0 && size_t(target) < cars.size() && size_t(target) < runtime.vehicles.size()) {
                 auto& vehicle = runtime.vehicles[size_t(target)];
                 if(!vehicle.nativeDefinition.retailTransitions) {
-                    runtime.vehicleTransitionError="Missing native vehicle entry/exit associations for model "+
+                    runtime.vehicleTransitionError="Entry and exit animation links are missing for vehicle model "+
                         std::to_string(vehicle.nativeDefinition.modelId);
                     return;
                 }
@@ -10293,7 +12829,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     float floor=0;
                     if(access.vcs&&(access.helicopter||access.hovercraft)) {
                         if(!vcsHelicopterHeightAboveSurface(world,cars[size_t(target)],vehicle,access.heightAboveGround)) {
-                            runtime.vehiclePhysicsError="Native VCS helicopter exit requires a valid entity/surface query.";
+                            runtime.vehiclePhysicsError="Could not check for a clear place to leave the helicopter.";
                             return;
                         }
                     } else if(vehicleGroundHeight(world,cars[size_t(target)].position.x,cars[size_t(target)].position.y,
@@ -10323,51 +12859,68 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                 runtime.vehicleExitRight=false;
                 runtime.vehicleWasParked=vehicle.parked;
                 if(environment) {environment->playerExitVehicleRequested=false;environment->playerVehicleTransition=true;}
-                if(!storylandVcsOrdinaryBoat(vehicle.nativeDefinition)&&
-                    (runtime.playerVehicleSeat<0||runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit))
+                const bool road=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
+                if(runtime.playerVehicleSeat<0&&!storylandVcsOrdinaryBoat(vehicle.nativeDefinition)&&
+                    runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit)
                     vehicle.parked = true;
                 if(!vehicle.positionFrozen&&runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
-                    runtime.playerVehicleSeat<0&&!storylandVcsOrdinaryBoat(vehicle.nativeDefinition))vehicle.speed=0;
+                    runtime.playerVehicleSeat<0&&!storylandVcsOrdinaryBoat(vehicle.nativeDefinition)&&
+                    !road)vehicle.speed=0;
                 }
             }
         }
         if (!remote&&runtime.vehicleAction != VehicleAction::None) {
             const size_t target = size_t(runtime.transitionVehicle);
             if (target >= cars.size() || target >= runtime.vehicles.size()) {
+                clearPlayerVehicleTransitionRequest(runtime);
                 runtime.vehicleAction = VehicleAction::None;
                 runtime.transitionVehicle = -1;
+                runtime.vehicleTransitionPrepared=false;
+                if(runtime.occupiedVehicle<0)runtime.playerVehicleSeat=-1;
                 return;
             }
             auto& car = cars[target];
             auto& vehicle = runtime.vehicles[target];
             if(scriptVehicleAccessBlocked(runtime,vehicle,runtime.vehicleAction==VehicleAction::Exit)) {
                 storylandCancelPassengerSideCarjack(runtime,vehicle);
+                clearPlayerVehicleTransitionRequest(runtime);
                 vehicle.parked=runtime.vehicleWasParked;runtime.vehicleAction=VehicleAction::None;
                 if(runtime.occupiedVehicle<0)runtime.playerVehicleSeat=-1;
                 runtime.transitionVehicle=-1;runtime.vehicleTransitionPrepared=false;return;
             }
             if (runtime.vehicleAction == VehicleAction::Hijack &&
                 storylandMissionDriverProtected(runtime, vehicle)) {
+                storylandCancelPassengerSideCarjack(runtime, vehicle);
                 vehicle.parked = runtime.vehicleWasParked;
+                clearPlayerVehicleTransitionRequest(runtime);
                 runtime.vehicleAction = VehicleAction::None;
                 runtime.transitionVehicle = -1;
-                if (environment) {
-                    environment->playerVehicleTransition = false;
-                }
+                runtime.vehicleTransitionPrepared=false;
+                if(runtime.occupiedVehicle<0)runtime.playerVehicleSeat=-1;
                 return;
             }
-            if(!vehicle.positionFrozen&&runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
+            const bool passiveRoadExit=runtime.vehicleAction==VehicleAction::Exit&&
+                vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
+            if(!passiveRoadExit&&!storylandPlayerSeekingVehicle(runtime,target)&&!vehicle.positionFrozen&&
+                runtime.vehicleEntryVariant!=StorylandVehicleEntryVariant::MovingExit&&
                 runtime.playerVehicleSeat<0&&!storylandVcsOrdinaryBoat(vehicle.nativeDefinition))vehicle.speed=0;
             if(!vehicle.nativeDefinition.retailTransitions) {
-                runtime.vehicleTransitionError="Native vehicle entry/exit animations are not loaded for model "+
+                runtime.vehicleTransitionError="Entry and exit animations are not loaded for vehicle model "+
                     std::to_string(vehicle.nativeDefinition.modelId);
                 vehicle.parked=runtime.vehicleWasParked;
+                storylandCancelPassengerSideCarjack(runtime, vehicle);
+                clearPlayerVehicleTransitionRequest(runtime);
                 runtime.vehicleAction=VehicleAction::None;runtime.transitionVehicle=-1;
                 runtime.vehicleTransitionPrepared=false;
                 if(environment)environment->playerVehicleTransition=false;
                 return;
             }
             updateRetailVehicleTransition(runtime,world,player,heading,cars,target,dt);
+            if(runtime.vehicleAction!=VehicleAction::None&&!storylandPlayerSeekingVehicle(runtime,target)&&
+                !storylandVcsOrdinaryBoat(vehicle.nativeDefinition)&&runtime.vehicleAction!=VehicleAction::Exit) {
+                vehicle.parked=true;
+                if(runtime.playerVehicleSeat<0&&!vehicle.positionFrozen)vehicle.speed=0;
+            }
             return;
         }
     }
@@ -10381,8 +12934,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             const auto impact=runtime.pendingBikeImpact;
             runtime.pendingBikeImpactVehicle=-1;
             runtime.pendingBikeImpact={};
-            ejectBikeRider(runtime,player,heading,cars,size_t(controlledVehicle),impact);
-            return;
+            if(ejectBikeRider(runtime,world,player,heading,cars,size_t(controlledVehicle),impact))return;
         }
         if(remote&&!runtime.playerControl&&!world.paths.vcs) {runtime.movementSpeed=0;return;}
         if (vehicle.coopControlled) {
@@ -10428,18 +12980,23 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             task=oldTask;vehicle.aiActive=oldAi;vehicle.aiMission=oldMission;
             if(crashed) {
                 task.x=car.position.x;task.y=car.position.y;task.z=car.position.z;
-                std::string error;storylandExplodeScriptVehicle(*environment,vehicle.scriptHandle,error);
+                std::string error;storylandExplodeScriptVehicle(*environment,vehicle.scriptHandle,error,runtime.crime.vcs);
             }
             runtime.movementSpeed=0;return;
         }
         if(!remote) {
-            auto fall=vehicleBikeSpin(vehicle,car);
+            auto fall=vehicleBikeSpin(vehicle,car,bikePhysicsTime(runtime));
+            const auto recorded=vehicleBikeRecordedImpact(vehicle,car,runtime.playerVehicleSeat<0);
+            if(recorded.eject)fall=recorded;
             if(runtime.crime.vcs&&vehicle.nativeDefinition.twoWheels()&&vehicle.water.engineFlooded&&
                 std::all_of(vehicle.wheelLineFractions.begin(),vehicle.wheelLineFractions.end(),
                     [](float fraction){return fraction==1.0f;})) {
-                fall={};fall.eject=true;fall.animation=139;fall.inheritVelocity=.2f;fall.nativeWaterFall=true;
+                fall={};fall.eject=true;fall.animation=139;fall.nativeWaterFall=true;
             }
-            if(fall.eject) {ejectBikeRider(runtime,player,heading,cars,size_t(controlledVehicle),fall);return;}
+            if(fall.eject) {
+                storylandEjectVcsMissionBikeRiders(runtime,car,vehicle,fall);
+                if(ejectBikeRider(runtime,world,player,heading,cars,size_t(controlledVehicle),fall))return;
+            }
         }
         if(!remote&&runtime.playerVehicleSeat>=0) {
             float headWater = 0;
@@ -10549,15 +13106,21 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         }
         vehicle.headlightsOn=storylandVehicleLampsRequired(runtime,vehicle)&&vehicle.health>0;
         const bool engineRunning=!vehicle.water.engineFlooded&&vehicle.health>0&&vehicle.engineOn;
+        const auto dragRacing=storylandDragRacingTuning(runtime.cheats.dragRacing,vehicle.nativeDefinition,
+            !remote&&runtime.playerControl&&runtime.playerVehicleSeat<0&&!scriptBrakes,car.water);
         const bool nativeBoatPropulsion=!remote&&car.water&&
             storylandVcsBoatPropulsionAvailable(vehicle.nativeDefinition);
+        const bool nativeBoatSteering=nativeBoatPropulsion&&vehicle.nativeDefinition.nativeType==1&&
+            std::isfinite(vehicle.nativeDefinition.turnMass)&&vehicle.nativeDefinition.turnMass>0;
+        float boatYawChange=0;
         const bool nativePedals=vehicle.nativeHandling&&
             !car.water&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
+        const float transmissionSpeed=nativePedals?roadVehicleForwardSpeed(vehicle):vehicle.speed;
         const float command=engineRunning?float(input.forward)-float(input.backward):0.0f;
         StorylandVehiclePedals pedals;
         if(nativePedals) {
             const auto pressure=input.vehiclePedalPressures();
-            pedals=storylandRetailVehiclePedals(vehicle.speed,pressure[0],pressure[1]);
+            pedals=storylandRetailVehiclePedals(transmissionSpeed,pressure[0],pressure[1]);
             if(!engineRunning)pedals.throttle=0;
             if(scriptBrakes)pedals={0,1,false};
             if(temporaryHandbrake)pedals={0,0,false};
@@ -10565,16 +13128,16 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         } else if(nativeBoatPropulsion) {
             const auto pressure=input.vehiclePedalPressures();
             vehicle.boatAcceleratorInput=storylandVcsBoatThrottle(pressure[0],pressure[1],
-                input.handbrake,vehicle.boatBrakeInput);
+                input.handbrake,vehicle.boatBrakeInput,dt*StorylandNativePhysicsRate);
             vehicle.throttle=engineRunning&&runtime.playerControl&&!scriptBrakes&&!vehicle.boatAnchored?
                 vehicle.boatAcceleratorInput:0;
         } else vehicle.throttle=approach(vehicle.throttle,command,dt*4.0f);
         const float previousSpeed=vehicle.speed;
-        const float traction=std::clamp(vehicle.traction,0.0f,5.0f);
+        const float traction=std::clamp(vehicle.traction,0.0f,5.0f)*dragRacing.grip;
         const float engine=std::clamp(vehicle.handlingEngine*
             std::sqrt(1500.0f/std::max(100.0f,vehicle.mass)),2.0f,28.0f)*
             (car.water?0.6f:1.0f);
-        const float maximum=car.water?std::min(18.0f,vehicle.handlingTopSpeed):vehicle.handlingTopSpeed;
+        const float maximum=car.water?std::min(18.0f,vehicle.handlingTopSpeed):vehicle.handlingTopSpeed*dragRacing.forwardSpeed;
         const float reverseMaximum=car.water?std::min(5.0f,vehicle.handlingReverse):vehicle.handlingReverse;
         const bool braking=nativePedals?pedals.brake>0:
             command*vehicle.speed<0&&std::fabs(vehicle.speed)>0.3f;
@@ -10583,7 +13146,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             !car.water&&vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road;
         vehicle.tyreForcesApplied=false;
         vehicle.bikeTyreAcceleration=0;vehicle.bikeTyreAccelerationWorld={};
-        vehicle.bikeLeanInput=vehicle.nativeDefinition.motorcycle()?
+        vehicle.bikeLeanInput=vehicle.nativeDefinition.twoWheels()?
             StorylandBikeDynamics::leanInput(vehicle.bikeLeanInput,input.bikeLean,dt):0;
         float turn=-input.horizontal();
         if(world.paths.vcs&&environment) {
@@ -10602,10 +13165,10 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                 vehicle.steeringInputValid=true;
             }
             vehicle.steeringAngle=storylandVehicleSteeringAngle(vehicle.steeringInput,
-                turn,definition.steeringLock,dt);
+                turn,definition.steeringLock,dt*dragRacing.steeringResponse);
         } else {
             const float steeringLimit=vehicle.handlingSteerLock/(1+std::fabs(vehicle.speed)*0.06f);
-            vehicle.steeringAngle=approach(vehicle.steeringAngle,turn*steeringLimit,dt*120);
+            vehicle.steeringAngle=approach(vehicle.steeringAngle,turn*steeringLimit,dt*120*dragRacing.steeringResponse);
             vehicle.steeringInputValid=false;
         }
         if(nativeBoatPropulsion) {
@@ -10625,15 +13188,26 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     angular.z/StorylandNativePhysicsRate},vehicle.mass,nativeStep,[&](float x,float y) {
                     StorylandBoatWaterSample water;
                     water.available=storylandNativeWaterHeight(world,x,y,water.height);
+                    water.normal=storylandNativeWaterNormal(world,x,y);
                     return water;
                 });
             const auto propeller=storylandVcsBoatPropellerPoint(definition,frame);
             float propellerHeight=0,centerHeight=0;
             const bool propellerWater=storylandNativeWaterHeight(world,propeller[0],propeller[1],propellerHeight);
             const bool centerWater=storylandNativeWaterHeight(world,frame[12],frame[13],centerHeight);
+            float yawImpulse=0;
             const auto force=storylandVcsBoatPropellerForce(definition,frame,velocity,
                 contact.drowningDriver?0:vehicle.throttle,vehicle.steeringAngle*radians,input.handbrake,
-                vehicle.mass,nativeStep,propellerWater,propellerHeight,centerWater,centerHeight);
+                vehicle.mass,nativeStep,propellerWater,propellerHeight,centerWater,centerHeight,
+                nativeBoatSteering&&!contact.drowningDriver?&yawImpulse:nullptr);
+            if(nativeBoatSteering) {
+                // CBoat halves handling turn mass at 19C338 and damps turn speed at 1A2998.
+                const float inertia=std::max(1.0f,.5f*definition.turnMass*vehicle.turnMassMultiplier*
+                    (vehicle.heavy?5.0f:1.0f));
+                const float rateChange=yawImpulse/inertia*StorylandNativePhysicsRate/radians;
+                boatYawChange=storylandVcsBoatYawStep(vehicle.yawVelocity,rateChange,
+                    contact.hasBuoyancy?definition.boatTurnResistance[2]:1.0f,nativeStep,dt);
+            }
             for(size_t axis=0;axis<2;++axis)velocity[axis]+=force[axis]/vehicle.mass;
             if(contact.strongContact)velocity=storylandVcsBoatResistedVelocity(definition,frame,velocity,
                 contact.submergedVolume,vehicle.mass,vehicle.vcsJetSkiAxes[0],input.handbrake,nativeStep);
@@ -10644,11 +13218,11 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             if(!vehicle.contactsValid)updateVehicleWheelContacts(vehicle,car,world,0);
             if(nativePedals&&!vehicle.nativeDefinition.twoWheels()) {
                 const auto& definition=vehicle.nativeDefinition;
-                const float nativeTraction=definition.traction*.001f*vehicle.tractionMultiplier/vehicle.massMultiplier;
+                const float nativeTraction=definition.traction*.001f*vehicle.tractionMultiplier*dragRacing.grip/vehicle.massMultiplier;
                 const bool rearSteering=StorylandVcsRetailQuirks::rearSteeringEnabled(
                     definition.vcsModelLayout,definition.handlingFlags,handbrake);
                 const bool steeringContact=vehicle.contactsValid&&
-                    (definition.vcsModelLayout?
+                    (definition.vcsModelLayout||definition.nativeType==0?
                         StorylandVcsVehicleContactTimers::steeringContact(
                             vehicle.wheelContactTimers,rearSteering):
                         (vehicle.wheelContacts[0]||vehicle.wheelContacts[2]));
@@ -10656,24 +13230,16 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     vehicle.speed,vehicle.lateralSpeed,definition.steeringLock,nativeTraction,
                     definition.tyreAdhesion[VehicleContact::adhesionGroup(1)],steeringContact,handbrake);
             }
-            const bool nativeContactRetention=vehicle.nativeDefinition.vcsModelLayout&&
-                vehicle.nativeDefinition.nativeType==0&&vehicle.contactsValid;
-            const bool nativeBikeRetention=vehicle.nativeDefinition.motorcycle()&&vehicle.contactsValid;
-            const bool drivenWheelsOnGround=nativeContactRetention?
-                StorylandVcsVehicleContactTimers::contactCounts(vehicle.wheelContactTimers,
-                    vehicle.nativeDefinition.driveType).driven>0:
-                nativeBikeRetention?StorylandVcsVehicleContactTimers::bikeRearWheelContact(
-                    vehicle.wheelContactTimers):
-                storylandVehicleDriveGrip(vehicle.nativeDefinition,vehicle.wheelContacts,
-                    vehicle.grounded,vehicle.contactsValid)>0;
+            const bool drivenWheelsOnGround=vehicleHasDrivenWheelContact(vehicle);
             if(!nativePedals&&(handbrake||braking))vehicle.throttle=0;
             const float drive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,
-                vehicle.speed,vehicle.throttle,dt,drivenWheelsOnGround)/vehicle.massMultiplier;
+                storylandDragTransmissionSpeed(transmissionSpeed,dragRacing.forwardSpeed),vehicle.throttle,dt,
+                drivenWheelsOnGround)/vehicle.massMultiplier*storylandDragDriveScale(vehicle.throttle,dragRacing);
             const float brake=storylandRetailVehicleBrakeDelta(vehicle.nativeDefinition,
-                nativePedals?pedals.brake:float(braking),dt);
-            const float rain=environment?std::clamp(environment->weatherState.rain,0.0f,1.0f):0;
-            applyVehicleTyreForces(vehicle,car,drive*dt,brake,rain,dt,
-                nativePedals&&pedals.burnout,true,environment?environment->controllerMode:0);
+                nativePedals?pedals.brake:float(braking),dt)*dragRacing.brakes;
+            const float wetRoads=environment?storylandNativeWetRoads(environment->weatherState):0;
+            applyVehicleTyreForces(vehicle,car,drive*dt,brake,wetRoads,dt,
+                nativePedals&&pedals.burnout,true,environment?environment->controllerMode:0,runtime.cheats.christmas,dragRacing.grip);
             if(!nativePedals)vehicle.speed=std::clamp(vehicle.speed,-reverseMaximum,maximum);
         } else if(handbrake||braking) {
             const float deceleration=handbrake?(car.water?6.0f+std::fabs(vehicle.speed)*0.7f:
@@ -10681,18 +13247,23 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                 (car.water?3.5f:vehicle.handlingBrake*std::max(0.5f,traction));
             const float brakeGrip=car.water?1.0f:storylandVehicleBrakeGrip(vehicle.nativeDefinition,
                 vehicle.wheelContacts,vehicle.grounded,vehicle.suspensionAnchorValid,handbrake);
-            vehicle.speed=approach(vehicle.speed,0,dt*deceleration*brakeGrip);
+            const float brakeDelta=nativePedals&&!handbrake?std::min(
+                storylandRetailVehicleBrakeDelta(vehicle.nativeDefinition,pedals.brake,dt)*dragRacing.brakes,
+                traction*9.81f*dt):deceleration*dt*dragRacing.brakes;
+            vehicle.speed=approach(vehicle.speed,0,brakeDelta*brakeGrip);
             vehicle.throttle=0;
         } else {
             const float speed=std::fabs(vehicle.speed);
             const float limit=vehicle.throttle>=0?maximum:reverseMaximum;
             const float torque=std::clamp(1.0f-speed/std::max(1.0f,limit)*0.8f,0.12f,1.0f);
-            float drive=vehicle.throttle*engine*torque*std::min(1.3f,traction);
+            float drive=vehicle.throttle*engine*torque*std::min(1.3f,traction)*storylandDragDriveScale(vehicle.throttle,dragRacing);
             if(vehicle.nativeHandling) {
                 const float driveGrip=car.water?(vehicle.nativeDefinition.driveType=='4'?1.0f:.5f):storylandVehicleDriveGrip(vehicle.nativeDefinition,
                     vehicle.wheelContacts,vehicle.grounded,vehicle.nativeDefinition.vcsModelLayout?
                         vehicle.contactsValid:vehicle.suspensionAnchorValid);
-                drive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,vehicle.speed,vehicle.throttle,dt,driveGrip>0)/vehicle.massMultiplier;
+                drive=storylandVehicleTransmissionDrive(vehicle.nativeDefinition,vehicle.transmission,
+                    storylandDragTransmissionSpeed(transmissionSpeed,dragRacing.forwardSpeed),vehicle.throttle,dt,driveGrip>0)/
+                    vehicle.massMultiplier*storylandDragDriveScale(vehicle.throttle,dragRacing);
                 drive=std::clamp(drive,-traction*9.81f*driveGrip,traction*9.81f*driveGrip);
             }
             if(!car.water) {
@@ -10701,7 +13272,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     drive-=runtime.gravity*std::sin(vehicle.roadPitch*radians);
             }
             const float drag=((car.water?0.28f:0.12f)*speed+
-                (car.water?0.012f:0.002f)*speed*speed)*vehicle.handlingDrag;
+                (car.water?0.012f:0.002f)*speed*speed)*vehicle.handlingDrag*dragRacing.airResistance;
             const float rolling=car.water?0.15f:0.35f;
             vehicle.speed+=drive*dt;
             if(!vehicle.nativeHandling||car.water)vehicle.speed=approach(vehicle.speed,0,(drag+rolling)*dt);
@@ -10709,7 +13280,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         }
         if(vehicle.nativeHandling&&!car.water) {
             float& vertical=vehicleVerticalVelocity(vehicle);
-            const float factor=storylandRetailVehicleAirResistance(vehicle.nativeDefinition.dragMultiplier,
+            const float factor=storylandRetailVehicleAirResistance(vehicle.nativeDefinition.dragMultiplier*dragRacing.airResistance,
                 std::hypot(vehicle.speed,vehicle.lateralSpeed,vertical),dt);
             vehicle.speed*=factor;vehicle.lateralSpeed*=factor;vertical*=factor;
             const float angularResistance=storylandNativeVehicleAngularResistance(
@@ -10730,21 +13301,21 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         const float steer=vehicle.steeringAngle;
         const float wheelbase=storylandVehicleWheelbase(vehicle.nativeDefinition,vehicle.halfLength*1.6f);
         const float yawRate=vehicle.speed/wheelbase*std::tan(steer*radians)/radians;
-        recoverVehicle(world,car,vehicle);
+        recoverVehicle(world,car,vehicle,dt,&runtime,controlledVehicle);
         const auto previousCar=car;
         float desiredYawRate=std::clamp(yawRate,-75.0f,75.0f)*(handbrake&&!car.water?1.2f:1.0f);
         const float contactGrip=car.water?1.0f:storylandVehicleContactGrip(vehicle.nativeDefinition,
             vehicle.wheelContacts,vehicle.grounded,vehicle.suspensionAnchorValid);
-        if(!nativeTyres&&vehicle.nativeHandling) {
+        if(!nativeTyres&&!nativeBoatSteering&&vehicle.nativeHandling) {
             const float gripRate=traction*9.81f*contactGrip/std::max(1.0f,std::fabs(vehicle.speed))/radians;
             desiredYawRate=contactGrip>0?std::clamp(desiredYawRate,-gripRate,gripRate):vehicle.yawVelocity;
             const float inertia=std::max(100.0f,vehicle.nativeDefinition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f));
             const float response=std::clamp(vehicle.mass*wheelbase*wheelbase/inertia,1.0f,20.0f);
             vehicle.yawVelocity+=(desiredYawRate-vehicle.yawVelocity)*(1-std::exp(-dt*response*contactGrip));
-        } else if(!nativeTyres&&contactGrip>0)vehicle.yawVelocity=desiredYawRate;
-        const float yawChange=vehicle.yawVelocity*dt;
+        } else if(!nativeTyres&&!nativeBoatSteering&&contactGrip>0)vehicle.yawVelocity=desiredYawRate;
+        const float yawChange=nativeBoatSteering?boatYawChange:vehicle.yawVelocity*dt;
         car.yaw+=yawChange;
-        if(!car.water) {
+        if(!car.water||nativeBoatSteering) {
             const float c=std::cos(yawChange*radians),s=std::sin(yawChange*radians);
             const float forward=vehicle.speed,lateral=vehicle.lateralSpeed;
             vehicle.speed=forward*c+lateral*s;
@@ -10763,21 +13334,29 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             std::sin(car.yaw*radians)*vehicle.lateralSpeed)*dt,
             car.position.y+(std::sin(car.yaw*radians)*vehicle.speed+
             std::cos(car.yaw*radians)*vehicle.lateralSpeed)*dt,car.position.z};
+        if(!car.water)advanceVehicleVerticalDrift(vehicle,candidate,dt);
         float support=0;
         if(!car.water&&!vehicle.nativeDefinition.hasNativeSuspension&&
             vehicleGroundHeight(world,candidate.x,candidate.y,car.position.z,support)&&
             std::fabs(support-car.position.z)<0.85f)candidate.z=support;
-        const auto volumeMove=storylandMoveNativeBody(world,previousCar.position,candidate,supportedVehicleBody(world,vehicle,car));
-        if(volumeMove.clear)candidate=volumeMove.position;
         auto candidateCar=car;candidateCar.position=candidate;
+        const bool nativeRoadSweep=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road&&
+            bool(vehicle.nativeDefinition.collision);
+        const auto volumeMove=nativeRoadSweep?moveNativeVehicleBody(world,previousCar,candidateCar,vehicle):
+            storylandMoveNativeBody(world,previousCar.position,candidate,supportedVehicleBody(world,vehicle,car));
+        if(volumeMove.clear)candidate=volumeMove.position;
+        candidateCar.position=candidate;
         StorylandNativePoint collisionPoint;
         auto worldContact=volumeMove.contact;
+        StorylandNativeContact obstructionContact;
         StorylandNativeContact pairContact;
         const float requestedTravel=std::hypot(vehicle.speed,vehicle.lateralSpeed)*dt;
         const float resolvedTravel=std::hypot(candidate.x-previousCar.position.x,candidate.y-previousCar.position.y);
         const bool worldBlocked=!volumeMove.clear||
-            (volumeMove.blocked&&resolvedTravel<requestedTravel*0.15f)||
-            vehicleWorldBlocked(world,previousCar,candidateCar,vehicle,&collisionPoint,&worldContact);
+            (nativeRoadSweep&&volumeMove.blocked&&!worldContact.valid)||
+            (!nativeRoadSweep&&((volumeMove.blocked&&resolvedTravel<requestedTravel*0.15f)||
+                vehicleWorldBlocked(world,previousCar,candidateCar,vehicle,&collisionPoint,&obstructionContact)));
+        if(obstructionContact.valid)worldContact=obstructionContact;
         bool blocked=worldBlocked,playerCollision=false;
         int32_t collidedVehicle=-1;
         const float forwardX=std::cos(car.yaw*radians),forwardY=std::sin(car.yaw*radians);
@@ -10796,6 +13375,10 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                 if(int(other)==controlledVehicle||!runtime.vehicles[other].collisionEnabled||
                     !vehicle.collisionEnabled)continue;
                 if(!overlapVehicles(sample,vehicle,cars[other],runtime.vehicles[other],&pairContact))continue;
+                pairContact.bodyPosition=sample.position;
+                pairContact.bodyPositionValid=true;
+                pairContact.bodyYaw=sample.yaw;
+                pairContact.bodyYawValid=true;
                 blocked=true;
                 collision=true;
                 collidedVehicle=int32_t(other);
@@ -10824,18 +13407,20 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     {end.x,end.y,waterHeight-0.5f})<1) {blocked=true;break;}
             }
         }
-        const bool hitWorld=worldBlocked||(volumeMove.blocked&&worldContact.valid&&collidedVehicle<0);
+        const bool hitWorld=worldBlocked||(worldContact.valid&&collidedVehicle<0);
         if(blocked||hitWorld) {
             const auto movingCar=car;
             float bikeDeltaSpeed=0;
-            float impact=std::fabs(vehicle.speed);
+            float impact=vehicle.nativeDefinition.domain==StorylandVehicleDomain::Road?0.0f:std::fabs(vehicle.speed);
             if(hitWorld&&worldContact.valid) {
-                const auto hit=applyVehicleWorldImpulse(vehicle,movingCar,worldContact);
+                const auto hit=applyVehicleNativeObjectImpulse(runtime,world,vehicle,movingCar,
+                    worldContact,controlledVehicle,dt);
                 impact=hit.closingSpeed;
                 bikeDeltaSpeed=hit.impulse/std::max(1.0f,vehicle.mass);
+                if(hit.impulse>0) {worldContact.normal=hit.normal;worldContact.point=hit.point;}
             } else if(collidedVehicle>=0&&!hitWorld) {
-                impact=transferVehicleContact(runtime,impactCar,vehicle,cars[size_t(collidedVehicle)],
-                    runtime.vehicles[size_t(collidedVehicle)],pairContact,&bikeDeltaSpeed);
+                impact=transferVehicleContact(runtime,car,vehicle,cars[size_t(collidedVehicle)],
+                    runtime.vehicles[size_t(collidedVehicle)],pairContact,dt,&bikeDeltaSpeed);
             }
             if(blocked) {
                 auto safeCar=previousCar;
@@ -10849,31 +13434,41 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                     if(!clip.clear||clip.blocked||distance(clip.position,safeCar.position)>.03f)
                         safeCar=previousCar;
                 }
-                const float turn=(movingCar.yaw-safeCar.yaw)*radians;
-                const float c=std::cos(turn),s=std::sin(turn);
-                const float speed=vehicle.speed,lateral=vehicle.lateralSpeed;
-                vehicle.speed=c*speed-s*lateral;vehicle.lateralSpeed=s*speed+c*lateral;
+                rebaseVehicleMotionHeading(vehicle,movingCar.yaw,safeCar.yaw);
                 car=safeCar;
             }
             const bool damagingImpact=impact>1.0f&&vehicle.impactCooldown<=0;
             const auto& contact=hitWorld?worldContact:pairContact;
-            vehicleImpact(runtime,previousCar,vehicle,impact,contact.valid?&contact.point:
-                hitWorld?&collisionPoint:nullptr);
-            if(!contact.valid)vehicle.suspensionVelocity+=std::min(3.5f,impact*0.23f);
+            if(contact.valid||vehicle.nativeDefinition.domain!=StorylandVehicleDomain::Road)
+                vehicleImpact(runtime,previousCar,vehicle,impact,contact.valid?&contact.point:
+                    hitWorld?&collisionPoint:nullptr);
+            if(vehicle.nativeDefinition.domain!=StorylandVehicleDomain::Road&&!contact.valid)
+                vehicle.suspensionVelocity+=std::min(3.5f,impact*0.23f);
             const float damage=!damagingImpact?0.0f:vehicle.nativeDefinition.vcsModelLayout?
                 storylandVehicleCollisionDamage(vehicle,impact*5,true):
                 (vehicle.canBeDamaged&&!(vehicle.damageProofs&8u)&&
                     storylandLcsVehicleDamageSourceAllowed(runtime,size_t(controlledVehicle),playerCollision)?impact*5:0);
+            const float previousHealth=vehicle.health;
             vehicle.health = std::max(0.0f, vehicle.health - damage);
+            if(damage>0) {
+                StorylandMissionEnvironment::DamageSource source;
+                if(!hitWorld&&collidedVehicle>=0&&size_t(collidedVehicle)<runtime.vehicles.size()&&
+                    runtime.vehicles[size_t(collidedVehicle)].scriptHandle>=0)
+                    source={StorylandMissionEnvironment::DamageSourceKind::Vehicle,
+                        runtime.vehicles[size_t(collidedVehicle)].scriptHandle};
+                storylandCaptureVehicleFireSource(runtime,size_t(controlledVehicle),source,true);
+                if(previousHealth>0&&vehicle.health<=0)
+                    storylandArmVehicleLethalExplosion(runtime,size_t(controlledVehicle),source,false);
+            }
             if (damage > 0) {
                 vehicle.visiblyDamaged = true;
                 if (vehicle.doorDamage[0] == 0) vehicle.doorDamage[0] = 1;
             }
             const auto bikeFall=remote?StorylandBikeFallDecision{}:vehicleBikeImpact(vehicle,movingCar,
-                hitWorld?worldContact:pairContact,bikeDeltaSpeed,true);
+                hitWorld?worldContact:pairContact,bikeDeltaSpeed,runtime.playerVehicleSeat<0);
             storylandEjectVcsMissionBikeRiders(runtime,movingCar,vehicle,bikeFall);
-            if(bikeFall.eject) {
-                ejectBikeRider(runtime,player,heading,cars,size_t(controlledVehicle),bikeFall);
+            if(bikeFall.eject&&ejectBikeRider(runtime,world,player,heading,cars,size_t(controlledVehicle),bikeFall)) {
+                vehicle.nativeVerticalDrift=0;
                 if(worldBlocked&&!worldContact.valid) {vehicle.speed=0;vehicle.lateralSpeed=0;vehicle.yawVelocity=0;}
                 return;
             }
@@ -10887,22 +13482,28 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
                 applyVehicleGravity(vehicle,candidate,world,dt,runtime.gravity,car.yaw);
                 auto groundedCar=car;groundedCar.position=candidate;
                 const auto settled=storylandMoveNativeBody(world,beforeGravity,candidate,supportedVehicleBody(world,vehicle,groundedCar));
-                resolveVehicleBodyMovement(vehicle,groundedCar,beforeGravity,settled);
+                resolveVehicleBodyMovement(vehicle,groundedCar,beforeGravity,settled,dt,&runtime,&world,controlledVehicle);
                 candidate=groundedCar.position;
             }
             car.position=candidate;
         }
+        retainVehicleVerticalDrift(vehicle,previousCar.position,car.position);
         const auto road=supportedVehicleBody(world,vehicle,car);
         updateVehicleRoadReference(vehicle,road.pitch,-road.roll);
-        updateVehicleWheelContacts(vehicle,car,world,dt,!remote,runtime.gravity);
+        updateVehicleWheelContacts(vehicle,car,world,dt,!remote,runtime.gravity,false,&runtime,controlledVehicle);
         if(!remote) {
-            auto fall=vehicleBikeSpin(vehicle,car);
+            auto fall=vehicleBikeSpin(vehicle,car,bikePhysicsTime(runtime));
+            const auto recorded=vehicleBikeRecordedImpact(vehicle,car,runtime.playerVehicleSeat<0);
+            if(recorded.eject)fall=recorded;
             if(runtime.crime.vcs&&vehicle.nativeDefinition.twoWheels()&&vehicle.water.engineFlooded&&
                 std::all_of(vehicle.wheelLineFractions.begin(),vehicle.wheelLineFractions.end(),
                     [](float fraction){return fraction==1.0f;})) {
-                fall={};fall.eject=true;fall.animation=139;fall.inheritVelocity=.2f;fall.nativeWaterFall=true;
+                fall={};fall.eject=true;fall.animation=139;fall.nativeWaterFall=true;
             }
-            if(fall.eject) {ejectBikeRider(runtime,player,heading,cars,size_t(controlledVehicle),fall);return;}
+            if(fall.eject) {
+                storylandEjectVcsMissionBikeRiders(runtime,car,vehicle,fall);
+                if(ejectBikeRider(runtime,world,player,heading,cars,size_t(controlledVehicle),fall))return;
+            }
         }
         refreshMovementCars(runtime,cars);
         if(remote) {runtime.movementSpeed=0;return;}
@@ -10922,24 +13523,44 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         runtime.playerFall={};runtime.landingTime=0;
         runtime.extendedMovement.cancel();
         runtime.playerStopVariant=-1;runtime.playerStopTime=0;
-        const bool moving=input.forward||input.backward||input.left||input.right;
-        const float surfaceSpeed=runtime.playerCanSwim&&moving?(input.sprinting?1.8f:.9f):0;
+        const bool playerCanSwim=storylandPlayerSwimmingAllowed(world.paths.vcs,runtime.playerCanSwim);
+        if(!world.paths.vcs) {
+            runtime.playerWater.diving=false;runtime.playerWater.underwater=false;
+            runtime.playerWater.diveStroke=false;runtime.playerWater.diveTime=0;
+            runtime.playerWater.divePitch=0;runtime.playerWater.diveAnimationTime=0;
+        }
+        const float moveAmount=std::clamp(std::hypot(input.horizontal(),input.forwardAmount()),0.0f,1.0f);
+        const bool moving=moveAmount>0;
+        const float waterEntryVelocity=runtime.playerWater.active?
+            runtime.playerWater.verticalSpeed:runtime.verticalSpeed;
+        if(!runtime.playerWater.active)runtime.playerWater.verticalSpeed=waterEntryVelocity;
         const float previousVertical=runtime.playerWater.verticalSpeed;
-        const float waterEntryVelocity=runtime.playerWater.active?previousVertical:runtime.verticalSpeed;
+        float originOffset=1.04f;
+        if(environment&&environment->characterOriginOffset) {
+            float decoded=0;
+            if(environment->characterOriginOffset(0,decoded)&&std::isfinite(decoded))originOffset=decoded;
+        }
+        int32_t model=int32_t(runtime.playerStats.modelId);
+        if(environment&&environment->modelIdByName)model=environment->modelIdByName(environment->playerOutfit);
+        const auto waterBody=storylandSamplePedWaterBody(world,uint32_t(model),player,
+            heading,originOffset,surface);
         const bool divingAllowed=world.paths.vcs&&runtime.extendedAndSaFeatures&&
             runtime.playerDivingAvailable&&bool(runtime.playerDiveRootDistance);
         if(divingAllowed&&runtime.playerDiveDown&&!runtime.playerWater.diving) {
             runtime.playerWater.diving=true;runtime.playerWater.diveTime=0;
-            runtime.playerWater.diveAnimationTime=0;runtime.playerWater.divePitch=-35*radians;
+            runtime.playerWater.diveStroke=false;runtime.playerWater.diveAnimationTime=0;
+            runtime.playerWater.divePitch=-35*radians;
         }
         const auto water=storylandStepWaterCharacter(runtime.playerWater,player.z,surface,true,
-            runtime.playerCanSwim,input.sprinting,false,dt,world.paths.vcs,
-            runtime.playerWater.diving?runtime.movementSpeed:surfaceSpeed,0,
+            playerCanSwim,input.sprinting,false,dt,world.paths.vcs,
+            runtime.movementSpeed,0,
             !environment||environment->playerDrownsInWater,
-            environment&&environment->playerInfiniteSwim);
+            environment&&environment->playerInfiniteSwim,runtime.cheats.unlimitedSprint,
+            &waterBody,runtime.health>0);
         if(water.entered) {
             runtime.soundEvents.emplace_back(StorylandPlayTestSound::WaterSplash);
-            if(runtime.extendedAndSaFeatures && world.paths.vcs) {
+            if(storylandScreenDropletFeatureEnabled(world.paths.vcs,runtime.extendedAndSaFeatures,
+                runtime.aeroLowScreenDroplets,runtime.aeroUltraHighScreenDroplets)) {
                 runtime.playerCameraWaterDroplets=0.85f;
                 ++runtime.playerCameraWaterSerial;
             }
@@ -10952,12 +13573,12 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             auto& state=runtime.playerWater;
             const float nativeStep=dt*StorylandNativePhysicsRate;
             const float retention=std::pow(.9f,nativeStep);
+            const float previousDiveTime=state.diveTime;
             state.diveTime+=dt;
-            state.diveStroke=divingAllowed&&input.sprinting;
-            const float before=state.diveAnimationTime;
-            state.diveAnimationTime+=dt;
-            const float distance=runtime.playerDiveRootDistance?
-                runtime.playerDiveRootDistance(before,state.diveAnimationTime):0;
+            const auto stroke=storylandAdvanceDiveStrokeClock(state,previousDiveTime,state.diveTime,
+                runtime.playerDiveEntryDuration,divingAllowed&&input.sprinting);
+            const float distance=stroke.active&&runtime.playerDiveRootDistance?
+                runtime.playerDiveRootDistance(stroke.begin,stroke.end):0;
             const float strokeSpeed=state.diveStroke&&std::isfinite(distance)&&distance>=0?distance/dt:0;
             if(divingAllowed) {
                 state.divePitch+=dt*(float(runtime.playerDiveUp)-float(runtime.playerDiveDown));
@@ -10976,15 +13597,27 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             if(nextHeight>=surface-1.0f&&state.verticalSpeed>=0&&
                 (!divingAllowed||runtime.playerDiveUp||state.diveTime>=64.0f/60.0f)) {
                 nextHeight=surface-1.0f;state.diving=false;state.underwater=false;
-                state.diveTime=0;state.diveAnimationTime=0;state.divePitch=0;state.verticalSpeed=0;
+                state.diveStroke=false;state.diveTime=0;state.diveAnimationTime=0;
+                state.divePitch=0;state.verticalSpeed=0;
             }
-        } else runtime.movementSpeed=runtime.playerCanSwim&&!runtime.playerWater.drowning?surfaceSpeed:0;
+            if(state.underwater)runtime.boatScreenSpray.reset();
+        } else {
+            const uint8_t moveState=playerCanSwim&&moving&&runtime.health>0?
+                (input.sprinting?5:input.running?4:2):1;
+            const float travel=world.paths.vcs?storylandStepPedSurfaceSwimming(runtime.playerWater,
+                moveState,dt,runtime.reactionBindings,moveAmount):0;
+            runtime.movementSpeed=dt>0?travel/dt:0;
+            runtime.playerWater.underwater=nextHeight+
+                (waterBody.valid?waterBody.originOffset+waterBody.maximumZ:1.7f)<surface;
+        }
         if(moving)heading=direction.heading;
         const float current = world.paths.vcs && environment ? environment->vcsSwimmingBoundary.velocity : 0;
         const StorylandNativePoint next{player.x+(std::cos(heading*radians)*runtime.movementSpeed+current)*dt,
             player.y+std::sin(heading*radians)*runtime.movementSpeed*dt,nextHeight};
-        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,next);
+        const auto previous=player;
+        const auto movement=storylandMovePlayTestCharacter(world,runtime,player,next,-1,false,false);
         if(movement.clear)player=movement.position;
+        runtime.movementSpeed=dt>0?std::hypot(player.x-previous.x,player.y-previous.y)/dt:0;
         if(movement.blocked)runtime.playerWater.verticalSpeed=0;
         storylandUpdateSwimmingParticles(runtime,runtime.playerWater,player,surface,heading,
             runtime.movementSpeed,waterEntryVelocity,dt,water.entered,runtime.health>0);
@@ -11011,13 +13644,15 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
     }
     storylandStepWaterCharacter(runtime.playerWater,player.z,0,false,true,false,false,dt,world.paths.vcs);
     auto& extended = runtime.extendedMovement;
-    const bool extendedAllowed = (world.paths.vcs ? runtime.extendedAndSaFeatures : runtime.extendedLcsCrouch) &&
+    const bool climbAllowed = runtime.extendedAndSaFeatures && runtime.extendedClimbRootProgress;
+    const bool crouchAllowed = world.paths.vcs ? runtime.extendedAndSaFeatures : runtime.extendedLcsCrouch;
+    const bool extendedAllowed = (climbAllowed || crouchAllowed) &&
         !vcsRemote && !remote && !scriptedWalk && !scriptedWait &&
         !manualMovementLock && runtime.playerControl &&
         runtime.vehicleAction == StorylandVehicleAction::None &&
         runtime.entryTransition < 0 && !runtime.busted &&
         !runtime.wastedActive && runtime.playerReaction.action == StorylandPlayerReaction::None;
-    if (!extendedAllowed) {
+    if (!extendedAllowed || (!climbAllowed && extended.climbing())) {
         if (extended.busy()) {
             if(extended.climbing()) {
                 extended.climbDropRequested=true;
@@ -11026,11 +13661,11 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         }
         // Turning the master feature off must never stand Victor up through a
         // low roof. Keep the crouched collision/pose until there is headroom.
-        if (!(world.paths.vcs ? runtime.extendedAndSaFeatures : runtime.extendedLcsCrouch) && extended.crouched &&
+        if (!crouchAllowed && extended.crouched &&
             storylandNativeBodyClear(world, player, storylandNativeCharacterBody()))
             extended.crouched = false;
     } else {
-        const bool crouchDown = extended.crouchPressed;
+        const bool crouchDown = crouchAllowed && extended.crouchPressed;
         if (crouchDown && !extended.crouchHeld && !extended.busy() &&
             runtime.grounded && !runtime.jumpLaunching && runtime.landingTime <= 0) {
             if (extended.crouched || storylandNativeBodyClear(world, player,
@@ -11071,7 +13706,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             std::hypot(runtime.jumpHorizontalVelocity[0],runtime.jumpHorizontalVelocity[1])>2.5f;
         const bool groundedGrab=jump && runtime.grounded &&
             !runtime.jumpLaunching;
-        if (world.paths.vcs && (airborneGrab || groundedGrab) && !extended.busy() &&
+        if (climbAllowed && (airborneGrab || groundedGrab) && !extended.busy() &&
             !extended.crouched && runtime.landingTime <= 0 &&
             storylandTryStartClimb(extended,world,player,heading,!runtime.grounded)) {
             jump=false;
@@ -11117,6 +13752,13 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         runtime.playerStopVariant=-1;runtime.playerStopTime=0;
     }
     bool moving=input.forward||input.backward||input.left||input.right;
+    if(storylandPlayTestAimBlocksMovement(runtime,input.weaponFireHeld,input.weaponAimHeld)) {
+        input.forward=input.backward=input.left=input.right=false;
+        input.analogHorizontal=input.analogForward=0;
+        input.running=input.sprinting=false;
+        jump=false;
+        moving=false;runtime.movementSpeed=0;
+    }
     const bool sprintWeaponAllowed=runtime.equippedWeapon>=runtime.weapons.size()||
         (runtime.weapons[runtime.equippedWeapon].nativeFlags&0x200u)==0;
     if(moving&&input.sprinting&&runtime.equippedWeapon<runtime.weapons.size()&&
@@ -11126,9 +13768,15 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         const bool held=runtime.targetLockRequested;
         storylandClearPlayTestTarget(runtime);runtime.targetLockRequested=held;
     }
-    if(storylandPlayTestAimBlocksMovement(runtime)) {
-        input.forward=input.backward=input.left=input.right=false;
-        moving=false;runtime.movementSpeed=0;
+    if(runtime.playerMelee.active) {
+        heading=runtime.playerMelee.heading;input.sprinting=false;
+    }
+    if(runtime.playerMelee.active&&!runtime.playerMelee.moving) {
+        input.forward=input.backward=input.left=input.right=input.sprinting=false;
+        input.analogHorizontal=input.analogForward=0;
+        moving=false;runtime.movementSpeed=0;runtime.playerMoveBlend=0;
+        runtime.playerSprintBlend=0;runtime.playerStopVariant=-1;runtime.playerStopTime=0;
+        heading=runtime.playerMelee.heading;
     }
     if(environment) {
         const float minimumEnergy=world.paths.vcs?-100.0f:-150.0f;
@@ -11166,7 +13814,7 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         runtime.playerSprintFading=sprintState.blendDelta<0;
         if(drain)StorylandSprint::drain(environment->playerSprintEnergy,
             environment->playerSprintMaximum,environment->playerSprintTraining,
-            dt*StorylandNativePhysicsRate,environment->playerNeverTired,
+            dt*StorylandNativePhysicsRate,environment->playerNeverTired||runtime.cheats.unlimitedSprint,
             storylandAdrenalineRemainingMilliseconds(runtime)>0,minimumEnergy);
         bool tired=ordinaryFootPose&&!moving&&runtime.playerMoveBlend<=0&&
             !aimLocomotion&&!extended.crouched&&!scriptedWait&&
@@ -11209,7 +13857,8 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
     }
     const auto movement=storylandMovePlayTestPlayer(player.x,player.y,heading,cameraYaw,input,dt);
     const float horizontalHeading=aimLocomotion&&moving?movement.heading:heading;
-    if(jumpPressed&&jump&&runtime.grounded&&!runtime.jumpLaunching&&runtime.landingTime<=0&&!landingMotion) {
+    if(jumpPressed&&jump&&runtime.grounded&&!runtime.playerMelee.active&&
+        !runtime.jumpLaunching&&runtime.landingTime<=0&&!landingMotion) {
         // Capture a real sprint at launch. Releasing the sprint button during
         // the launch animation must not remove the earned airborne impulse.
         extended.sprintJumpBoost=storylandExtendedSprintJumpEligible(world.paths.vcs,
@@ -11374,7 +14023,11 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
             runtime.playerSprintActive=false;
         } else if((moving||crouchAdvance)&&!runtime.jumpLaunching) {
             const float desiredHeading=crouchAdvance?extended.crouchMoveHeading:movement.heading;
-            if(aimLocomotion) {
+            if(runtime.playerMelee.active) {
+                const float alignment=std::max(0.0f,std::cos(std::remainder(desiredHeading-heading,360.0f)*radians));
+                candidate.x+=std::cos(heading*radians)*runtime.movementSpeed*dt*alignment;
+                candidate.y+=std::sin(heading*radians)*runtime.movementSpeed*dt*alignment;
+            } else if(aimLocomotion) {
                 candidate.x+=std::cos(desiredHeading*radians)*runtime.movementSpeed*dt;
                 candidate.y+=std::sin(desiredHeading*radians)*runtime.movementSpeed*dt;
             } else {
@@ -11404,6 +14057,8 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
     // Stair support belongs to grounded locomotion. Applying it during ascent
     // repeatedly snaps the first jump step back down into its support probe.
     const auto bodyMove=storylandMovePlayTestCharacter(world,runtime,player,candidate,-1,false,runtime.grounded);
+    if(bodyMove.blocked&&runtime.grounded)
+        storylandPlayerKnockHalloweenPumpkin(runtime,world,player,candidate,dt);
     if(bodyMove.clear)player=bodyMove.position;
     if (extendedAllowed && extended.crouched && runtime.grounded && !extended.busy()) {
         const float travelled = std::hypot(player.x - beforeHorizontal.x,
@@ -11432,8 +14087,10 @@ void storylandUpdatePlayTestPlayer(StorylandPlayTestRuntime& runtime,const Story
         extended.fallingDistance=0;
     }
     const bool characterCollision=!environment||environment->playerCollisionEnabled;
-    const auto vertical=characterCollision?
-        storylandPedVerticalStep(runtime.verticalSpeed,runtime.gravity,verticalSeconds):StorylandPedVerticalStep{};
+    // Disabling collision skips ground and body contact, not gravity. Scripted
+    // actors may be released above water before collision is restored.
+    const auto vertical=!characterCollision&&environment&&environment->playerDisableVerticalMovement?
+        StorylandPedVerticalStep{}:storylandPedVerticalStep(runtime.verticalSpeed,runtime.gravity,verticalSeconds);
     const float nextZ=player.z+vertical.displacement;
     const StorylandNativePoint top{player.x,player.y,player.z+0.08f},
         bottom{player.x,player.y,std::min(player.z-3.0f,nextZ-.08f)};
@@ -11642,9 +14299,11 @@ int storylandDispatchFootPolice(StorylandPlayTestRuntime& runtime,const Storylan
         const auto& ped=runtime.pedestrians[index];
         if (ped.scriptHandle >= 0) continue;
         const float range=distance(actors[index].position);
-        if(ped.health>0&&!ped.serviceVehicleIdentity&&ped.isPolice(paths.vcs)&&range<100.0f&&
-            ped.policePursuing)++nearbyOfficers;
+        if(ped.health>0&&ped.renderAlpha>0&&ped.state!=StorylandPedState::Dead&&!ped.zombie.active&&
+            !ped.serviceVehicleIdentity&&ped.isPolice(paths.vcs)&&range<100.0f&&ped.policePursuing)
+            ++nearbyOfficers;
         if(!ped.serviceVehicleIdentity&&ped.turfWarActorId==0&&!ped.policePursuing&&!ped.hostile&&
+            !storylandIsLivingArmyPedestrian(ped,paths.vcs)&&
             (ped.health>0||ped.deathTime>=10.0f)&&range>110.0f&&
             offscreen(actors[index].position)&&int(index)!=runtime.targetedPed)
             slot=index;
@@ -11700,6 +14359,102 @@ float StorylandPlayTestRuntime::maximumArmour() const {
     return missionEnvironment ? float(missionEnvironment->playerArmourLimit) : 100.0f;
 }
 
+static std::pair<const std::pair<int32_t,int>*,size_t> storylandCheatWeaponSet(StorylandCheatAction action) {
+    using Grant=std::pair<int32_t,int>;
+    static constexpr Grant first[]={{1,1},{5,1},{17,10},{19,100},{21,50},{24,150},{29,120},{30,25},{33,250}};
+    static constexpr Grant second[]={{10,0},{13,10},{20,40},{23,25},{26,100},{28,150},{31,21},{32,5}};
+    static constexpr Grant third[]={{11,0},{12,10},{20,40},{22,30},{27,100},{28,150},{31,21},{35,500}};
+    switch(action) {
+    case StorylandCheatAction::WeaponSet1:return {first,std::size(first)};
+    case StorylandCheatAction::WeaponSet2:return {second,std::size(second)};
+    case StorylandCheatAction::WeaponSet3:return {third,std::size(third)};
+    default:return {nullptr,0};
+    }
+}
+
+bool storylandCheatAvailable(const StorylandPlayTestRuntime& runtime,StorylandCheatAction action) {
+    if(!runtime.crime.vcs||!runtime.missionEnvironment||runtime.health<=0)return false;
+    if(action==StorylandCheatAction::RaiseWanted&&runtime.cheats.neverWanted)return false;
+    const auto grants=storylandCheatWeaponSet(action);
+    if(grants.first) {
+        for(size_t i=0;i<grants.second;++i)
+            if(std::none_of(runtime.weapons.begin(),runtime.weapons.end(),
+                [&](const auto& weapon){return weapon.nativeId==grants.first[i].first;}))return false;
+        return true;
+    }
+    switch(action) {
+    case StorylandCheatAction::RestoreHealth:case StorylandCheatAction::RestoreArmour:
+    case StorylandCheatAction::AddMoney:case StorylandCheatAction::RaiseWanted:
+    case StorylandCheatAction::ClearWanted:case StorylandCheatAction::WeatherSunny:
+    case StorylandCheatAction::WeatherClear:case StorylandCheatAction::WeatherOvercast:
+    case StorylandCheatAction::WeatherRainy:case StorylandCheatAction::WeatherFoggy:return true;
+    default:return false;
+    }
+}
+
+bool storylandApplyCheat(StorylandPlayTestRuntime& runtime,StorylandCheatAction action) {
+    if(!storylandCheatAvailable(runtime,action))return false;
+    auto& world=*runtime.missionEnvironment;
+    switch(action) {
+    case StorylandCheatAction::RestoreHealth:
+        runtime.health=runtime.maximumHealth();world.health=runtime.health;
+        if(runtime.occupiedVehicle>=0&&size_t(runtime.occupiedVehicle)<runtime.vehicles.size()) {
+            const size_t slot=size_t(runtime.occupiedVehicle);
+            auto& vehicle=runtime.vehicles[slot];
+            if(!vehicle.wrecked&&!vehicle.charred) {
+                storylandExtinguishPlayTestVehicle(runtime,slot);
+                vehicle.health=1000;vehicle.engineFireTime=0;vehicle.engineFireSpent=false;
+                vehicle.tyreStatus.fill(0);
+                vehicle.tyres={};
+                vehicle.nativeRest={};
+                vehicle.wheelTyreStates.fill(StorylandVehicleContact::TyreState::Rolling);
+                if(vehicle.scriptHandle>=0) {
+                    const auto found=world.missionVehicles.find(vehicle.scriptHandle);
+                    if(found!=world.missionVehicles.end()) {
+                        found->second.health=vehicle.health;found->second.healthChangedByScript=true;
+                        found->second.tyreStatus=vehicle.tyreStatus;
+                        found->second.tyresChangedByScript=false;
+                        found->second.burstTyreForcesMask=0;
+                    }
+                }
+            }
+        }
+        return true;
+    case StorylandCheatAction::RestoreArmour:
+        runtime.armour=runtime.maximumArmour();world.armour=runtime.armour;return true;
+    case StorylandCheatAction::AddMoney:
+        runtime.money=int(std::min<int64_t>(INT32_MAX,int64_t(runtime.money)+250000));
+        world.money=runtime.money;return true;
+    case StorylandCheatAction::WeaponSet1:
+    case StorylandCheatAction::WeaponSet2:
+    case StorylandCheatAction::WeaponSet3: {
+        const auto set=storylandCheatWeaponSet(action);
+        const auto* grants=set.first;
+        const size_t count=set.second;
+        std::vector<size_t> indices;
+        for(size_t grant=0;grant<count;++grant) {
+            const auto found=std::find_if(runtime.weapons.begin(),runtime.weapons.end(),
+                [&](const auto& weapon){return weapon.nativeId==grants[grant].first;});
+            if(found==runtime.weapons.end())return false;
+            indices.push_back(size_t(found-runtime.weapons.begin()));
+        }
+        runtime.inventory.resize(runtime.weapons.size());
+        for(size_t grant=0;grant<count;++grant) {
+            const size_t index=indices[grant];
+            const int slot=runtime.weapons[index].slot;
+            for(size_t other=0;other<runtime.inventory.size();++other)
+                if(other!=index&&runtime.weapons[other].slot==slot)runtime.inventory[other]={};
+            if(!storylandGiveWeapon(runtime,index,grants[grant].second,false))return false;
+        }
+        if(runtime.equippedWeapon>=runtime.inventory.size()||!runtime.inventory[runtime.equippedWeapon].owned)
+            runtime.equippedWeapon=0;
+        storylandCaptureMissionWeapons(runtime,world);
+        return true;
+    }
+    default:return storylandApplyVcsWorldCheat(runtime,action);
+    }
+}
+
 bool StorylandPlayTestRuntime::buyBackWeapons() {
     if(!weaponBuybackAvailable||health<=0||!playerControl||paused||pauseMenu||money<2000||
         occupiedVehicle>=0||std::hypot(playerPosition.x-weaponBuybackPosition.x,
@@ -11751,7 +14506,13 @@ int storylandPopulateFortBaxter(StorylandPlayTestRuntime& runtime,const Storylan
     // Script-owned Army characters already populate the opening mission.
     // Ambient patrols are restricted to a small number of on-base actors;
     // player coordinates outside the authored ARMYBAS zone never qualify.
-    const size_t target=std::min<size_t>(3u,storylandAmbientPedestrianTarget(runtime,player));
+    const size_t ambientTarget=storylandAmbientPedestrianTarget(runtime,player);
+    const size_t target=std::min<size_t>(3u,ambientTarget);
+    if(runtime.cheats.halloween) {
+        const auto pool=storylandHalloweenBaxterPool(runtime,world,actors);
+        if(!storylandHalloweenBaxterSpawnAllowed(true,base->contains(player),true,
+            pool.ambient,ambientTarget,pool.free,runtime.pedestrians.size()))return -1;
+    }
     if(!storylandAllowAdditionalFortBaxterPatrol(runtime.crime.vcs,false,
         runtime.missionEnvironment && runtime.missionEnvironment->introMissionProtected,
         base->contains(player),runtime.militaryPopulationEnabled,population,target)||
@@ -11766,10 +14527,11 @@ int storylandPopulateFortBaxter(StorylandPlayTestRuntime& runtime,const Storylan
             storylandTraceNativeSegment(world,{player.x,player.y,player.z+1.0f},
                 {point.x,point.y,point.z+1.0f})<0.99f;
     };
-    size_t slot=SIZE_MAX;
-    for(size_t index=0;index<actors.size()&&index<runtime.pedestrians.size();++index) {
+    size_t slot=actors.size()<runtime.pedestrians.size()?actors.size():SIZE_MAX;
+    for(size_t index=0;slot==SIZE_MAX&&index<actors.size()&&index<runtime.pedestrians.size();++index) {
         const auto& ped=runtime.pedestrians[index];
-        if(ped.scriptHandle>=0||(ped.fortBaxterSoldier&&ped.health>0)||ped.policePursuing||ped.stats.name=="STAT_COP"||
+        if(ped.scriptHandle>=0||storylandIsLivingArmyPedestrian(ped,runtime.crime.vcs)||
+            ped.policePursuing||ped.stats.name=="STAT_COP"||
             (ped.health<=0&&ped.deathTime<10.0f)||int(index)==runtime.targetedPed)continue;
         const auto& point=actors[index].position;
         const float range=std::hypot(point.x-player.x,point.y-player.y,point.z-player.z);
@@ -11777,7 +14539,6 @@ int storylandPopulateFortBaxter(StorylandPlayTestRuntime& runtime,const Storylan
             slot=index;break;
         }
     }
-    if(slot==SIZE_MAX&&actors.size()<target&&actors.size()<runtime.pedestrians.size())slot=actors.size();
     if(slot==SIZE_MAX)return -1;
     for(size_t nodeIndex=0;nodeIndex<world.paths.nodes.size();++nodeIndex) {
         const auto& node=world.paths.nodes[nodeIndex];
@@ -11820,6 +14581,147 @@ int storylandPopulateFortBaxter(StorylandPlayTestRuntime& runtime,const Storylan
         ped.hostile=!storylandGangPlayerProtected(runtime,ped.stats.pedType)&&
             (runtime.fortBaxterAlarm||!runtime.armyFatigues||runtime.militaryScriptHostile);
         ped.state=ped.hostile?StorylandPedState::Combat:StorylandPedState::Walk;
+        return int(slot);
+    }
+    return -1;
+}
+
+int storylandPopulateHalloweenBaxterCivilians(StorylandPlayTestRuntime& runtime,
+    const StorylandNativeWorld& world,std::vector<StorylandNativeTrafficActor>& actors,
+    const StorylandNativePoint& player,float cameraYaw) {
+    if(!runtime.crime.vcs||!runtime.cheats.halloween||runtime.paused||runtime.pauseMenu||
+        runtime.visibleArea!=0||runtime.health<=0||!runtime.missionEnvironment||
+        runtime.missionEnvironment->cutscene.playing||runtime.missionEnvironment->introMissionProtected||
+        runtime.missionEnvironment->pedDensityMultiplier<=0||
+        runtime.elapsed<runtime.halloweenBaxterCivilianAt)return -1;
+    const StorylandNativeZone* base=nullptr;
+    for(const auto& zone:world.zones.information)
+        if(zone.name=="ARMYBAS") {base=&zone;break;}
+    if(!base)base=world.zones.named("ARMYB");
+    if(!base||!base->contains(player))return -1;
+    const auto baxter=storylandHalloweenBaxterPool(runtime,world,actors);
+    const size_t target=storylandAmbientPedestrianTarget(runtime,player);
+    if(!storylandHalloweenBaxterSpawnAllowed(true,true,true,baxter.ambient,target,
+        baxter.free,runtime.pedestrians.size()))return -1;
+    // The base contains soldiers and at most one infected civilian; the
+    // normal civilian population is kept on public streets.
+    const auto unarmed=std::find_if(runtime.weapons.begin(),runtime.weapons.end(),
+        [](const auto& weapon){return weapon.nativeId==0&&weapon.fireType==0;});
+    if(unarmed==runtime.weapons.end())return -1;
+    const bool chainsawAvailable=std::any_of(runtime.weapons.begin(),runtime.weapons.end(),
+        [](const auto& weapon){return weapon.nativeId==11&&weapon.fireType==0;});
+
+    size_t civilians=0,freeSlots=0,slot=SIZE_MAX;
+    std::vector<size_t> presentModels;
+    const size_t occupied=std::min(actors.size(),runtime.pedestrians.size());
+    for(size_t index=0;index<occupied;++index) {
+        const auto& ped=runtime.pedestrians[index];
+        const auto& stats=ped.zombie.active?ped.zombie.originalStats:ped.stats;
+        const bool soldier=ped.fortBaxterSoldier||ped.serviceRole==StorylandServiceRole::Army||
+            (stats.valid&&stats.pedType==10);
+        if(ped.renderAlpha&&ped.health>0&&!ped.populationFadeOut&&
+            (ped.halloweenBaxterCivilian||base->contains(actors[index].position))&&
+            storylandHalloweenCivilian(ped,stats)) {
+            ++civilians;
+            presentModels.push_back(ped.zombie.active?ped.zombie.originalModel:ped.model);
+        }
+        if(!ped.renderAlpha&&ped.scriptHandle<0&&!soldier&&
+            !ped.serviceVehicleIdentity&&!ped.turfWarActorId&&int(index)!=runtime.targetedPed) {
+            ++freeSlots;
+            if(slot==SIZE_MAX)slot=index;
+        }
+    }
+    if(civilians>=1)return -1;
+    if(actors.size()<runtime.pedestrians.size()) {
+        freeSlots+=runtime.pedestrians.size()-actors.size();
+        if(slot==SIZE_MAX)slot=actors.size();
+    }
+    // Reserve the same city headroom enforced by the other base spawners.
+    if(slot==SIZE_MAX||freeSlots<=storylandHalloweenBaxterCityReserve(runtime.pedestrians.size()))return -1;
+    runtime.halloweenBaxterCivilianAt=runtime.elapsed+1.0f;
+
+    const auto offscreen=[&](const StorylandNativePoint& point) {
+        const float angle=std::atan2(point.y-player.y,point.x-player.x)*57.2957795f;
+        return std::fabs(std::remainder(angle-cameraYaw,360.0f))>110.0f||
+            storylandTraceNativeSegment(world,{player.x,player.y,player.z+1.0f},
+                {point.x,point.y,point.z+1.0f})<0.99f;
+    };
+    const auto civilianModel=[&](size_t index) {
+        if(index>=runtime.pedestrianModelStats.size()||index>=runtime.pedestrianModelRoles.size()||
+            runtime.pedestrianModelRoles[index]!=StorylandServiceRole::Civilian)return false;
+        const auto& stats=runtime.pedestrianModelStats[index];
+        return stats.valid&&(stats.pedType==4||stats.pedType==5||stats.pedType==18||stats.pedType==20);
+    };
+    if(world.paths.nodes.empty())return -1;
+    const size_t start=storylandNativeRandom(runtime.populationRandom)%world.paths.nodes.size();
+    for(size_t offset=0;offset<world.paths.nodes.size();++offset) {
+        const size_t nodeIndex=(start+offset)%world.paths.nodes.size();
+        const auto& node=world.paths.nodes[nodeIndex];
+        const float range=std::hypot(node.position.x-player.x,node.position.y-player.y,node.position.z-player.z);
+        if(node.vehicle||node.water||node.disabled||!base->contains(node.position)||
+            range<30.0f||range>100.0f||!offscreen(node.position))continue;
+        uint32_t next=UINT32_MAX;
+        for(const auto& link:node.links)if(link.target<world.paths.nodes.size()) {
+            const auto& target=world.paths.nodes[link.target];
+            if(!target.vehicle&&!target.water&&!target.disabled&&base->contains(target.position)) {
+                next=link.target;break;
+            }
+        }
+        if(next==UINT32_MAX)continue;
+        bool occupiedPoint=false;
+        for(size_t index=0;index<occupied;++index) {
+            if(index==slot||!runtime.pedestrians[index].renderAlpha)continue;
+            if(distance(actors[index].position,node.position)<3.0f) {occupiedPoint=true;break;}
+        }
+        if(occupiedPoint)continue;
+        uint8_t surface=0;
+        const StorylandNativePoint top{node.position.x,node.position.y,node.position.z+1.0f};
+        const StorylandNativePoint bottom{node.position.x,node.position.y,node.position.z-3.0f};
+        const float ground=storylandTraceNativeGround(world,top,bottom,surface);
+        if(ground>=1.0f)continue;
+        const StorylandNativePoint position{node.position.x,node.position.y,top.z+(bottom.z-top.z)*ground};
+        if(!base->contains(position)||!storylandMoveNativeBody(world,position,position,
+            storylandNativeCharacterBody()).clear)continue;
+
+        std::vector<size_t> models;
+        const auto local=storylandNativePopulationAt(*runtime.missionEnvironment,position,runtime.clockHour);
+        const bool nativeGroup=local.available&&local.values.pedestrianGroup<runtime.lcsPedestrianGroups.size();
+        if(nativeGroup)
+            for(uint32_t model:runtime.lcsPedestrianGroups[local.values.pedestrianGroup])
+                for(size_t index=0;index<runtime.pedestrianModelStats.size();++index)
+                    if(civilianModel(index)&&runtime.pedestrianModelStats[index].modelId==model)
+                        models.push_back(index);
+        // Fall back only when the native population group itself is unavailable.
+        if(!nativeGroup)for(size_t index=0;index<runtime.pedestrianModelStats.size();++index)
+            if(civilianModel(index))models.push_back(index);
+        if(models.empty())return -1;
+        size_t minimum=SIZE_MAX;
+        std::vector<size_t> choices;
+        for(size_t model:models) {
+            const size_t count=size_t(std::count(presentModels.begin(),presentModels.end(),model));
+            if(count<minimum) {minimum=count;choices.clear();}
+            if(count==minimum)choices.push_back(model);
+        }
+        const size_t model=choices[storylandNativeRandom(runtime.populationRandom)%choices.size()];
+        if(slot==actors.size())actors.emplace_back();
+        auto& actor=actors[slot];actor={};
+        actor.node=uint32_t(nodeIndex);actor.nextNode=next;
+        actor.routeSeed=storylandNativeRandom(runtime.populationRandom);
+        actor.position=position;actor.groundOffset=position.z-node.position.z;
+        const auto& target=world.paths.nodes[next].position;
+        actor.yaw=std::atan2(target.y-position.y,target.x-position.x)*57.2957795f;
+        auto& ped=runtime.pedestrians[slot];ped={};
+        ped.model=model;ped.stats=runtime.pedestrianModelStats[model];
+        ped.halloweenPopulationSpawn=true;ped.halloweenBaxterCivilian=true;
+        // Do not create an ordinary civilian inside the military base.
+        do {ped.speechIdentity=storylandNewCharacterSpeechIdentity();}
+        while(!storylandHalloweenSelected(ped.speechIdentity)||
+            (!chainsawAvailable&&storylandHalloweenChainsawSelected(ped.speechIdentity)));
+        storylandUpdateZombiePedestrian(runtime,ped);
+        if(!ped.zombie.active) {
+            ped.renderAlpha=0;ped.populationFadeOut=true;
+            return -1;
+        }
         return int(slot);
     }
     return -1;
@@ -11895,7 +14797,8 @@ void storylandUpdatePlayerVehicleStunts(StorylandPlayTestRuntime& runtime,
     auto& stunt=environment.playerVehicleStunt;
     const int slot=runtime.occupiedVehicle;
     const auto clearActive=[&] {
-        stunt.kind=0;stunt.activeMilliseconds={};stunt.graceMilliseconds=0;
+        stunt.kind=0;stunt.activeMilliseconds={};stunt.activeDistances={};
+        stunt.distance=0;stunt.graceMilliseconds=0;
         stunt.vehicle=-1;stunt.previousPositionValid=false;
     };
     if(slot<0||runtime.playerVehicleSeat>=0||size_t(slot)>=runtime.vehicles.size()||size_t(slot)>=vehicles.size()||runtime.health<=0) {
@@ -11905,8 +14808,10 @@ void storylandUpdatePlayerVehicleStunts(StorylandPlayTestRuntime& runtime,
     const auto& actor=vehicles[size_t(slot)];
     const int type=vehicle.nativeDefinition.nativeType;
     if(!vehicle.contactsValid||(type!=0&&type!=6&&type!=8)||vehicle.health<=0) {clearActive();return;}
-    if(stunt.vehicle!=vehicle.scriptHandle) {
-        clearActive();stunt.vehicle=vehicle.scriptHandle;stunt.activeDistances={};
+    const int32_t vehicleIdentity=vehicle.scriptHandle>=0?vehicle.scriptHandle:-2-slot;
+    if(stunt.vehicle!=vehicleIdentity) {
+        if(stunt.vehicle!=-2-slot||vehicle.scriptHandle<0)clearActive();
+        stunt.vehicle=vehicleIdentity;
     }
     float travelled=0;
     if(stunt.previousPositionValid)travelled=std::hypot(actor.position.x-stunt.previousPosition[0],
@@ -11939,22 +14844,23 @@ void storylandUpdatePlayerVehicleStunts(StorylandPlayTestRuntime& runtime,
         else complete(index,threshold);
     };
     const auto& contact=vehicle.wheelContacts;
-    // CPlayerInfo::Process, 0x247520..0x247BFC. Physical contacts retain
+    // VCS PS2 CPlayerInfo::Process, 0x247520..0x247BFC. Physical contacts retain
     // the native ordering; a bike has four longitudinal suspension lines.
     if(type==0) {
         stunt.activeMilliseconds[1]=stunt.activeMilliseconds[2]=0;
-        if(!contact[2]&&!contact[3]&&contact[0]&&contact[1]&&!vehicle.bodyContact)
+        if(!contact[2]&&!contact[3]&&contact[0]&&contact[1]&&vehicle.roadContactDeltaSpeed==0)
             advance(0,.5f);
         else grace(0,2000,(!contact[2]&&!contact[3])||(!contact[0]&&!contact[1]));
         return;
     }
     stunt.activeMilliseconds[0]=0;
+    const uint32_t wheelieThreshold=runtime.crime.vcs?3000:5000;
     if(!contact[0]&&!contact[1]) {
-        if(contact[2]||(contact[3]&&!vehicle.bodyContact))advance(1,.2f);
-        else grace(1,3000,true);
+        if(contact[2]||(contact[3]&&vehicle.roadContactDeltaSpeed==0))advance(1,.2f);
+        else grace(1,wheelieThreshold,true);
         return;
     }
-    if(stunt.activeMilliseconds[1]) {complete(1,3000);return;}
-    if(!contact[2]&&!contact[3]&&!vehicle.bodyContact)advance(2,.2f);
+    if(stunt.activeMilliseconds[1]) {complete(1,wheelieThreshold);return;}
+    if(!contact[2]&&!contact[3]&&vehicle.roadContactDeltaSpeed==0)advance(2,.2f);
     else grace(2,2000,true);
 }

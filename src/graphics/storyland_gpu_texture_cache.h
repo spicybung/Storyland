@@ -5,6 +5,7 @@
 #include "src/graphics/storyland_directx.h"
 #include "src/graphics/storyland_texture_upload.h"
 #include "src/graphics/storyland_ps2_texture_upload.h"
+#include "src/graphics/storyland_texture_upload_key.h"
 #include <map>
 
 // Upload progressively and retain a bounded working set. Keeping the shared
@@ -15,8 +16,10 @@ class StorylandGpuTextureCache {
         size_t bytes = 0;
         uint64_t lastFrame = 0;
         StorylandSharedBuffer<uint8_t> pixels;
+        StorylandSharedBuffer<uint8_t> alpha;
+        StorylandSharedBuffer<RgbaMipLevel> mipLevels;
     };
-    std::map<const uint8_t*, Entry> entries;
+    std::map<StorylandTextureUploadKey, Entry> entries;
     HGLRC context = nullptr;
     size_t residentBytes = 0, uploadedBytes = 0;
     uint64_t frame = 0;
@@ -49,7 +52,7 @@ public:
     }
     GLuint get(const StorylandDirectTextureResource* texture,bool immediate=false) {
         if (!texture || texture->width <= 0 || texture->height <= 0 || texture->rgba.empty()) return 0;
-        const auto key = texture->rgba.data();
+        const auto key = storylandTextureUploadKey(*texture);
         const auto found = entries.find(key);
         if (found != entries.end()) { found->second.lastFrame = frame; return found->second.handle; }
         size_t bytes = texture->rgba.size();
@@ -83,7 +86,7 @@ public:
         storylandUploadStoriesTexture(*texture,nativePs2);
         glPixelStorei(GL_UNPACK_ALIGNMENT, previousAlignment);
         glBindTexture(GL_TEXTURE_2D, GLuint(previousTexture));
-        entries.emplace(key, Entry{handle, bytes, frame, texture->rgba});
+        entries.emplace(key, Entry{handle, bytes, frame, texture->rgba, texture->ps2Alpha, texture->mipLevels});
         residentBytes += bytes; uploadedBytes += bytes;
         return handle;
     }

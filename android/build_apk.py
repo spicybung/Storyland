@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -53,7 +54,7 @@ def pc_artwork_files(root):
     files = [manifest]
     for name in names:
         relative = Path(name)
-        if not name or relative.is_absolute() or ".." in relative.parts or ":" in name or "\\" in name or relative.suffix != ".xtx":
+        if not name or relative.is_absolute() or ".." in relative.parts or ":" in name or "\\" in name or relative.suffix not in (".xtx", ".txd"):
             raise RuntimeError("Invalid PC artwork path: " + name)
         path = directory / relative
         if not path.is_file():
@@ -78,15 +79,36 @@ def verify_pc_artwork(root, archive):
             raise RuntimeError("Missing or altered PC artwork in the APK: " + name)
 
 
+halloween_asset_names = (
+    "pump.mdl", "pump.xtx",
+    "zombie/zombie-1.wav", "zombie/zombie-4.wav", "zombie/zombie-8.wav",
+    "zombie/zombie-12.wav", "zombie/zombie-17.wav", "zombie/zombie-18.wav",
+)
+
+
+def stage_halloween_assets(root, asset_directory):
+    destination = asset_directory / "halloween"
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in halloween_asset_names:
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / "assets/halloween" / name, target)
+
+
+def verify_halloween_assets(root, archive):
+    names = archive.namelist()
+    for filename in halloween_asset_names:
+        entry = "assets/halloween/" + filename
+        if names.count(entry) != 1 or archive.read(entry) != (root / entry).read_bytes():
+            raise RuntimeError("Missing, duplicate or altered Halloween asset in the APK: " + entry)
+
+
 def movie_asset_files(root):
     directory = root / "assets/movies"
     files = [directory / name for name in ("intro_pc.pss", "reigns_studio.pss", "manifest.json")]
     for path in files:
         if not path.is_file():
             raise RuntimeError("Required Storyland movie asset is missing: " + str(path))
-    readme = directory / "README.md"
-    if readme.is_file():
-        files.append(readme)
     return files
 
 
@@ -228,19 +250,19 @@ def check_build_requirements(sdk, ndk, tools, android, skip_native):
 
 
 def print_build_info(root, sdk, ndk, tools, output, abi):
-    print("Storyland Android build configuration:", flush=True)
-    print("  Source:      " + str(root), flush=True)
-    print("  SDK:         " + str(sdk), flush=True)
-    print("  NDK:         " + str(ndk), flush=True)
-    print("  Build tools: " + str(tools), flush=True)
-    print("  ABI:         " + abi, flush=True)
-    print("  Output:      " + str(output), flush=True)
+    print("Building Storyland for Android:", flush=True)
+    print("  Source folder: " + str(root), flush=True)
+    print("  Android SDK:   " + str(sdk), flush=True)
+    print("  Android NDK:   " + str(ndk), flush=True)
+    print("  Build tools:   " + str(tools), flush=True)
+    print("  Device type:   " + abi, flush=True)
+    print("  Build folder:  " + str(output), flush=True)
     print("", flush=True)
 
 
 def build():
     root = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description="Build the Storyland Android preview APK.")
+    parser = argparse.ArgumentParser(description="Build Storyland for Android.")
     parser.add_argument("--sdk", default=os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME"))
     parser.add_argument("--ndk", type=Path)
     parser.add_argument("--build-tools", help="Installed SDK Build-Tools version; defaults to the newest version.")
@@ -270,22 +292,24 @@ def build():
         args.debug_sign = not (release_key.is_file() and bool(release_password))
 
     if args.debug_sign:
-        print("Signing: local development key (independent package: org.reignsstudio.storyland.crossplay)", flush=True)
-        print("This source distribution has no Reigns Studio release signing key; a development key will be generated if needed.", flush=True)
+        print("Using a local development signing key (package: org.reignsstudio.storyland.crossplay).", flush=True)
+        print("A development key will be created if needed.", flush=True)
     else:
-        print("Signing: private Reigns Studio release identity", flush=True)
+        print("Using the Reigns Studio release signing key.", flush=True)
     android_namespace = "http://schemas.android.com/apk/res/android"
     manifest_source = root / "android/AndroidManifest.xml"
     manifest_document = ET.parse(manifest_source)
     version = manifest_document.getroot().get("{" + android_namespace + "}versionName")
     sourceVersion = (root / "STORYLAND_VERSION.txt").read_text(encoding="utf-8").strip()
-    versionParts = sourceVersion.split(".")
-    if len(versionParts) != 3 or not all(part.isascii() and part.isdigit() for part in versionParts):
-        raise RuntimeError("STORYLAND_VERSION.txt must contain a numeric major.minor.patch version.")
-    major, minor, patch = (int(part) for part in versionParts)
+    versionMatch = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([a-z]?)", sourceVersion)
+    if versionMatch is None:
+        raise RuntimeError("STORYLAND_VERSION.txt must contain a major.minor.patch version with an optional lowercase revision letter.")
+    major, minor, patch = (int(part) for part in versionMatch.groups()[:3])
+    suffix = versionMatch.group(4)
+    revision = ord(suffix) - ord("a") + 1 if suffix else 0
     if major > 2146 or minor > 99 or patch > 99:
         raise RuntimeError("The version exceeds Storyland's Android versionCode component ranges.")
-    versionCode = str(major * 1000000 + minor * 10000 + patch * 100)
+    versionCode = str(major * 1000000 + minor * 10000 + patch * 100 + revision)
     manifestVersionCode = manifest_document.getroot().get("{" + android_namespace + "}versionCode")
     if version != sourceVersion or manifestVersionCode != versionCode:
         raise RuntimeError("AndroidManifest.xml versionName/versionCode must match STORYLAND_VERSION.txt.")
@@ -302,15 +326,21 @@ def build():
     output.mkdir(parents=True, exist_ok=True)
     native = args.native_build.resolve() if args.native_build else output / ("native-" + args.abi)
     dependencies = prepare_dependencies(root, output)
-    ffmpeg = dependencies["ffmpeg-android"] / args.abi
-    if not (ffmpeg / "lib/libavcodec.a").is_file():
-        ffmpeg = output / "ffmpeg" / args.abi
     if not args.skip_native:
-        if not (ffmpeg / "lib/libavcodec.a").is_file():
-            run([executable("python3" if os.name != "nt" else "python"), root / "android/build_ffmpeg.py",
-                 "--ndk", ndk, "--abi", args.abi, "--jobs", max(1, args.jobs),
-                 "--dependency-build-directory", output, "--output", ffmpeg,
-                 "--build", output / ("ffmpeg-build-" + args.abi)])
+        from ffmpeg_movie_codecs import missing_movie_components
+        nm_name = "llvm-nm.exe" if os.name == "nt" else "llvm-nm"
+        nm = next((tool for tool in (ndk / "toolchains/llvm/prebuilt").glob("*/bin/" + nm_name)
+                   if tool.is_file()), None)
+        if nm is None:
+            raise RuntimeError("The Android NDK is missing " + nm_name)
+        ffmpeg = dependencies["ffmpeg-android"] / args.abi
+        if missing_movie_components(ffmpeg, nm):
+            ffmpeg = output / "ffmpeg" / args.abi
+            if missing_movie_components(ffmpeg, nm):
+                run([sys.executable, root / "android/build_ffmpeg.py",
+                     "--ndk", ndk, "--abi", args.abi, "--jobs", max(1, args.jobs),
+                     "--dependency-build-directory", output, "--output", ffmpeg,
+                     "--build", output / ("ffmpeg-build-" + args.abi)])
         run([executable("cmake"), "-S", root, "-B", native, "-G", "Ninja",
             "-DCMAKE_TOOLCHAIN_FILE=" + str(ndk / "build/cmake/android.toolchain.cmake"),
             "-DCMAKE_SYSTEM_NAME=Android",
@@ -348,11 +378,17 @@ def build():
     shutil.copy2(root / "assets/radio/usertracks.xtx", radio / "usertracks.xtx")
     stage_vcs_loading_artwork(root, stage / "assets")
     stage_pc_artwork(root, stage / "assets")
+    stage_halloween_assets(root, stage / "assets")
+    movement = Path("animations/vcs_sa")
+    (stage / "assets" / movement).mkdir(parents=True, exist_ok=True)
+    for filename in ("wall_climb.anim", "crouch_movement.anim"):
+        shutil.copy2(root / "assets" / movement / filename, stage / "assets" / movement / filename)
     stage_movie_assets(root, stage / "assets")
     music = stage / "assets" / "music"
     music.mkdir()
     shutil.copy2(root / "src/resources/reigns_intro.mp3", music / "reigns_intro.mp3")
     shutil.copy2(root / "src/resources/Strike It Up [8 Bit Tribute to Black Box] - 8 Bit Universe.mp3", music / "special_thanks.mp3")
+    shutil.copy2(root / "src/resources/storyland_about_credits.wav", music / "special_thanks.wav")
     sources = sorted((root / "android/java").rglob("*.java"))
     sources += sorted((dependencies["sdl2"] / "android-project/app/src/main/java").rglob("*.java"))
     source_list = stage / "java-sources.txt"
@@ -374,7 +410,7 @@ def build():
             element.set("{" + android_namespace + "}label", "Storyland")
         manifest = stage / "AndroidManifest.xml"
         document.write(manifest, encoding="utf-8", xml_declaration=True)
-    run([executable("aapt", tools), "package", "-f", "-0", "mp3", "-M", manifest, "-I", android,
+    run([executable("aapt", tools), "package", "-f", "-0", "mp3", "-0", "wav", "-M", manifest, "-I", android,
          "-S", stage / "res", "-A", stage / "assets", "-F", unsigned])
     host_tools = ndk / "toolchains/llvm/prebuilt"
     strip_tools = [path for path in host_tools.glob("*/bin/llvm-strip*") if path.name in ("llvm-strip", "llvm-strip.exe")]
@@ -420,10 +456,20 @@ def build():
             raise RuntimeError("APK integrity check failed.")
         verify_vcs_loading_artwork(root, archive)
         verify_pc_artwork(root, archive)
+        verify_halloween_assets(root, archive)
         verify_movie_assets(root, archive)
         built_music = archive.read("assets/music/reigns_intro.mp3")
         if built_music != (root / "src/resources/reigns_intro.mp3").read_bytes():
             raise RuntimeError("Wrong Reigns Studio intro music in the APK.")
+        for asset_name, source_name in (
+            ("special_thanks.mp3", "Strike It Up [8 Bit Tribute to Black Box] - 8 Bit Universe.mp3"),
+            ("special_thanks.wav", "storyland_about_credits.wav"),
+        ):
+            entry = archive.getinfo("assets/music/" + asset_name)
+            if entry.compress_type != zipfile.ZIP_STORED:
+                raise RuntimeError("Credits music must remain uncompressed in the APK: " + asset_name)
+            if archive.read(entry) != (root / "src/resources" / source_name).read_bytes():
+                raise RuntimeError("Wrong credits music in the APK: " + asset_name)
         built_native = archive.read("lib/" + args.abi + "/libmain.so")
         if b"Can't unpack LVZ at byte " not in built_native:
             raise RuntimeError("The APK contains the old LVZ reader.")
@@ -434,12 +480,12 @@ def build():
             raise RuntimeError("The APK contains the old Android file picker.")
         if b"GAME.DTZ not found" not in java_strings and b"Other folder" not in java_strings:
             raise RuntimeError("The APK is missing the gta3PS IMG/DTZ file picker.")
-    print("Built: " + str(apk))
+    print("Storyland for Android was built: " + str(apk))
 
 
 if __name__ == "__main__":
     try:
         build()
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-        print("BUILD ERROR: " + str(error), file=sys.stderr, flush=True)
+        print("Android build failed: " + str(error), file=sys.stderr, flush=True)
         raise SystemExit(1)

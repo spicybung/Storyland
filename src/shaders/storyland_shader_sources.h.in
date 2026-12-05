@@ -89,9 +89,10 @@ inline constexpr char vcs_generic_hlsl[]=R"shader(@STORYLAND_VCS_GENERIC_HLSL@)s
 
 namespace StorylandShaderSources {
 inline const char* aero_vertex=R"AERO(@STORYLAND_AERO_vert@)AERO";
+inline const char* san_andreas_vertex=R"AERO(@STORYLAND_SAN_ANDREAS_VERT@)AERO";
 inline const char* san_andreas_fragment=R"AERO(@STORYLAND_SAN_ANDREAS_FRAG@)AERO";
 // CMake inserts the shared lamp code before this source is compiled.
-inline const char* aero_fragment=R"AERO(@STORYLAND_AERO_frag@)AERO";
+inline const char* aero_fragment=@STORYLAND_AERO_frag_LITERALS@;
 }
 
 namespace StorylandShaderSources {
@@ -106,7 +107,7 @@ inline const char* budokai_fragment=R"NEO(@STORYLAND_BUDOKAI_FRAGMENT@)NEO";
 
 namespace StorylandShaderSources {
 inline const char* deferred_vertex=R"AERO(@STORYLAND_DEFERRED_vert@)AERO";
-inline const char* deferred_fragment=R"AERO(@STORYLAND_DEFERRED_frag@)AERO";
+inline const char* deferred_fragment=@STORYLAND_DEFERRED_frag_LITERALS@;
 inline const char* aero_bloom_fragment=R"AERO(@STORYLAND_BLOOM_FRAGMENT@)AERO";
 }
 

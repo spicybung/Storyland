@@ -4,6 +4,18 @@
 #include <cstddef>
 #include <cstdint>
 
+inline bool storylandScreenDropletFeatureEnabled(bool vcs,bool extendedAndSa,bool aeroLow,
+    bool ultraHigh=false) {
+    return (vcs&&extendedAndSa)||aeroLow||ultraHigh;
+}
+
+// The view is controlled by the player's immersion, not by the camera height.
+// Keeping the common enable decision here makes the GL, GLES and D3D paths
+// reset their playback the same way while he is submerged.
+inline bool storylandScreenDropletsEnabled(bool gameplay,bool playerInWater,bool playerUnderwater) {
+    return gameplay&&!(playerInWater&&playerUnderwater);
+}
+
 struct StorylandScreenDropletCamera {
     std::array<float,3> position{};
     std::array<float,3> right{1.0f,0.0f,0.0f};
@@ -12,11 +24,15 @@ struct StorylandScreenDropletCamera {
     std::array<float,3> splashPosition{};
     float rain=0.0f;
     float sprayStrength=0.0f;
+    float boatSprayStrength=0.0f;
     bool splashPositionValid=false;
     bool rainBlocked=false;
     bool firstPerson=false;
     bool enabled=true;
     bool movingEnabled=true;
+    bool boatSprayEligible=false;
+    bool ultraHigh=false;
+    std::array<float,3> windVelocity{};
 };
 
 struct StorylandScreenDroplet {
@@ -27,7 +43,18 @@ struct StorylandScreenDroplet {
     int movingSlot=-1;
     bool active=false;
     bool blood=false;
+    bool boatSpray=false;
+    // Screen-space velocity and wet trail length use the 480-pixel reference
+    // height used by size, so their appearance is independent of resolution.
+    float velocityX=0.0f,velocityY=0.0f,trailLength=0.0f;
+    bool trickleTrail=false;
 };
+
+inline std::array<float,4> storylandScreenDropletOverlayColor(const StorylandScreenDroplet& drop) {
+    const float alpha=float(drop.color[3])/255.0f;
+    return drop.blood ? std::array<float,4>{.65f,.015f,.015f,alpha*.65f} :
+        std::array<float,4>{.78f,.9f,1.0f,alpha*.2f};
+}
 
 struct StorylandScreenDropletVertex {
     float x=0.0f, y=0.0f;
@@ -58,18 +85,22 @@ public:
 private:
     struct MovingDrop {int index=-1;float distance=0.0f;};
     float randomUnit();
-    int spawn(float x,float y,float size,float lifetime,bool blood);
+    int spawn(float x,float y,float size,float lifetime,bool blood,bool boatSpray=false);
     void fillMoving(float amount,bool blood);
     void attachMoving(int index);
     void deactivate(std::size_t index);
     void trace(MovingDrop& moving);
+    void advanceUltraWater(float seconds,const StorylandScreenDropletCamera& camera,
+        const std::array<float,3>& cameraDelta);
     std::array<StorylandScreenDroplet,MaximumDrops> drops_{};
     std::array<MovingDrop,MaximumMovingDrops> moving_{};
     std::array<float,3> previousCamera_{};
+    std::array<float,3> previousForward_{};
+    std::array<float,3> previousUp_{};
     std::array<float,3> screenMove_{};
     float cameraDistance_=0.0f;
     float forwardMotionAtThirty_=0.0f;
-    double rainBudget_=0.0,sprayBudget_=0.0,splashClock_=0.0;
+    double rainBudget_=0.0,sprayBudget_=0.0,boatSprayBudget_=0.0,splashClock_=0.0;
     std::array<float,3> splashPosition_{};
     int splashTick_=-1;
     int width_=640,height_=480;

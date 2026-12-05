@@ -1,41 +1,46 @@
 #include "src/storyland/storyland_mission_vm.h"
+#include "src/storyland/storyland_scm_debugger.h"
+#include "src/storyland/storyland_debug_log.h"
+#include <cstdio>
 #include "src/storyland/storyland_clock.h"
 #include "src/leeds/leeds_native_world.h"
-#include "src/re/reVCS/gangs/storyland_empire.h"
+#include "src/re/reVCS/gangs/Empire.h"
 #include "src/storyland/storyland_script_object.h"
 #include "src/storyland/storyland_script_vehicle_capacity.h"
-#include "src/re/reLCS2/pedestrians/storyland_lcs_wait_animation.h"
-#include "src/re/reLCS2/pedestrians/storyland_lcs_wait_runtime.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_messages.h"
+#include "src/re/reLCS2/peds/WaitAnimation.h"
+#include "src/re/reLCS2/peds/WaitRuntime.h"
+#include "src/re/reLCS2/core/Messages.h"
 #include "src/storyland/storyland_script_camera.h"
-#include "src/re/reVCS/camera/storyland_vcs_vehicle_camera.h"
-#include "src/re/reVCS/world/storyland_vcs_ferris_wheel.h"
-#include "src/re/reLCS2/world/storyland_lcs_garages.h"
+#include "src/re/reVCS/camera/VehicleCamera.h"
+#include "src/re/reVCS/world/FerrisWheel.h"
+#include "src/re/reLCS2/control/Garages.h"
 #include "src/storyland/storyland_vehicle_transition.h"
 #include "src/storyland/storyland_vehicle_entry.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_staged_entry.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_attachment.h"
-#include "src/re/reVCS/runtime/storyland_vcs_attachment.h"
-#include "src/re/reVCS/camera/storyland_vcs_ped_camera_zoom.h"
-#include "src/re/reLCS2/vehicles/storyland_lcs_vehicle_access.h"
+#include "src/re/reVCS/vehicles/StagedEntry.h"
+#include "src/re/reLCS2/core/Attachments.h"
+#include "src/re/reVCS/runtime/Attachment.h"
+#include "src/re/reVCS/camera/PedCameraZoom.h"
+#include "src/re/reLCS2/vehicles/VehicleAccess.h"
+#include "src/re/reLCS2/vehicles/QuickJack.h"
+#include "src/re/reLCS2/vehicles/CarjackReaction.h"
 #include "src/storyland/storyland_vehicle_systems.h"
 #include "src/storyland/storyland_mission_radar.h"
 #include "src/storyland/storyland_player_restart.h"
 #include "src/storyland/storyland_player_reactions.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_wait_state.h"
+#include "src/re/reVCS/peds/WaitState.h"
 #include "src/storyland/storyland_weapon_animation_policy.h"
-#include "src/re/reVCS/runtime/storyland_vcs_pad.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_character_handles.h"
-#include "src/re/reVCS/runtime/storyland_vcs_clock_event.h"
+#include "src/re/reVCS/runtime/Pad.h"
+#include "src/re/reVCS/peds/CharacterHandles.h"
+#include "src/re/reVCS/runtime/ClockEvent.h"
 #include "src/storyland/storyland_water_cannon_math.h"
-#include "src/re/reVCS/runtime/storyland_vcs_projectile.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_coordinates.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_position.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_door.h"
-#include "src/re/reVCS/hud/storyland_vcs_hud_components.h"
-#include "src/re/reVCS/pedestrians/storyland_vcs_formation.h"
-#include "src/re/reVCS/runtime/storyland_vcs_seek_radius.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_carjack_recovery.h"
+#include "src/re/reVCS/projectiles/Projectile.h"
+#include "src/re/reVCS/vehicles/VehicleCoordinates.h"
+#include "src/re/reVCS/vehicles/VehiclePosition.h"
+#include "src/re/reVCS/vehicles/HelicopterDoor.h"
+#include "src/re/reVCS/hud/HUDComponents.h"
+#include "src/re/reVCS/peds/Formation.h"
+#include "src/re/reVCS/runtime/SeekRadius.h"
+#include "src/re/reVCS/vehicles/CarjackRecovery.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +52,7 @@
 #include <cctype>
 #include <limits>
 #include "src/leeds/leeds_scm_definitions.inc"
+#include "src/re/reVCS/control/OpcodeMaster.h"
 
 namespace {
 float turnLcsCharacterHeading(float heading,float dx,float dy,float rate,uint32_t elapsedMilliseconds) {
@@ -308,7 +314,7 @@ int executeCutsceneCommand(StorylandMissionVm& vm,uint16_t command,bool inverted
     const uint16_t loop=vm.vcs?0xFFFF:0x04C1;
     if(command!=load&&command!=start&&command!=finished&&command!=clear&&command!=loaded&&
         command!=offset&&command!=create&&command!=animate&&command!=time&&command!=loop)return 0;
-    if(!vm.environment) {error="Cutscene command requires the Play Test environment.";return -1;}
+    if(!vm.environment) {error="Start Test mode before running a cutscene command.";return -1;}
     auto& scene=vm.environment->cutscene;
     if(command==load) {
         std::string name;
@@ -404,7 +410,8 @@ int executeMissionAudio(StorylandMissionVm& vm,uint16_t command,bool inverted,st
             error="Script music position requires the live audio mixer.";return -1;
         }
         const uint64_t position=world.musicStreamPositionMilliseconds?world.musicStreamPositionMilliseconds():0;
-        if(!writeOperand(vm,output,storylandVcsMusicPositionFromMilliseconds(position))) {
+        if(!writeOperand(vm,output,storylandVcsMusicPositionFromMilliseconds(position,
+            vm.vcsOpcodePlatform==StorylandVcsOpcodePlatform::Psp))) {
             error="Script music position output is not writable.";return -1;
         }
         return 1;
@@ -1383,7 +1390,7 @@ int executeRetailWorldCommand(StorylandMissionVm& vm,uint16_t command,bool inver
             StorylandMissionEnvironment::Object object;
             object.handle=world.nextObjectHandle;object.model=values[0].bits;
             object.x=real(1);object.y=real(2);object.z=real(3);
-            if(!storylandPrepareScriptObject(world,object,true,error))return -1;
+            if(!storylandPrepareScriptObject(world,object,true,error,!vm.vcs))return -1;
             world.objects.push_back(object);
             ++world.nextObjectHandle;
             if(vm.isMissionThread)world.missionCleanupObjects.insert(object.handle);
@@ -1425,6 +1432,8 @@ int executeRetailWorldCommand(StorylandMissionVm& vm,uint16_t command,bool inver
         } else if(!readScmText(vm,outfit)) {
             error="STORE_PLAYER_OUTFIT has an invalid retail outfit name.";return -1;
         }
+        // VCS stores the eight-byte outfit name used when creating the player.
+        if(vm.vcs&&outfit.size()>8)outfit.resize(8);
         world.storedPlayerOutfit=std::move(outfit);
         return 1;
     }
@@ -1532,7 +1541,7 @@ int executeRetailWorldCommand(StorylandMissionVm& vm,uint16_t command,bool inver
     }
     if(command==0x02C0||command==0x02F8) {
         if(values[0].bits!=(vm.vcs?0:1)) {
-            error="Character command references a character not yet in the Play Test entity pool.";
+            error="This command refers to a character that has not been created in the running test.";
             return -1;
         }
         if(command==0x02C0) {
@@ -1543,22 +1552,37 @@ int executeRetailWorldCommand(StorylandMissionVm& vm,uint16_t command,bool inver
         return 1;
     }
     if(command==0x0160||command==0x0161||command==0x0162) {
-        int32_t model = values[0].bits;
-        if(model<0) {
-            if(!world.resolveObjectModel || (model=world.resolveObjectModel(model))<0) {
-                error="Model streaming could not resolve SCM object reference "+std::to_string(values[0].bits)+".";
-                return -1;
-            }
+        const auto& operand = values[0];
+        int32_t model = operand.bits;
+        if (model < 0) {
+            model = world.resolveObjectModel ? world.resolveObjectModel(model) : -1;
+        }
+        const bool resident = model >= 0 && (vm.vcs ? storylandVcsModelResident(world, model) :
+            world.residentModels.count(model) != 0);
+        if (vm.modelStreamingTrace.size() >= 32) vm.modelStreamingTrace.pop_front();
+        const auto& instruction = vm.executionTrace.back();
+        vm.modelStreamingTrace.push_back({instruction.offset, instruction.opcode, operand.bits,
+            model, model >= 0, resident, operand.reference && operand.global && !operand.arrayScratch ?
+            int32_t(operand.variable) : -1});
+        if (model < 0) {
+            error = "Model streaming could not resolve SCM object reference " + std::to_string(operand.bits);
+            if (operand.reference && operand.global && !operand.arrayScratch)
+                error += " from global " + std::to_string(operand.variable);
+            error += ".";
+            return -1;
         }
         if(command==0x0160) {
             world.requestedModels.insert(model);
             if (vm.vcs && world.specialModelNames.count(model)) {
                 world.specialModelOwners[model] |= vm.isMissionThread ? 2 : 128;
             }
+            // VCS PS2 12BD44..12BD5C and PSP 9E020..9E030 request the
+            // companion model 366 whenever REQUEST_MODEL requests 362.
+            if (vm.vcs && model == 362) world.requestedModels.insert(366);
             return 1;
         }
         if(command==0x0161) {
-            updateScmCondition(vm,world.residentModels.count(model)!=0,inverted);
+            updateScmCondition(vm,resident,inverted);
             return 1;
         }
         if (vm.vcs && world.specialModelNames.count(model)) {
@@ -1683,7 +1707,7 @@ int executeRetailInitialization(StorylandMissionVm& vm,uint16_t command,bool inv
         command!=ignore&&command!=clearThreats&&command!=cameraSpecial&&command!=useText&&
         command!=policeRestart&&command!=hospitalRestart&&command!=taxiRestart&&
         command!=addThreat&&command!=policeIgnore&&!overrideRestart&&!cancelRestart)return 0;
-    if(!vm.environment) {error="Retail initialization requires a Play Test environment.";return -1;}
+    if(!vm.environment) {error="Start Test mode before setting up the game script.";return -1;}
     auto& environment=*vm.environment;
     if(cancelRestart) {environment.restartOverrideEnabled=false;return 1;}
     if(command==text) {
@@ -1807,20 +1831,15 @@ int executeRetailInitialization(StorylandMissionVm& vm,uint16_t command,bool inv
             error="CREATE_OBJECT requires finite coordinates and a free object handle.";return -1;
         }
         item.handle=environment.nextObjectHandle;
-        if(vm.vcs&&!storylandPrepareScriptObject(environment,item,false,error))return -1;
+        if(!storylandPrepareScriptObject(environment,item,false,error,!vm.vcs))return -1;
         environment.objects.push_back(item);
         ++environment.nextObjectHandle;
         if(vm.isMissionThread)environment.missionCleanupObjects.insert(item.handle);
         writeOperand(vm,values[4],item.handle);return 1;
     }
     if(command==fade) {
-        environment.fadeDuration=float(std::clamp(values[0].bits,0,120000));
-        environment.fadeDirection=values[1].bits;
-        environment.fadeTotal=environment.fadeDuration;
-        environment.fadeStartAlpha=environment.fadeAlpha;
-        environment.fadeTargetAlpha=environment.fadeDirection?0.0f:1.0f;
-        environment.fading=environment.fadeDuration>0;
-        if(!environment.fading)environment.fadeAlpha=environment.fadeTargetAlpha;
+        storylandBeginScreenFade(environment,uint32_t(std::clamp(values[0].bits,0,120000)),
+            values[1].bits!=0);
         return 1;
     }
     if(command==total) {
@@ -2368,7 +2387,11 @@ int executeMissionGameplay(StorylandMissionVm& vm,uint16_t command,bool inverted
                 error="IS_CHAR_IN_CONTROL requires the live character state binding.";return -1;
             }
             compare(environment.characterInControl(integer(0)));
-        } else compare(environment.control&&environment.health>0&&!environment.playerPositionFrozen);
+        } else if(environment.characterInControl) {
+            compare(environment.characterInControl(0));
+        } else {
+            compare(environment.health>0&&!environment.inVehicle&&!environment.playerVehicleTransition);
+        }
         return 1;
     case MissionAction::CharOnFoot:compare(!environment.inVehicle&&!environment.activeVcsCharacterAttachment(0));return 1;
     case MissionAction::ActivateSave:
@@ -2481,10 +2504,38 @@ int executeMissionGameplay(StorylandMissionVm& vm,uint16_t command,bool inverted
         if(pickup.type==8)pickup.expiresAt=environment.gameMilliseconds+22000u;
         return store(output,handle)?1:-1;
     }
-    case MissionAction::CreatePlayer:
-        if(!store(4,0)) return -1;
+    case MissionAction::CreatePlayer: {
         if(!std::isfinite(real(1))||!std::isfinite(real(2))||!std::isfinite(real(3))) break;
+        if(!arguments[4].reference) {error="CREATE_PLAYER requires a writable player handle.";return -1;}
+        if(vm.vcs&&!environment.storedPlayerOutfit.empty()) {
+            std::string outfit=environment.storedPlayerOutfit;
+            std::string current=environment.playerOutfit;
+            const auto lower=[](std::string& value) {
+                for(char& c:value)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+            };
+            lower(outfit);lower(current);
+            bool missing=false;
+            if(environment.residentPlayerModel) {
+                const int32_t resident=environment.residentPlayerModel();
+                missing=resident<0;
+                if(!missing&&environment.modelIdByName) {
+                    const int32_t requested=environment.modelIdByName(outfit);
+                    missing=requested<0||requested!=resident;
+                }
+            }
+            if(outfit!=current||missing) {
+                if(!environment.replaceCharacterSkin||
+                    !environment.replaceCharacterSkin(0,outfit,true,error)) {
+                    if(error.empty())error="CREATE_PLAYER requires the stored VCS character model.";
+                    return -1;
+                }
+            }
+            environment.playerOutfit=outfit;
+            environment.characterSkins[0]=outfit;
+        }
+        if(!store(4,0)) return -1;
         environment.x=real(1);environment.y=real(2);environment.z=real(3);return 1;
+    }
     case MissionAction::GetPosition:case MissionAction::GetCharPosition:
         return storeReal(1,environment.x)&&storeReal(2,environment.y)&&storeReal(3,environment.z)?1:-1;
     case MissionAction::SetPosition:case MissionAction::SetCharPosition: {
@@ -2684,14 +2735,15 @@ void advanceVcsOnscreenTimer(StorylandMissionVm& vm) {
 }
 
 #include "src/storyland/storyland_spatial_commands.inl"
-#include "src/re/reVCS/script/Commands.inl"
-#include "src/re/reLCS2/script/CoreCommands.inl"
-#include "src/re/reLCS2/script/ExtendedCommands.inl"
-#include "src/re/reLCS2/script/WorldCommands.inl"
-#include "src/re/reLCS2/script/RetailCommands.inl"
+#include "src/re/reVCS/control/MasterCommands.inl"
+#include "src/re/reVCS/control/Commands.inl"
+#include "src/re/reLCS2/control/CoreCommands.inl"
+#include "src/re/reLCS2/control/ExtendedCommands.inl"
+#include "src/re/reLCS2/control/WorldCommands.inl"
+#include "src/re/reLCS2/control/RetailCommands.inl"
 #include "src/storyland/storyland_extended_mission_commands.inl"
 #include "src/storyland/storyland_script_model_commands.inl"
-#include "src/re/reVCS/script/ExtendedCommands.inl"
+#include "src/re/reVCS/control/ExtendedCommands.inl"
 
 int executeVcsZoneCommand(StorylandMissionVm& vm, uint16_t command, bool inverted,
     std::string& error) {
@@ -3307,6 +3359,9 @@ void storylandResetMissionPresentation(StorylandMissionEnvironment& world) {
 }
 
 bool StorylandMissionVm::loadOpcodeDefinitions(const std::wstring& path) {
+    if (vcs) {
+        return false;
+    }
     opcodeDefinitions.clear();
     std::ifstream file{std::filesystem::path(path)};
     if(!file)return false;
@@ -3465,8 +3520,18 @@ void StorylandMissionVm::start(std::vector<uint8_t> mission, uint32_t missionFil
     const auto addDefinition = [&](const StorylandScmDefinition& definition) {
         opcodeDefinitions.emplace(definition.opcode,std::make_pair(definition.parameters,definition.text));
     };
-    if (vcs) for (const auto& definition : vcsDefinitions) addDefinition(definition);
-    else for (const auto& definition : lcsDefinitions) addDefinition(definition);
+    if (vcs) {
+        const auto& master = storylandVcsOpcodeMaster(vcsOpcodePlatform);
+        for (const auto& definition : storylandVcsOpcodeDefinitions) {
+            if (master.accepts(definition.opcode)) {
+                addDefinition(definition);
+            }
+        }
+    } else {
+        for (const auto& definition : lcsDefinitions) {
+            addDefinition(definition);
+        }
+    }
     // Direct globals 0xCD..0xE5 address 0..6399; array tags 0xE6..0xFF
     // also address the final 6400..6655 block (native decoder 0x254FF8).
     globals.assign(6656,0);
@@ -3491,7 +3556,9 @@ void StorylandMissionVm::startRetailShared(std::shared_ptr<const std::vector<uin
 }
 
 void StorylandMissionVm::stop() {
+    if(storylandScmDebugger.stoppedThread==this)storylandScmDebugger.resetSession();
     state = StorylandMissionState::Idle;
+    cleoScript=false;cleoShared.reset();
     script.clear();sharedRetailScript.reset();
     pc = 0;
     fileOffset = 0;
@@ -3501,6 +3568,7 @@ void StorylandMissionVm::stop() {
     messageWaitSkippable=false;
     instructions = 0;
     executionTrace.clear();
+    modelStreamingTrace.clear();
     pendingLaunches.clear();missionCleanupRequested=false;
     missionOutcome=StorylandMissionOutcome::None;
     missionFailure=StorylandMissionFailure::None;
@@ -3515,6 +3583,11 @@ void StorylandMissionVm::stop() {
 }
 
 void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironment) {
+    // Successful world services are permitted to clear their error parameter.
+    // Never pass the first script failure to those services on a later frame.
+    if (scriptStoppedWithError()) return;
+    if(storylandScmDebugger.paused&&
+        (!storylandScmDebugger.stepPending||storylandScmDebugger.stoppedThread!=this))return;
     if(environment&&advanceEnvironment) {
         if(vcs) {
             ++environment->nativeFrameCounter;
@@ -3664,14 +3737,7 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
                 environment->helpMessageMilliseconds-elapsedMilliseconds:0;
             if(!environment->helpMessageMilliseconds)environment->helpMessage.clear();
         }
-        if(environment->fading) {
-            environment->fadeDuration=std::max(0.0f,
-                environment->fadeDuration-float(elapsedMilliseconds));
-            const float fraction=environment->fadeTotal>0?1.0f-environment->fadeDuration/environment->fadeTotal:1.0f;
-            environment->fadeAlpha=environment->fadeStartAlpha+
-                (environment->fadeTargetAlpha-environment->fadeStartAlpha)*fraction;
-            if(environment->fadeDuration<=0)environment->fading=false;
-        }
+        storylandAdvanceScreenFade(*environment,elapsedMilliseconds);
         if(!vcs)advanceLcsRemoteControl(*environment,elapsedMilliseconds);
         for(auto& marker:environment->markers)if(!marker.persistent)
             marker.milliseconds=marker.milliseconds>elapsedMilliseconds?marker.milliseconds-elapsedMilliseconds:0;
@@ -3759,7 +3825,15 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
             return;
         }
         const size_t instructionOffset = pc;
+        const size_t debugOffset=wholeScm?instructionOffset:size_t(fileOffset)+instructionOffset;
+        if(!storylandScmDebugger.beforeInstruction(this,debugOffset))return;
         const uint16_t opcode = uint16_t(scriptBytes()[pc]) | (uint16_t(scriptBytes()[pc + 1]) << 8);
+        if(storylandScmDebugger.trace) {
+            char text[128];
+            std::snprintf(text,sizeof(text),"%s at 0x%08zX: %04X",
+                scriptName.empty()?"unnamed script":scriptName.c_str(),debugOffset,unsigned(opcode));
+            storylandDebugLog().add(StorylandLogLevel::Info,"SCM",text);
+        }
         pc += 2;
         ++instructions;
         if (executionTrace.size() >= 512) executionTrace.pop_front();
@@ -3783,11 +3857,140 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
                 << ", operand cursor 0x" << pc << '.';
             diagnostic=message.str();
         };
+        if(cleoScript && command==0x0DF3) {
+            if(!cleoShared) {fail("CLEO menu state is unavailable.");return;}
+            cleoShared->menu={};continue;
+        }
+        if(cleoScript && (command==0x0DD0 || command==0x0DD1 || command==0x0DD5 ||
+            command==0x0DD8 || command==0x0DD9 || command==0x0DDC || command==0x0DDD ||
+            command==0x0DE0 || command==0x0DE1 || command==0x0DE2 || command==0x0DE3 ||
+            command==0x0DE4 || command==0x0DF2 || command==0x0DF4 || command==0x0DF5 || command==0x0DF6)) {
+            Operand first,second;
+            if(!cleoShared || !readOperand(*this,first)) {fail("Invalid CLEO parameters.");return;}
+            constexpr uint32_t scriptAddress=0x10000000u;
+            if(command==0x0DD0) {
+                if(!readOperand(*this,second)) {fail("Invalid CLEO label.");return;}
+                const int64_t offset=second.bits<0?-int64_t(second.bits):int64_t(second.bits);
+                if(offset<0||uint64_t(offset)>=scriptBytes().size()||uint64_t(offset)>=0x01000000u||
+                    !writeOperand(*this,first,int32_t(scriptAddress+uint32_t(offset)))) {
+                    fail("CLEO label is outside its script or the output is not writable.");return;
+                }
+            } else if(command==0x0DD1) {
+                if(!readOperand(*this,second)||!writeOperand(*this,first,0)) {
+                    fail("Invalid CLEO function lookup.");return;
+                }
+            } else if(command==0x0DD5) {
+                if(!writeOperand(*this,first,2)) {fail("CLEO platform output is not writable.");return;}
+            } else if(command==0x0DDC) {
+                if(!readOperand(*this,second)) {fail("Invalid CLEO mutex value.");return;}
+                auto& values=cleoShared->mutexVariables;
+                if(!values.count(first.bits)&&values.size()>=4096) {fail("Too many CLEO mutex variables.");return;}
+                values[first.bits]=second.bits;
+            } else if(command==0x0DDD) {
+                if(!readOperand(*this,second)) {fail("Invalid CLEO mutex identifier.");return;}
+                const auto found=cleoShared->mutexVariables.find(second.bits);
+                if(!writeOperand(*this,first,found==cleoShared->mutexVariables.end()?0:found->second)) {
+                    fail("CLEO mutex output is not writable.");return;
+                }
+            } else if(command==0x0DF2) {
+                if(!readOperand(*this,second)||second.bits<0||second.bits>256) {
+                    fail("Invalid CLEO menu item count.");return;
+                }
+                const uint32_t address=uint32_t(first.bits);
+                if(address<scriptAddress || size_t(address-scriptAddress)>scriptBytes().size() ||
+                    scriptBytes().size()-size_t(address-scriptAddress)<4) {
+                    fail("CLEO menu description is outside its script.");return;
+                }
+                size_t cursor=address-scriptAddress;
+                StorylandCleoMenu menu;menu.open=true;menu.owner=this;
+                for(unsigned byte=0;byte<4;++byte)menu.flags|=uint32_t(scriptBytes()[cursor++])<<(8*byte);
+                const auto readText=[&](std::string& result) {
+                    const size_t start=cursor;
+                    while(cursor<scriptBytes().size()&&scriptBytes()[cursor]&&cursor-start<1024)++cursor;
+                    if(cursor>=scriptBytes().size()||cursor-start>=1024)return false;
+                    result.assign(reinterpret_cast<const char*>(scriptBytes().data()+start),cursor-start);
+                    ++cursor;return true;
+                };
+                if(!readText(menu.title)||!readText(menu.closeLabel)) {fail("Invalid CLEO menu text.");return;}
+                for(int index=0;index<second.bits;++index) {
+                    std::string label;
+                    if(!readText(label)) {fail("Invalid CLEO menu item text.");return;}
+                    if(label.empty())break;
+                    menu.items.push_back(std::move(label));
+                }
+                cleoShared->menu=std::move(menu);
+            } else if(command==0x0DF4) {
+                if(!readOperand(*this,second)||!writeOperand(*this,first,cleoShared->menu.pending)) {
+                    fail("Invalid CLEO menu selection output.");return;
+                }
+                cleoShared->menu.pending=-1;
+            } else if(command==0x0DF5) {
+                auto& menu=cleoShared->menu;
+                menu.active=menu.items.empty()?0:std::clamp(first.bits,0,int32_t(menu.items.size()-1));
+            } else if(command==0x0DF6) {
+                if(!writeOperand(*this,first,cleoShared->menu.active)) {
+                    fail("CLEO menu index output is not writable.");return;
+                }
+            } else if(command==0x0DD8 || command==0x0DD9) {
+                Operand third,fourth,fifth;
+                if(!readOperand(*this,second)||!readOperand(*this,third)||!readOperand(*this,fourth)||
+                    (command==0x0DD9&&!readOperand(*this,fifth))) {fail("Invalid CLEO memory parameters.");return;}
+                const uint32_t address=uint32_t(command==0x0DD8?second.bits:first.bits);
+                const int32_t length=third.bits;
+                if(fourth.bits!=0||address<scriptAddress||(length!=1&&length!=2&&length!=4)) {
+                    fail("CLEO memory access is limited to this script's own bytes.");return;
+                }
+                const size_t offset=address-scriptAddress;
+                if(offset>script.size()||size_t(length)>script.size()-offset) {
+                    fail("CLEO memory access is outside this script.");return;
+                }
+                if(command==0x0DD8) {
+                    uint32_t value=0;
+                    for(int byte=0;byte<length;++byte)value|=uint32_t(script[offset+size_t(byte)])<<(8*byte);
+                    if(!writeOperand(*this,first,int32_t(value))) {fail("CLEO memory output is not writable.");return;}
+                } else {
+                    const uint32_t value=uint32_t(second.bits);
+                    for(int byte=0;byte<length;++byte)script[offset+size_t(byte)]=uint8_t(value>>(8*byte));
+                }
+            } else if(command==0x0DE4) {
+                if(!environment||!readOperand(*this,second)) {fail("CLEO control query needs a live controller.");return;}
+                const auto& pad=environment->padState;
+                const auto control=second.bits;
+                constexpr std::array<int,12> buttons{13,8,11,9,10,4,6,15,17,16,14,-1};
+                int32_t held=0;
+                if(control>=0&&control<int(buttons.size())&&buttons[size_t(control)]>=0)
+                    held=pad[size_t(buttons[size_t(control)])]!=0;
+                else if(control==12)held=pad[1]<-15;
+                else if(control==13)held=pad[1]>15;
+                else if(control==14)held=pad[0]>15;
+                else if(control==15)held=pad[0]<-15;
+                if(!writeOperand(*this,first,held)) {fail("CLEO control output is not writable.");return;}
+            } else {
+                const int remaining=command==0x0DE0?2:command==0x0DE1?4:command==0x0DE3?1:0;
+                for(int index=0;index<remaining;++index)
+                    if(!readOperand(*this,second)) {fail("Invalid CLEO touch or menu parameter.");return;}
+                if(!writeOperand(*this,first,0)) {fail("CLEO touch or menu output is not writable.");return;}
+            }
+            continue;
+        }
+        if(cleoScript && command>=0x0DD0 && command<=0x0DFF) {
+            fail("This CLEO command is not supported by Storyland's native runtime.");return;
+        }
+        std::string masterError;
+        const int masterCommand = executeVcsMasterCommand(*this, command, masterError);
+        if (masterCommand < 0) {
+            fail(masterError);
+            return;
+        }
+        if (masterCommand > 0) {
+            continue;
+        }
         auto jumpTo=[&](int32_t target)->bool {
             // Negative mission labels are offsets from the start of the
             // mission's own script. Positive main-script addresses must be
             // translated from their absolute file position.
-            const int64_t destination=target<0?int64_t(missionBase)-int64_t(target):
+            const int64_t destination=cleoScript ? (target<0 ? -int64_t(target) : int64_t(target)) :
+                target<0?int64_t(missionBase)-int64_t(target):
                 int64_t(target)+8-(wholeScm?0:int64_t(fileOffset));
             if(destination<0 || destination>=int64_t(scriptBytes().size()))return false;
             pc=size_t(destination);return true;
@@ -4035,6 +4238,11 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
         const int definedCommand=executeDefinitionCommand(*this,command,inverted,gameplayError);
         if(definedCommand<0) {fail(gameplayError);return;}
         if(definedCommand>0) continue;
+        if(!vcs&&(command==0x00C3||command==0x00C4)) {
+            if(!environment) {fail("Script debug state requires a runtime environment.");return;}
+            environment->lcsScriptDebugEnabled=command==0x00C3;
+            continue;
+        }
         if(command==(vcs?0x0024:0x004F)||command==(vcs?0x0079:0x00DC)||command==(vcs?0x0289:0x041C)) {
             Operand target;
             if(!wholeScm||!readOperand(*this,target)) {fail("Script launch needs the complete SCM and a valid target.");return;}
@@ -4319,9 +4527,12 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
                 fail("IF has an unsupported condition count.");return;
             }
             conditionOr=count.bits>=21;
-            condition=!conditionOr;
-            conditionValid=true;
             conditionCount=conditionOr?uint32_t(count.bits-20):uint32_t(count.bits);
+            // VCS PS2 3B1FE0: mode zero updates the mode, not the condition byte.
+            if (!vcs || count.bits != 0) {
+                condition=!conditionOr;
+                conditionValid=true;
+            }
         } else if((vcs&&command>=0x000F&&command<=0x001E) ||
                   (!vcs&&((command>=0x0018&&command<=0x003C)||(command>=0x0042&&command<=0x0046)))) {
             Operand first,second;
@@ -4430,7 +4641,7 @@ void StorylandMissionVm::tick(uint32_t elapsedMilliseconds,bool advanceEnvironme
             std::ostringstream message;
             message << "Opcode 0x" << std::hex << std::uppercase << std::setw(4)
                 << std::setfill('0') << opcode << " at mission offset 0x" << instructionOffset
-                << (command>(vcs?0x0564u:0x0678u)?" exceeds the retail opcode range; the mission's entry offset may be incorrect.":
+                << (command>(vcs?storylandVcsOpcodeMaster(vcsOpcodePlatform).lastOpcode():0x0678u)?" exceeds the retail opcode range; the mission's entry offset may be incorrect.":
                     " has no verified gameplay handler for this engine.");
             const auto definition=opcodeDefinitions.find(command);
             if(definition!=opcodeDefinitions.end())

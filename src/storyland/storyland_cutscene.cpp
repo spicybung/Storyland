@@ -21,7 +21,7 @@ std::string cutsceneTrim(const std::string& value) {
 }
 
 void StorylandCutscene::clear() {
-    loaded=false;nativeLcs=false;nativeLcsPs2=false;duration=0;actorVerticalOffset=0;offset={};actorRows.clear();subtitleRows.clear();
+    loaded=false;nativeLcs=false;nativeLcsPs2=false;pspCameraSpline=false;duration=0;actorVerticalOffset=0;offset={};actorRows.clear();subtitleRows.clear();
     for(auto& spline:splines)spline.clear();
 }
 
@@ -106,6 +106,7 @@ bool StorylandCutscene::loadCamera(const std::vector<uint8_t>& bytes,std::string
     if(bytes.size()<48||std::memcmp(bytes.data(),"MAC",3)!=0) {
         std::array<std::vector<StorylandCutsceneDatKey>,4> decoded;
         if(!storylandDecodeCutsceneDat(bytes,decoded,error))return false;
+        pspCameraSpline=false;
         duration=0;
         for(size_t index=0;index<4;++index) {
             splines[index].clear();
@@ -143,9 +144,11 @@ bool StorylandCutscene::loadCamera(const std::vector<uint8_t>& bytes,std::string
                 (!splines[spline].empty()&&key.time<splines[spline].back().time)) {
                 error="Cutscene spline key times are invalid.";return false;
             }
+            const size_t valueOffset=pspCameraSpline?0:dimensions;
+            const size_t incomingOffset=pspCameraSpline?dimensions:0;
             for(size_t axis=0;axis<dimensions;++axis) {
-                key.incoming[axis]=real(position+4+axis*4);
-                key.value[axis]=real(position+4+(dimensions+axis)*4);
+                key.value[axis]=real(position+4+(valueOffset+axis)*4);
+                key.incoming[axis]=real(position+4+(incomingOffset+axis)*4);
                 key.outgoing[axis]=real(position+4+(dimensions*2+axis)*4);
                 if(!std::isfinite(key.incoming[axis])||!std::isfinite(key.value[axis])||!std::isfinite(key.outgoing[axis])) {
                     error="Cutscene spline contains a non-finite control point.";return false;
@@ -155,10 +158,44 @@ bool StorylandCutscene::loadCamera(const std::vector<uint8_t>& bytes,std::string
         }
         duration=std::max(duration,splines[spline].back().time);
     }
+    if(pspCameraSpline)duration=splines[2].back().time;
     return duration>0;
 }
 
+std::array<float,3> StorylandCutscene::samplePspCameraSpline(size_t spline,float seconds) const {
+    const auto& keys=splines[spline];
+    if(keys.empty())return {};
+    if(keys.size()==1||!std::isfinite(seconds))return keys.front().value;
+    if(seconds>=keys.back().time)return keys.back().value;
+    const uint32_t time=uint32_t(std::max(0.0f,seconds)*1000.0f);
+    // CCam::Process_FlyBy (PSP 0x19ED38) advances each marker in integer milliseconds.
+    const float startTime=keys.front().time;
+    auto right=std::upper_bound(keys.begin()+1,keys.end(),float(time),
+        [startTime](float elapsed,const SplineKey& key){return elapsed<(key.time-startTime)*1000.0f;});
+    if(right==keys.end())return keys.back().value;
+    // Both native samplers bypass cut intervals whose truncated duration is <=75 ms.
+    uint32_t span=uint32_t((right->time-(right-1)->time)*1000.0f);
+    while(span<=75&&right+1!=keys.end()) {
+        ++right;
+        span=uint32_t((right->time-(right-1)->time)*1000.0f);
+    }
+    const auto& left=*(right-1);
+    const float t=span?std::clamp((float(time)-float(uint32_t(left.time*1000.0f)))/float(span),
+        0.0f,1.0f):1.0f;
+    const float u=1.0f-t;
+    // PSP 0x197718 compares all three outgoing coordinates before choosing linear motion.
+    const bool linear=left.outgoing==left.value;
+    std::array<float,3> result{};
+    for(size_t axis=0;axis<(spline<2?1u:3u);++axis) {
+        if(linear)result[axis]=left.value[axis]+(right->value[axis]-left.value[axis])*t;
+        else result[axis]=u*u*u*left.value[axis]+3.0f*t*u*u*left.outgoing[axis]+
+            3.0f*t*t*u*right->incoming[axis]+t*t*t*right->value[axis];
+    }
+    return result;
+}
+
 std::array<float,3> StorylandCutscene::sampleSpline(size_t spline,float seconds) const {
+    if(pspCameraSpline)return samplePspCameraSpline(spline,seconds);
     const auto& keys=splines[spline];
     if(keys.empty())return {};
     if(seconds<keys.front().time)return keys.front().value;
@@ -227,6 +264,7 @@ bool StorylandCutscene::load(const StorylandMocapArchive& mocap,const StorylandD
         error="Native cutscene '"+name+"' has no complete CUT/CAM/ANIM or CUT/DAT/IFP resource set.";
         return false;
     }
+    candidate.pspCameraSpline=useNative&&archive.gameVariant()==StorylandDtzGameVariant::Vcs&&archive.isPsp();
     const std::string cameraExtension=useNative?".CAM":".DAT";
     const std::string animationExtension=useNative?".ANIM":".IFP";
     if(!mocap.extract(name+".CUT",definition,error)||
@@ -240,9 +278,11 @@ bool StorylandCutscene::load(const StorylandMocapArchive& mocap,const StorylandD
     StorylandAnimFile bank;
     const std::wstring animationPath=std::wstring(name.begin(),name.end())+
         std::wstring(animationExtension.begin(),animationExtension.end());
-    const bool loadedBank=candidate.nativeLcs&&!useNative
-        ? bank.loadLcsCutsceneIfp(animationBytes,animationPath,error)
-        : bank.loadFromMemory(animationBytes,animationPath,error);
+    const bool loadedBank=useNative
+        ? bank.loadNativeBank(animationBytes,animationPath,!candidate.nativeLcs,error)
+        : candidate.nativeLcs
+            ? bank.loadLcsCutsceneIfp(animationBytes,animationPath,error)
+            : bank.loadFromMemory(animationBytes,animationPath,error);
     if(!loadedBank||bank.clips().empty())return false;
     for(size_t index=0;index<models.size();++index) {
         const auto clip=std::find_if(bank.clips().begin(),bank.clips().end(),[&](const auto& value) {
@@ -399,9 +439,12 @@ bool StorylandCutscene::actorAttachmentMatrix(int32_t handle,int32_t bone,const 
 }
 
 bool StorylandCutscene::applyAttachments(const StorylandMissionEnvironment& world,std::string& error) {
-    if(!nativeLcs)return true;
     const std::array<float,3> offset{world.cutscene.offsetX,world.cutscene.offsetY,world.cutscene.offsetZ};
     const std::array<float,16> sceneMatrix{1,0,0,0,0,1,0,0,0,0,1,0,offset[0],offset[1],offset[2],1};
+    if(!nativeLcs) {
+        for(auto& actor:actorRows)actor.entityMatrix=cutsceneMultiply(sceneMatrix,actor.entityMatrix);
+        return true;
+    }
     std::vector<uint8_t> visited(actorRows.size(),0);
     std::function<bool(size_t)> apply=[&](size_t index) {
         if(visited[index]==2)return true;
@@ -439,6 +482,7 @@ bool StorylandCutscene::applyAttachments(const StorylandMissionEnvironment& worl
 void StorylandCutscenePlayer::clear() {
     loadedScene.clear();loadSeen=startSeen=clearSeen=0;
     completionFadeStarted=false;
+    completionFadeRevision=skipFadeRevision=0;
     skipTransition={};skipCameraValid=false;
 }
 
@@ -470,12 +514,15 @@ bool StorylandCutscenePlayer::advanceSkip(StorylandMissionEnvironment& world) {
         camera.restoreRequested=false;camera.transitioning=false;
     }
     const float alpha=skipTransition.alphaAt(world.gameMilliseconds);
-    world.fadeAlpha=std::max(world.fadeAlpha,alpha);
-    world.fadeTargetAlpha=1;world.fadeDirection=0;
-    if(alpha<1||(skipTransition.durationMilliseconds&&
-        uint32_t(world.gameMilliseconds-skipTransition.startedAt)<=skipTransition.durationMilliseconds))return true;
+    const bool ownsFade=world.screenFadeRevision==skipFadeRevision;
+    if(ownsFade) {
+        world.fadeAlpha=std::max(world.fadeAlpha,alpha);
+        world.fadeTargetAlpha=1;world.fadeDirection=0;
+    }
+    if(skipTransition.durationMilliseconds&&
+        uint32_t(world.gameMilliseconds-skipTransition.startedAt)<=skipTransition.durationMilliseconds)return true;
     skipTransition.active=false;
-    world.fadeAlpha=1;world.fadeDuration=0;world.fading=false;
+    if(ownsFade) {world.fadeAlpha=1;world.fadeDuration=0;world.fading=false;}
     if(loadedScene.ready())state.elapsedMilliseconds=uint32_t(std::ceil(loadedScene.durationSeconds()*1000));
     state.playing=false;state.finished=true;
     state.subtitleKey.clear();state.subtitleText.clear();
@@ -486,10 +533,9 @@ bool StorylandCutscenePlayer::advanceSkip(StorylandMissionEnvironment& world) {
 bool StorylandCutscenePlayer::update(uint32_t elapsedMilliseconds,const StorylandMocapArchive& mocap,
     const StorylandDtzArchive& archive,StorylandMissionEnvironment& world,std::string& error,bool sampleActors) {
     auto& state=world.cutscene;
-    if(skipTransition.active&&!loadedScene.ready()) {advanceSkip(world);error.clear();return true;}
-    if(skipTransition.active) {state.playing=true;state.finished=false;}
-    if(!skipTransition.active&&state.clearRequest!=clearSeen) {
+    if(state.clearRequest!=clearSeen) {
         clearSeen=state.clearRequest;loadedScene.clear();
+        skipTransition={};skipCameraValid=false;
         completionFadeStarted=false;
         state.subtitleKey.clear();state.subtitleText.clear();
         if(world.camera.cutsceneOwned) {
@@ -497,11 +543,19 @@ bool StorylandCutscenePlayer::update(uint32_t elapsedMilliseconds,const Storylan
             world.camera.fieldOfView=70;world.camera.roll=0;world.camera.cutsceneOwned=false;
         }
     }
+    if(skipTransition.active&&!loadedScene.ready()) {advanceSkip(world);error.clear();return true;}
+    if(skipTransition.active) {state.playing=true;state.finished=false;}
+    const auto failed=[&]() {
+        storylandReleaseFailedMissionPresentation(world);
+        clear();
+        loadSeen=state.loadRequest;startSeen=state.startRequest;clearSeen=state.clearRequest;
+        return false;
+    };
     if(!skipTransition.active&&state.loadRequest!=loadSeen) {
         loadSeen=state.loadRequest;state.loaded=false;
         completionFadeStarted=false;
         world.cutsceneSkipped=false;
-        if(!loadedScene.load(mocap,archive,state.name,error))return false;
+        if(!loadedScene.load(mocap,archive,state.name,error))return failed();
         if(!state.offsetSet) {
             state.offsetX=loadedScene.origin().x;state.offsetY=loadedScene.origin().y;state.offsetZ=loadedScene.origin().z;
             state.offsetSet=true;
@@ -510,11 +564,11 @@ bool StorylandCutscenePlayer::update(uint32_t elapsedMilliseconds,const Storylan
     }
     if(!skipTransition.active&&state.startRequest!=startSeen) {
         startSeen=state.startRequest;
-        if(!loadedScene.ready()||!state.loaded) {error="Requested cutscene has no decoded actor and camera resources.";return false;}
+        if(!loadedScene.ready()||!state.loaded) {error="Requested cutscene has no decoded actor and camera resources.";return failed();}
         completionFadeStarted=false;
         state.elapsedMilliseconds=0;state.finished=false;state.playing=true;
     }
-    if(loadedScene.ready()&&!loadedScene.synchronizeScriptActors(archive,world,error))return false;
+    if(loadedScene.ready()&&!loadedScene.synchronizeScriptActors(archive,world,error))return failed();
     if(!state.playing||!loadedScene.ready()) {
         state.subtitleKey.clear();state.subtitleText.clear();
         return true;
@@ -522,7 +576,7 @@ bool StorylandCutscenePlayer::update(uint32_t elapsedMilliseconds,const Storylan
     const uint32_t duration=uint32_t(std::ceil(loadedScene.durationSeconds()*1000.0f));
     state.elapsedMilliseconds=uint32_t(std::min(uint64_t(duration),uint64_t(state.elapsedMilliseconds)+elapsedMilliseconds));
     const float seconds=float(state.elapsedMilliseconds)/1000.0f;
-    if(sampleActors&&(!loadedScene.sample(seconds,error)||!loadedScene.applyAttachments(world,error)))return false;
+    if(sampleActors&&(!loadedScene.sample(seconds,error)||!loadedScene.applyAttachments(world,error)))return failed();
     const auto camera=loadedScene.cameraAt(seconds);
     auto& target=world.camera;
     const float dx=state.offsetX-loadedScene.origin().x,dy=state.offsetY-loadedScene.origin().y,dz=state.offsetZ-loadedScene.origin().z;
@@ -544,14 +598,11 @@ bool StorylandCutscenePlayer::update(uint32_t elapsedMilliseconds,const Storylan
         // fade before natural completion, independently of SCM fade commands.
         if(name!="finale"&&uint64_t(state.elapsedMilliseconds)+lead>duration) {
             completionFadeStarted=true;
-            world.fadeStartAlpha=world.fadeAlpha=std::clamp(world.fadeAlpha,0.0f,1.0f);
-            world.fadeTargetAlpha=1;world.fadeDirection=0;
-            world.fadeTotal=world.fadeDuration=1000;
-            world.fading=true;
+            completionFadeRevision=storylandBeginScreenFade(world,1000,false);
         }
     }
     if(state.elapsedMilliseconds>=duration&&!state.loop) {
-        if(completionFadeStarted) {
+        if(completionFadeStarted&&world.screenFadeRevision==completionFadeRevision) {
             // The host advances script fades before sampling the cutscene.
             // Complete that final camera frame before SCM can relocate Victor,
             // including frames that cross the entire ending fade interval.
@@ -589,10 +640,8 @@ void StorylandCutscenePlayer::skip(StorylandMissionEnvironment& world,uint32_t f
         skipCamera.fieldOfView=world.camera.fieldOfView;skipCamera.roll=world.camera.roll;
         skipCameraUp={world.camera.upX,world.camera.upY,world.camera.upZ};
     }
-    world.fadeAlpha=world.fadeStartAlpha=skipTransition.initialAlpha;world.fadeTargetAlpha=1;
-    world.fadeTotal=world.fadeDuration=float(fadeMilliseconds);world.fadeDirection=0;
-    world.fading=fadeMilliseconds>0;world.fadingColor={0,0,0};
-    if(!fadeMilliseconds)world.fadeAlpha=1;
+    skipFadeRevision=storylandBeginScreenFade(world,fadeMilliseconds,false);
+    world.fadingColor={0,0,0};
     // Do not seek to the final actor/camera frame or restore control here.
     // Updates keep the cinematic timeline alive and publish completion at black.
     state.finished=false;

@@ -5,6 +5,16 @@
 #include <cstdint>
 
 inline constexpr unsigned StorylandTextureMaxLevel=0x813D;
+inline constexpr unsigned StorylandTextureClampToEdge=0x812F;
+
+template<class Image>
+void storylandApplyPspTextureAddressing(const Image& image) {
+    if(!image.pspRaster)return;
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,
+        image.pspClampU?StorylandTextureClampToEdge:GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,
+        image.pspClampV?StorylandTextureClampToEdge:GL_REPEAT);
+}
 
 template<class MipLevels>
 size_t storylandAuthoredMipCount(int width,int height,const MipLevels& mipLevels) {
@@ -36,5 +46,6 @@ void storylandUploadRgbaTexture(int width,int height,const uint8_t* rgba,const M
 
 template<class Image>
 void storylandUploadRgbaTexture(const Image& image) {
+    storylandApplyPspTextureAddressing(image);
     storylandUploadRgbaTexture(image.width,image.height,image.rgba.data(),image.mipLevels);
 }

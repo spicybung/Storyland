@@ -96,6 +96,7 @@ public final class StorylandActivity extends SDLActivity {
     }
 
     public String getProgramMusicError() { return programMusic == null ? "" : programMusic.error(); }
+    public float getProgramMusicPulse() { return programMusic == null ? 0 : programMusic.pulse(); }
 
     public void chooseResourceFile(int token) {
         runOnUiThread(() -> {
@@ -481,7 +482,7 @@ public final class StorylandActivity extends SDLActivity {
                 .show();
         } else if (lower.endsWith(".dtz") || lower.equals("game.bin")) {
             new AlertDialog.Builder(this).setTitle("IMG file")
-                .setMessage("Select gta3PS2.img or gta3PSP.img if you have one, or open the DTZ by itself.")
+                .setMessage("Select the matching GTA3 model IMG, or open the DTZ by itself.")
                 .setPositiveButton("Find IMG", (dialog, which) -> chooseCompanion())
                 .setNeutralButton("Open DTZ", (dialog, which) -> finishPendingArchive())
                 .setNegativeButton("Cancel", (dialog, which) -> cancelPendingArchive())
@@ -628,7 +629,7 @@ public final class StorylandActivity extends SDLActivity {
                    !ext.endsWith(".dtz") && !ext.endsWith(".bin"))
                     throw new IOException("Choose an LVZ, DIR or GAME.DTZ file.");
                 if(first.endsWith(".dir") && !ext.endsWith(".img")) throw new IOException("Choose the matching IMG file.");
-                if((first.endsWith(".dtz") || first.equals("game.bin")) && !ext.endsWith(".img")) throw new IOException("Choose gta3PS2.img or gta3PSP.img.");
+                if((first.endsWith(".dtz") || first.equals("game.bin")) && !ext.endsWith(".img")) throw new IOException("Choose the GTA3 model IMG from the same game disc.");
                 String pairedName = StorylandCompanionFiles.localName(pendingArchiveName, filename);
                 final File companion = new File(folder, pairedName);
                 if (companion.equals(pendingArchive)) throw new IOException("Choose a different file.");

@@ -8,6 +8,25 @@
 template<class Points, class Scalar>
 bool storylandActorOutsideClip(const Points& points, const Scalar* projection, const Scalar* modelView) {
     if(points.empty()||!projection||!modelView)return false;
+    std::array<double,16> clip{},magnitude{};
+    for(size_t column=0;column<4;++column)for(size_t row=0;row<4;++row) {
+        for(size_t term=0;term<4;++term) {
+            const double product=double(projection[term*4+row])*double(modelView[column*4+term]);
+            if(!std::isfinite(product))return false;
+            clip[column*4+row]+=product;
+            magnitude[column*4+row]+=std::fabs(product);
+        }
+    }
+    const auto& first=points.front();
+    const std::array<double,3> position{first.x,first.y,first.z};
+    if(!std::isfinite(position[0])||!std::isfinite(position[1])||!std::isfinite(position[2]))return false;
+    std::array<double,4> firstClip{clip[12],clip[13],clip[14],clip[15]};
+    for(size_t row=0;row<4;++row)
+        for(size_t component=0;component<3;++component)
+            firstClip[row]+=clip[component*4+row]*position[component];
+    if(std::isfinite(firstClip[3])&&firstClip[3]>=0.0&&
+        std::abs(firstClip[0])<=firstClip[3]&&std::abs(firstClip[1])<=firstClip[3]&&
+        std::abs(firstClip[2])<=firstClip[3])return false;
     std::array<double,3> minimum{
         std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),
         std::numeric_limits<double>::infinity()};
@@ -18,15 +37,6 @@ bool storylandActorOutsideClip(const Points& points, const Scalar* projection, c
             if(!std::isfinite(position[axis]))return false;
             minimum[axis]=std::min(minimum[axis],position[axis]);
             maximum[axis]=std::max(maximum[axis],position[axis]);
-        }
-    }
-    std::array<double,16> clip{},magnitude{};
-    for(size_t column=0;column<4;++column)for(size_t row=0;row<4;++row) {
-        for(size_t term=0;term<4;++term) {
-            const double product=double(projection[term*4+row])*double(modelView[column*4+term]);
-            if(!std::isfinite(product))return false;
-            clip[column*4+row]+=product;
-            magnitude[column*4+row]+=std::fabs(product);
         }
     }
     const std::array<double,3> center{

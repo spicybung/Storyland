@@ -9,7 +9,7 @@ inline bool storylandVcsScriptStreamingBacklogged(const std::vector<uint8_t>& by
     if(ioBusy)return true;
     std::set<int32_t> pendingModels;
     for(const auto* requests:{&world.requestedModels,&world.empireRequestedModels})
-        for(int32_t model:*requests)if(model>=0&&!world.residentModels.count(model))pendingModels.insert(model);
+        for(int32_t model:*requests)if(model>=0&&!storylandVcsModelResident(world, model))pendingModels.insert(model);
     if(pendingModels.size()>=6) {backlogged=true;return true;}
     std::set<std::string> pendingBanks;
     const auto requestBank=[&](std::string bank) {

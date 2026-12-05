@@ -1,9 +1,12 @@
 #pragma once
 
+#include "src/storyland/storyland_game_files.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <exception>
 #include <memory>
@@ -28,7 +31,7 @@ private:
     bool held=false,waitingForRelease=false;
 };
 
-enum class StorylandOpeningMovieRole { Sting, GameIntro, Studio };
+enum class StorylandOpeningMovieRole { Sting, GameIntro, Studio, LegalCard };
 
 struct StorylandOpeningMovieSource {
     std::filesystem::path path;
@@ -90,34 +93,46 @@ inline StorylandOpeningMoviePresentation storylandOpeningMoviePresentation(
     return presentation;
 }
 
+inline std::filesystem::path storylandOpeningMovieChild(const std::filesystem::path& directory,
+    const std::string& name,bool folder) {
+    std::error_code error;
+    const auto direct=directory/name;
+    if(folder?std::filesystem::is_directory(direct,error):std::filesystem::is_regular_file(direct,error))
+        return direct;
+    const auto wanted=storylandNativePathLower(name);
+    std::vector<std::filesystem::path> matches;
+    error.clear();
+    for(std::filesystem::directory_iterator entry(directory,error),end;
+        !error&&entry!=end;entry.increment(error)) {
+        if(storylandNativePathLower(entry->path().filename().u8string())!=wanted)continue;
+        std::error_code kindError;
+        if(folder?entry->is_directory(kindError):entry->is_regular_file(kindError))
+            matches.push_back(entry->path());
+    }
+    return matches.empty()?std::filesystem::path{}:*std::min_element(matches.begin(),matches.end());
+}
+
+inline std::filesystem::path storylandFindPspOpeningMovie(const std::filesystem::path& root,
+    const std::string& name) {
+    if(name!="LOGO.PMF"&&name!="TITLES.PMF")return {};
+    const auto folders=storylandNativeGameFolders(root);
+    for(const auto& folder:folders) {
+        const auto movies=storylandOpeningMovieChild(folder,"MOVIES",true);
+        if(movies.empty())continue;
+        const auto file=storylandOpeningMovieChild(movies,name,false);
+        if(!file.empty())return file;
+    }
+    for(const auto& folder:folders) {
+        const auto file=storylandOpeningMovieChild(folder,name,false);
+        if(!file.empty())return file;
+    }
+    return {};
+}
+
 inline std::filesystem::path storylandFindBundledOpeningMovie(
     const std::filesystem::path& executablePath,const std::string& filename) {
     if(filename.empty()||filename.find_first_of("/\\:")!=std::string::npos||
         filename=="."||filename==".."||filename.find('\0')!=std::string::npos)return {};
-    const auto lower=[](std::string name) {
-        std::transform(name.begin(),name.end(),name.begin(),[](unsigned char character) {
-            return char(std::tolower(character));
-        });
-        return name;
-    };
-    const auto child=[&](const std::filesystem::path& directory,const std::string& name,
-        bool folder) {
-        std::error_code error;
-        const auto direct=directory/name;
-        if(folder?std::filesystem::is_directory(direct,error):
-            std::filesystem::is_regular_file(direct,error))return direct;
-        std::vector<std::filesystem::path> matches;
-        error.clear();
-        for(std::filesystem::directory_iterator entry(directory,error),end;
-            !error&&entry!=end;entry.increment(error)) {
-            if(lower(entry->path().filename().u8string())!=lower(name))continue;
-            std::error_code kindError;
-            if(folder?entry->is_directory(kindError):entry->is_regular_file(kindError))
-                matches.push_back(entry->path());
-        }
-        std::sort(matches.begin(),matches.end());
-        return matches.empty()?std::filesystem::path{}:matches.front();
-    };
     std::vector<std::filesystem::path> roots;
     std::error_code error;
     if(!executablePath.empty()) {
@@ -136,9 +151,9 @@ inline std::filesystem::path storylandFindBundledOpeningMovie(
             directory=directory.lexically_normal();
             if(std::find(visited.begin(),visited.end(),directory)==visited.end()) {
                 visited.push_back(directory);
-                const auto assets=child(directory,"assets",true);
-                const auto movies=assets.empty()?std::filesystem::path{}:child(assets,"movies",true);
-                const auto movie=movies.empty()?std::filesystem::path{}:child(movies,filename,false);
+                const auto assets=storylandOpeningMovieChild(directory,"assets",true);
+                const auto movies=assets.empty()?std::filesystem::path{}:storylandOpeningMovieChild(assets,"movies",true);
+                const auto movie=movies.empty()?std::filesystem::path{}:storylandOpeningMovieChild(movies,filename,false);
                 if(!movie.empty())return movie;
             }
             const auto parent=directory.parent_path();
@@ -152,8 +167,10 @@ inline std::filesystem::path storylandFindBundledOpeningMovie(
 template<class ResolveRetail,class ResolveBundled>
 std::vector<StorylandOpeningMovie> storylandResolveOpeningMovies(
     bool vcs,bool pal,bool pcShader,ResolveRetail resolveRetail,ResolveBundled resolveBundled,
-    bool retailPs2=true) {
+    bool retailPs2=true,const std::filesystem::path& legalCard={}) {
     std::vector<StorylandOpeningMovie> movies;
+    if(!vcs&&!retailPs2&&!legalCard.empty())
+        movies.push_back({StorylandOpeningMovieRole::LegalCard,{{legalCard,480.0f/272.0f}}});
     const auto addSource=[](StorylandOpeningMovie& movie,std::filesystem::path path,float aspect) {
         if(path.empty())return;
         path=path.lexically_normal();
@@ -163,19 +180,22 @@ std::vector<StorylandOpeningMovie> storylandResolveOpeningMovies(
     const auto addMovie=[&](StorylandOpeningMovie movie) {
         if(!movie.sources.empty())movies.push_back(std::move(movie));
     };
-    const auto nativeVcs=[&](StorylandOpeningMovie& movie,const char* name) {
-        if(!retailPs2)return;
+    const auto addNativeSources=[&](StorylandOpeningMovie& movie,const char* name,const char* pspName) {
+        if(!retailPs2) {
+            addSource(movie,resolveRetail(pspName),480.0f/272.0f);
+            return;
+        }
         addSource(movie,resolveRetail(std::string(name)+(pal?"P.pss":".pss")),4.0f/3.0f);
         addSource(movie,resolveRetail(std::string(name)+(pal?".pss":"P.pss")),4.0f/3.0f);
     };
     StorylandOpeningMovie intro{StorylandOpeningMovieRole::GameIntro,{}};
-    if(vcs) {
+    if(vcs||!retailPs2) {
         StorylandOpeningMovie sting{StorylandOpeningMovieRole::Sting,{}};
-        nativeVcs(sting,"stings");
+        addNativeSources(sting,"stings","LOGO.PMF");
         addMovie(std::move(sting));
-        if(pcShader)addSource(intro,resolveBundled("intro_pc.pss"),8.0f/7.0f);
-        nativeVcs(intro,"intro");
-    } else if(retailPs2) {
+        if(vcs&&pcShader)addSource(intro,resolveBundled("intro_pc.pss"),8.0f/7.0f);
+        addNativeSources(intro,"intro","TITLES.PMF");
+    } else {
         for(const char* name:{"RSNY.PSS","RSLEEDS.PSS","RSNORTH.PSS"}) {
             StorylandOpeningMovie movie{StorylandOpeningMovieRole::Sting,{}};
             addSource(movie,resolveRetail(name),4.0f/3.0f);
@@ -246,6 +266,10 @@ public:
     const StorylandOpeningMovieSource* currentSource() const {
         return active()?&sequence[index].sources[sourceIndex]:nullptr;
     }
+    std::filesystem::path currentLegalCard() const {
+        return active()&&sequence[index].role==StorylandOpeningMovieRole::LegalCard?
+            currentSource()->path:std::filesystem::path{};
+    }
     float currentDisplayAspect(float decodedAspect=4.0f/3.0f) const {
         const auto* source=currentSource();
         return source&&std::isfinite(source->displayAspect)&&source->displayAspect>0?
@@ -260,6 +284,10 @@ public:
 
     void tick(float gain) {
         if(!active())return;
+        if(sequence[index].role==StorylandOpeningMovieRole::LegalCard) {
+            if(std::chrono::steady_clock::now()-stillStarted>=std::chrono::seconds(3))advance();
+            return;
+        }
         try {
             if(!playing&&ticket&&ticket->ready.load(std::memory_order_acquire)) {
                 if(!ticket->prepared) {
@@ -333,6 +361,10 @@ private:
 
     void prepareCurrent() {
         if(!active())return;
+        if(sequence[index].role==StorylandOpeningMovieRole::LegalCard) {
+            stillStarted=std::chrono::steady_clock::now();
+            return;
+        }
         ticket=std::make_shared<Preparation>();
         const auto pending=ticket;
         const auto path=currentSource()->path.wstring();
@@ -361,6 +393,7 @@ private:
         }
     }
 
+    std::chrono::steady_clock::time_point stillStarted{};
     std::vector<StorylandOpeningMovie> sequence;
     size_t index=0;
     size_t sourceIndex=0;

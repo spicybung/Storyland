@@ -1,9 +1,49 @@
 #pragma once
 #include "src/leeds/leeds_texture.h"
 #include "src/storyland/storyland_weapon_types.h"
+#include "src/storyland/storyland_native_random.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
+
+struct StorylandNativeParticleRenderContext {
+    std::function<uint32_t()> nextRandom;
+    uint32_t milliseconds=1;
+    uint8_t lookDirection=0;
+    bool psp=false;
+};
+
+struct StorylandNativeParticleRenderRandom {
+    const StorylandNativeParticleRenderContext& context;
+    uint32_t fallback=180371;
+    float between(float low,float high) {
+        const uint32_t value=context.nextRandom?context.nextRandom():storylandNativeRandom(fallback);
+        return low+(high-low)*(float(value)/2147483648.0f);
+    }
+};
+
+inline std::vector<size_t> storylandParticleDrawOrder(
+    const std::vector<StorylandRuntimeParticle>& particles,const float* view) {
+    std::vector<size_t> order(particles.size());
+    for(size_t index=0;index<order.size();++index)order[index]=index;
+    const auto depth=[&](size_t index) {
+        if(!view)return 0.0f;
+        const auto& point=particles[index].position;
+        const float value=view[2]*point.x+view[6]*point.y+view[10]*point.z+view[14];
+        return std::isfinite(value)?value:0.0f;
+    };
+    std::sort(order.begin(),order.end(),[&](size_t first,size_t second) {
+        const auto& a=particles[first];const auto& b=particles[second];
+        const bool nativeA=a.nativePhysics&&a.nativeType>=0;
+        const bool nativeB=b.nativePhysics&&b.nativeType>=0;
+        if(nativeA!=nativeB)return nativeA;
+        if(nativeA)return a.nativeType!=b.nativeType?a.nativeType<b.nativeType:first>second;
+        const float aDepth=depth(first),bDepth=depth(second);
+        return aDepth!=bDepth?aDepth<bDepth:first<second;
+    });
+    return order;
+}
 
 // These sprites lie on a supporting surface; other particles are billboards
 // and must retain their ordinary depth relationship to scenery and actors.
@@ -105,13 +145,55 @@ inline std::array<uint8_t,4> storylandNativeParticleColor(const StorylandRuntime
     return color;
 }
 
+inline bool storylandNativeParticleScreenSpace(const StorylandRuntimeParticle& particle) {
+    return particle.nativePresentation.enabled && (particle.nativePresentation.flags & 0x400u) != 0;
+}
+
+struct StorylandScreenParticleQuad {
+    std::array<std::array<float,2>,4> vertices{};
+    std::array<std::array<float,2>,4> uv{{{0,0},{0,1},{1,1},{1,0}}};
+};
+
+inline bool storylandNativeScreenParticleQuad(const StorylandRuntimeParticle& particle,
+    StorylandScreenParticleQuad& quad,const StorylandNativeParticleRenderContext& context={}) {
+    const auto& presentation=particle.nativePresentation;
+    if(!storylandNativeParticleScreenSpace(particle)||presentation.alpha==0||
+        !std::isfinite(particle.remaining)||particle.remaining<=0||
+        !std::isfinite(particle.size)||particle.size<=0||
+        !std::isfinite(particle.position.x)||!std::isfinite(particle.position.y)||
+        !std::isfinite(presentation.textureStretch[0])||!std::isfinite(presentation.textureStretch[1]))
+        return false;
+    // Native DRAWTOP2D uses screen-pixel coordinates and a 63-pixel base;
+    // its rain stretch scales by the current raster frame.
+    const bool rain=particle.nativePhysics&&
+        ((particle.nativeVcs&&particle.nativeType==85)||(!particle.nativeVcs&&particle.nativeType==78)||
+         particle.nativeType==34||particle.nativeType==35);
+    const float stretchScale=rain?float(particle.nativeFrame):1.0f;
+    StorylandNativeParticleRenderRandom random{context};
+    const float halfWidth=particle.size*std::max(0.0f,
+        63.0f+random.between(.1f,1.0f)*presentation.textureStretch[0]*stretchScale);
+    const float halfHeight=particle.size*std::max(0.0f,
+        63.0f+random.between(.1f,1.0f)*presentation.textureStretch[1]*stretchScale);
+    if(!std::isfinite(halfWidth)||!std::isfinite(halfHeight)||halfWidth<=0||halfHeight<=0)return false;
+    const float radians=float(presentation.rotation)*0.017453292519943295f;
+    const float cosine=std::cos(radians),sine=std::sin(radians);
+    const std::array<std::array<float,2>,4> corners{{{-1,-1},{-1,1},{1,1},{1,-1}}};
+    for(size_t index=0;index<corners.size();++index) {
+        const float x=corners[index][0]*halfWidth,y=corners[index][1]*halfHeight;
+        quad.vertices[index]={particle.position.x+cosine*x-sine*y,
+            particle.position.y+sine*x+cosine*y};
+    }
+    return true;
+}
+
 struct StorylandNativeParticleQuad {
     std::array<StorylandNativePoint,4> vertices{};
     std::array<std::array<float,2>,4> uv{{{0,0},{0,1},{1,1},{1,0}}};
 };
 
 inline bool storylandNativeParticleQuad(const StorylandRuntimeParticle& particle,
-    const float* view,const float* projection,float nativeFieldOfView,StorylandNativeParticleQuad& quad) {
+    const float* view,const float* projection,float nativeFieldOfView,StorylandNativeParticleQuad& quad,
+    const StorylandNativeParticleRenderContext& context={}) {
     const auto& presentation=particle.nativePresentation;
     if(!presentation.enabled||!presentation.alpha||!std::isfinite(particle.size)||particle.size<=0||
         !std::isfinite(nativeFieldOfView)||nativeFieldOfView<=0||nativeFieldOfView>=180||
@@ -131,8 +213,13 @@ inline bool storylandNativeParticleQuad(const StorylandRuntimeParticle& particle
             -(projection[1]*x+projection[5]*y+projection[9]*z+projection[13])/w*224.0f,-z};
         return std::isfinite(screen[0])&&std::isfinite(screen[1])&&screen[2]>.000001f;
     };
+    const bool vcsPsp=particle.nativeVcs&&context.psp;
+    // The PSP hydrant marker updates its projected bounds without submitting a sprite.
+    if(vcsPsp&&particle.nativeType==47)return false;
+    StorylandNativePoint center=particle.position;
+    if(vcsPsp&&particle.nativeType==89)center.z+=particle.size;
     std::array<float,3> screen;
-    if(!project(particle.position,screen))return false;
+    if(!project(center,screen))return false;
     const float aspect=std::fabs(projection[5]/projection[0]);
     float width=640.0f/(aspect*screen[2]),height=448.0f/screen[2];
     if(presentation.flags&0x4000u) {
@@ -143,24 +230,43 @@ inline bool storylandNativeParticleQuad(const StorylandRuntimeParticle& particle
         const float dx=particle.position.x-eye.x,dy=particle.position.y-eye.y,dz=particle.position.z-eye.z;
         const float length=std::hypot(dx,dy,dz);
         const float horizontal=length>.000001f?std::hypot(dx,dy)/length:0;
-        if(horizontal>.001f)width*=std::max(0.0f,std::cos(horizontal*1.5707963267948966f));
+        if(horizontal>.001f)height*=std::max(0.0f,
+            std::cos(float(unsigned(horizontal*256.0f))*(6.283185307179586f/1024.0f)));
     }
-    if(presentation.textureStretch[0]!=0||presentation.textureStretch[1]!=0) {
-        uint32_t seed=uint32_t(particle.nativeType)*0x9E3779B9u+
-            uint32_t(std::max(0.0f,particle.lifetime-particle.remaining)*50.0f);
-        for(float coordinate:{particle.position.x,particle.position.y,particle.position.z}) {
-            uint32_t bits=0;std::memcpy(&bits,&coordinate,sizeof(bits));seed^=bits+0x9E3779B9u+(seed<<6)+(seed>>2);
-        }
-        const auto random=[&]() {
-            seed^=seed>>16;seed*=0x7FEB352Du;seed^=seed>>15;seed*=0x846CA68Bu;seed^=seed>>16;
-            return .1f+.9f*float(seed&0xFFFFFFu)/16777215.0f;
-        };
-        width+=random()*presentation.textureStretch[0];
-        height+=random()*presentation.textureStretch[1];
+    if(vcsPsp&&particle.nativeType==11) {
+        width=std::max(12.0f,width+presentation.textureStretch[0]);
+        height=std::max(12.0f,height+presentation.textureStretch[1]);
+    } else {
+        const bool smoke=particle.nativeType==33||particle.nativeType==55||particle.nativeType==56||
+            particle.nativeType==57||particle.nativeType==61||particle.nativeType==65||
+            particle.nativeType==66||particle.nativeType==67;
+        const bool side=smoke&&vcsPsp&&(context.lookDirection==1||context.lookDirection==2);
+        StorylandNativeParticleRenderRandom random{context};
+        width+=random.between(side?1.0f:.1f,side?7.5f:1.0f)*presentation.textureStretch[0];
+        height+=random.between(.1f,1.0f)*presentation.textureStretch[1];
     }
-    float rotation=float(presentation.rotation)*.017453292519943295f;
+    // BEASTIE uses rotation to steer its motion, but its native sprite is upright.
+    const bool beastie=particle.nativePhysics&&
+        ((particle.nativeVcs&&particle.nativeType==84)||(!particle.nativeVcs&&particle.nativeType==77));
+    const int16_t spriteRotation=beastie?0:presentation.rotation;
+    if(vcsPsp&&particle.nativeType==74&&spriteRotation!=0&&presentation.alpha==255)return false;
+    float rotation=float(spriteRotation)*.017453292519943295f;
     float halfWidth=particle.size*width,halfHeight=particle.size*height;
-    if(presentation.rotation==0&&(presentation.flags&0x10u)) {
+    if(spriteRotation==0&&(presentation.flags&0x08u)) {
+        if(presentation.screenTrailValid) {
+            const float dx=screen[0]-presentation.previousScreen[0];
+            const float dy=screen[1]-presentation.previousScreen[1];
+            const float length=std::hypot(dx,dy);
+            const float maximumLength=std::hypot(particle.velocity.x,particle.velocity.y,particle.velocity.z)*
+                presentation.updateSeconds*width*2;
+            if(length>.000001f&&std::isfinite(maximumLength)) {
+                rotation=std::atan2(dx,dy);
+                halfHeight+=std::min(length,std::max(0.0f,maximumLength))*presentation.trailLength;
+            }
+        }
+        presentation.previousScreen={screen[0],screen[1]};
+        presentation.screenTrailValid=true;
+    } else if(spriteRotation==0&&(presentation.flags&0x10u)) {
         const StorylandNativePoint previous{particle.position.x-particle.velocity.x*.02f,
             particle.position.y-particle.velocity.y*.02f,particle.position.z-particle.velocity.z*.02f};
         std::array<float,3> previousScreen;
@@ -172,8 +278,10 @@ inline bool storylandNativeParticleQuad(const StorylandRuntimeParticle& particle
                 halfHeight+=length*presentation.trailLength;
             }
         }
-    } else if(presentation.rotation==0&&(presentation.flags&0x100u))
+    } else if(spriteRotation==0&&(presentation.flags&0x100u))
         halfHeight=(particle.size+std::fabs(particle.velocity.z*.2f)*presentation.trailLength)*height;
+    else if(spriteRotation==0&&particle.nativeType==35)halfWidth*=.05f;
+    else if(spriteRotation==0&&vcsPsp&&particle.nativeType==89)halfWidth=width*.01f;
     const float cameraScale=particle.nativeVcs?
         .7002065181732178f/std::tan(nativeFieldOfView*.008726646259971648f):1.0f;
     halfWidth*=cameraScale;halfHeight*=cameraScale;
@@ -186,9 +294,9 @@ inline bool storylandNativeParticleQuad(const StorylandRuntimeParticle& particle
         const float x=corners[index][0]*halfWidth,y=corners[index][1]*halfHeight;
         const float horizontal=(cosine*x+sine*y)*horizontalScale;
         const float vertical=(-sine*x+cosine*y)*verticalScale;
-        quad.vertices[index]={particle.position.x+right[0]*horizontal+up[0]*vertical,
-            particle.position.y+right[1]*horizontal+up[1]*vertical,
-            particle.position.z+right[2]*horizontal+up[2]*vertical};
+        quad.vertices[index]={center.x+right[0]*horizontal+up[0]*vertical,
+            center.y+right[1]*horizontal+up[1]*vertical,
+            center.z+right[2]*horizontal+up[2]*vertical};
     }
     return true;
 }

@@ -3,8 +3,8 @@
 #include "src/storyland/storyland_mission_vm.h"
 #include "src/storyland/storyland_native_random.h"
 #include "src/storyland/storyland_ped_damage.h"
-#include "src/re/reVCS/runtime/storyland_vcs_retail_quirks.h"
-#include "src/re/reVCS/runtime/storyland_vcs_blood.h"
+#include "src/re/reVCS/runtime/RetailQuirks.h"
+#include "src/re/reVCS/runtime/Blood.h"
 #include <algorithm>
 #include <cmath>
 
@@ -262,23 +262,39 @@ void storylandUpdateBloodParticle(StorylandPlayTestRuntime& runtime,StorylandRun
     const StorylandNativeWorld& world,const StorylandNativePoint& previous,int area) {
     if(particle.kind!=StorylandParticleKind::Blood||!finitePoint(particle.position))return;
     if(!drySurface(world,particle.position)) {particle.remaining=0;return;}
-    StorylandNativePoint normal{};
-    uint8_t surface=0;
-    const float fraction=storylandTraceNativeGround(world,previous,particle.position,surface,&normal);
-    if(!std::isfinite(fraction)||fraction>=1||fraction<0)return;
-    if(normal.z<.35f||particle.velocity.z>0) {particle.remaining=0;return;}
-    const StorylandNativePoint position{previous.x+(particle.position.x-previous.x)*fraction,
-        previous.y+(particle.position.y-previous.y)*fraction,
-        previous.z+(particle.position.z-previous.z)*fraction};
+    const bool nativeGround=particle.nativePhysics&&(particle.nativeType==6||particle.nativeType==7)&&
+        (particle.nativePresentation.flags&1u)&&particle.nativeGroundValid;
+    StorylandNativePoint normal{0,0,1},position{};
+    if(nativeGround) {
+        if(previous.z>=particle.nativeGroundZ)return;
+        position={previous.x,previous.y,particle.nativeGroundZ};
+    } else {
+        uint8_t surface=0;
+        const float fraction=storylandTraceNativeGround(world,previous,particle.position,surface,&normal);
+        if(!std::isfinite(fraction)||fraction>=1||fraction<0)return;
+        if(normal.z<.35f||particle.velocity.z>0) {particle.remaining=0;return;}
+        position={previous.x+(particle.position.x-previous.x)*fraction,
+            previous.y+(particle.position.y-previous.y)*fraction,
+            previous.z+(particle.position.z-previous.z)*fraction};
+    }
     if(!drySurface(world,position)) {particle.remaining=0;return;}
     float radius=std::clamp(particle.size*1.7f,.035f,.12f),lifetime=20.0f;
-    if(runtime.crime.vcs) {
+    if(nativeGround) {
+        const uint32_t sequence=++runtime.bloodSplatSequence;
+        const unsigned phase=sequence&7u;
+        if(phase!=5&&phase!=2) {particle.remaining=0;return;}
+        const uint32_t random=runtime.missionEnvironment?runtime.missionEnvironment->nextNativeRandom():
+            storylandNativeRandom(runtime.particleRandomState);
+        radius=phase==5?.1f:.2f;
+        lifetime=float((random&4095u)+(phase==5?2000u:8000u))*.001f;
+    } else if(runtime.crime.vcs) {
         const uint32_t sequence=++runtime.bloodSplatSequence;
         if((sequence&7u)!=1&&(sequence&7u)!=2) {particle.remaining=0;return;}
         StorylandVcsBlood::groundSplat(sequence,storylandNativeRandom(runtime.combatRandom),radius,lifetime);
     }
     particle.position={position.x+normal.x*.012f,position.y+normal.y*.012f,position.z+normal.z*.012f};
     particle.kind=StorylandParticleKind::BloodPool;particle.velocity={};particle.nativePhysics=false;
+    particle.nativePresentation={};
     particle.remaining=particle.lifetime=lifetime;
     particle.size=radius;
     particle.bloodSurfaceNormal=normal;particle.bloodSurfaceArea=area;

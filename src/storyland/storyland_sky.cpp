@@ -1,9 +1,18 @@
 #define NOMINMAX
+#ifndef _WIN32
+#define GL_GLEXT_PROTOTYPES
+#endif
 
 #include "src/storyland/storyland_sky.h"
-#include "src/re/reVCS/render/storyland_vcs_psp_lighting.h"
-#include "src/re/reVCS/render/storyland_vcs_ps2_sun.h"
-#include "src/re/reVCS/render/storyland_vcs_timecycle.h"
+#include "src/storyland/storyland_seasonal_sky.h"
+#include "src/re/reVCS/render/PSPLighting.h"
+#include "src/re/reVCS/render/PSPSky.h"
+#include "src/re/reVCS/render/PSPSunRender.h"
+#include "src/re/reVCS/render/PSPClouds.h"
+#include "src/re/reVCS/render/PSPFluffyClouds.h"
+#include "src/re/reVCS/render/PS2Sun.h"
+#include "src/re/reVCS/render/PS2Sky.h"
+#include "src/re/reVCS/render/Timecycle.h"
 #include "src/storyland/storyland_sun_flare.h"
 #include "src/storyland/storyland_moon_sprite.h"
 #include "src/leeds/leeds_native_texture.h"
@@ -19,6 +28,7 @@
 #endif
 #include "src/graphics/storyland_directx.h"
 #include "src/graphics/storyland_ps2_texture_upload.h"
+#include "src/graphics/storyland_ps2_cloud_gl.h"
 
 #include <algorithm>
 #include <array>
@@ -34,6 +44,12 @@
 namespace {
 
 constexpr float Pi = 3.14159265358979323846f;
+
+const char* nativeSkyTextureName(unsigned type) {
+    constexpr std::array<const char*,5> clouds{"cloud1","cloud2","cloud3","cloudhilit","cloudmasked"};
+    if(type<9)return storylandCoronaTextureName(int(type));
+    return type-9<clouds.size()?clouds[type-9]:nullptr;
+}
 
 float clampValue(float value, float minimum, float maximum) {
     return std::max(minimum, std::min(maximum, value));
@@ -68,6 +84,121 @@ StorylandSkyColor multiplyColor(const StorylandSkyColor& color, float multiplier
 
 void setColor(const StorylandSkyColor& color) {
     glColor4f(color.r, color.g, color.b, color.a);
+}
+
+void drawVcsPspSkyQuad(float leftTop,float rightTop,float leftBottom,float rightBottom,
+    const std::array<uint8_t,3>& upper,const std::array<uint8_t,3>& lower,
+    uint8_t upperAlpha,uint8_t lowerAlpha) {
+    const auto vertex=[](float x,float y) {
+        const int nativeY=int(std::clamp(y,-32768.0f,32767.0f));
+        glVertex2f(x/240.0f-1.0f,1.0f-float(nativeY)/136.0f);
+    };
+    glBegin(GL_QUADS);
+    glColor4ub(upper[0],upper[1],upper[2],upperAlpha);
+    vertex(0,leftTop);vertex(480,rightTop);
+    glColor4ub(lower[0],lower[1],lower[2],lowerAlpha);
+    vertex(480,rightBottom);vertex(0,leftBottom);
+    glEnd();
+}
+
+void drawVcsPspSkyGradient(const StorylandVcsPspHorizon& horizon,
+    const std::array<uint8_t,3>& top,const std::array<uint8_t,3>& bottom) {
+    if(horizon.lookingDown) {
+        drawVcsPspSkyQuad(0,0,272,272,top,bottom,255,255);
+        return;
+    }
+    const auto average=storylandVcsPspHorizonColor(top,bottom);
+    const float leftTop=horizon.left-136.0f,rightTop=horizon.right-136.0f;
+    drawVcsPspSkyQuad(std::min(0.0f,leftTop-544.0f),std::min(0.0f,rightTop-544.0f),
+        leftTop,rightTop,top,top,255,255);
+    drawVcsPspSkyQuad(leftTop,rightTop,horizon.left,horizon.right,top,bottom,255,255);
+    drawVcsPspSkyQuad(horizon.left,horizon.right,horizon.left+4,horizon.right+4,
+        average,average,255,255);
+}
+
+void drawVcsPspHorizonFade(const StorylandVcsPspHorizon& horizon,
+    const std::array<uint8_t,3>& average) {
+    if(horizon.lookingDown)return;
+    // CClouds::RenderHorizon, 0x88e54: 4 native pixels, then 32*screenHeight/448.
+    glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    drawVcsPspSkyQuad(horizon.left,horizon.right,horizon.left+4,horizon.right+4,
+        average,average,80,230);
+    constexpr float fadeHeight=32.0f*272.0f/448.0f;
+    drawVcsPspSkyQuad(horizon.left+4,horizon.right+4,horizon.left+4+fadeHeight,
+        horizon.right+4+fadeHeight,average,{100,100,100},230,0);
+    glDisable(GL_BLEND);
+}
+
+void drawVcsPspStars(const float* view,const float* projection,float fieldOfView,
+    float hour,unsigned previousWeather,unsigned weather,float interpolation,
+    GLuint texture,uint32_t& randomState) {
+    if(!texture||!storylandVcsPspStarNightBrightness(hour))return;
+    const auto brightness=storylandVcsPspStarBrightness(hour,previousWeather,weather,interpolation);
+    glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+    glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    glBlendFunc(GL_ONE,GL_ONE);
+    glBegin(GL_QUADS);
+    for(unsigned index=0;index<12;++index) {
+        const auto star=storylandVcsPspStar(index);
+        const auto sprite=storylandVcsPspProjectSprite(view,projection,star.relative,
+            star.radius,fieldOfView);
+        if(!sprite.projected)continue;
+        const uint8_t tint=storylandVcsPspStarTint(brightness,
+            storylandVcsPspNextRandom(randomState),star.large);
+        if(!sprite.visible)continue;
+        glColor4ub(tint,tint,tint,255);
+        glTexCoord2f(sprite.u0,sprite.v0);glVertex2f(sprite.left,sprite.top);
+        glTexCoord2f(sprite.u0,sprite.v1);glVertex2f(sprite.left,sprite.bottom);
+        glTexCoord2f(sprite.u1,sprite.v1);glVertex2f(sprite.right,sprite.bottom);
+        glTexCoord2f(sprite.u1,sprite.v0);glVertex2f(sprite.right,sprite.top);
+    }
+    glEnd();glDisable(GL_TEXTURE_2D);
+    glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void drawVcsPs2SkyQuads(const StorylandVcsPs2SkyQuads& geometry) {
+    glBegin(GL_QUADS);
+    for(size_t index=0;index<geometry.count;++index) {
+        for(const auto& vertex:geometry.quads[index].vertices) {
+            glColor4f(vertex.color[0]/255.0f,vertex.color[1]/255.0f,vertex.color[2]/255.0f,
+                float(vertex.color[3]>>1u)/128.0f);
+            glVertex2f(vertex.x,vertex.y);
+        }
+    }
+    glEnd();
+}
+
+void drawVcsPs2Stars(const float* view,const float* projection,float hour,
+    float obscuration,GLuint texture,uint32_t& randomState) {
+    if(!texture||!storylandVcsPs2StarNightBrightness(hour))return;
+    const auto brightness=storylandVcsPs2StarBrightness(hour,obscuration);
+    glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+    glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    glBlendFunc(GL_ONE,GL_ONE);
+    glBegin(GL_QUADS);
+    for(unsigned index=0;index<12;++index) {
+        const auto star=storylandVcsPs2Star(index);
+        const auto point=storylandVcsPs2ProjectPoint(view,projection,star.relative);
+        const auto sprite=storylandVcsPs2StarSprite(point,index);
+        if(!sprite.projected)continue;
+        const uint8_t tint=storylandVcsPs2StarTint(brightness,
+            storylandVcsPs2NextRandom(randomState),star.large);
+        if(!sprite.visible)continue;
+        const float nativeTint=float(tint>>1u)/128.0f;
+        glColor4f(nativeTint,nativeTint,nativeTint,127.0f/128.0f);
+        glTexCoord2f(sprite.u0,sprite.v0);glVertex2f(sprite.left,sprite.top);
+        glTexCoord2f(sprite.u0,sprite.v1);glVertex2f(sprite.left,sprite.bottom);
+        glTexCoord2f(sprite.u1,sprite.v1);glVertex2f(sprite.right,sprite.bottom);
+        glTexCoord2f(sprite.u1,sprite.v0);glVertex2f(sprite.right,sprite.top);
+    }
+    glEnd();glDisable(GL_TEXTURE_2D);
+    glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void multiplyQuaternion(const StorylandSkyRotation& rotation) {
@@ -340,6 +471,10 @@ int weatherIndexForSection(const std::string& sectionName) {
     if (sectionName == "CLOUDY") return 1;
     if (sectionName == "RAINY") return 2;
     if (sectionName == "FOGGY") return 3;
+    if (sectionName == "EXTRASUNNY" || sectionName == "EXTRA SUNNY") return 4;
+    if (sectionName == "HURRICANE") return 5;
+    if (sectionName == "EXTRACOLOURS" || sectionName == "EXTRA COLOURS") return 6;
+    if (sectionName == "ULTRASUNNY" || sectionName == "ULTRA SUNNY") return 7;
     return -1;
 }
 
@@ -377,37 +512,120 @@ void StorylandSky::setEnabled(bool value) { enabled = value; }
 void StorylandSky::setSanAndreasStyle(bool value) {
     if (sanAndreasStyle == value) return;
     sanAndreasStyle = value;
+    nativeSunInitialized=false;
     evaluateState();
 }
 
 void StorylandSky::setPspLighting(bool value) {
     if(pspLighting==value)return;
     pspLighting=value;
+    if(value)ps2Lighting=false;
     ++nativeFlareRevision;
+    nativeSunInitialized=false;
+    evaluateState();
+}
+
+void StorylandSky::setPs2Lighting(bool value) {
+    if(ps2Lighting==value)return;
+    ps2Lighting=value;
+    if(value&&pspLighting) {
+        pspLighting=false;
+        ++nativeFlareRevision;
+    }
     nativeSunInitialized=false;
     evaluateState();
 }
 bool StorylandSky::isEnabled() const { return enabled; }
 
+void StorylandSky::setWeatherProfile(StorylandWeatherProfile profile) {
+    if(!storylandValidWeatherProfile(profile) || profile == selectedWeatherProfile) return;
+    if(storylandNativeWeatherProfile(selectedWeatherProfile)) {
+        nativeSelections[unsigned(selectedWeatherProfile)] = {
+            nativeWeatherPrevious, nativeWeatherIndex, nativeWeatherBlend, nativeRainIntensity};
+    } else {
+        manhuntWeatherSelection = currentWeather;
+    }
+    selectedWeatherProfile = profile;
+    currentGame = profile == StorylandWeatherProfile::Manhunt2 ? StorylandSkyGame::Manhunt2 :
+        storylandWeatherProfileVcs(profile) ? StorylandSkyGame::Vcs : StorylandSkyGame::Lcs;
+    ++nativeFlareRevision;
+    nativeSunInitialized = false;
+    nativePspCloudMotion = {}; nativePspCloudFrameInitialized = false; nativePspCameraHeading = 0;
+    nativePspSunBlocked = false; nativePspPendingSunBlocked = false;
+    nativePs2CloudMotion = {}; nativePs2CloudFrameInitialized = false; nativePs2CameraHeading = 0;
+    nativePs2SunBlocked = false; nativePs2PendingSunBlocked = false;
+    // Extra colours are script-owned and must not leak into another game's weather preview.
+    extraColour = -1; extraColourRow = 0; extraColourFade = false; extraColourWeight = 0;
+    if(storylandNativeWeatherProfile(profile)) {
+        const auto& saved = nativeSelections[unsigned(profile)];
+        setNativeWeatherState(saved.previous, saved.current, saved.interpolation, saved.rain);
+    } else {
+        nativeWeatherPrevious = nativeWeatherIndex = 0;
+        nativeWeatherBlend = nativeRainIntensity = 0;
+        currentWeather = manhuntWeatherSelection;
+        evaluateState();
+    }
+}
+
 void StorylandSky::setGame(StorylandSkyGame value) {
-    if(currentGame!=value)nativeSunInitialized=false;
-    currentGame = value;
-    if(value!=StorylandSkyGame::Manhunt2 && !sanAndreasStyle &&
-       (currentWeather==StorylandSkyWeather::Windy || currentWeather==StorylandSkyWeather::Thunderstorm))
-        currentWeather=StorylandSkyWeather::Sunny;
-    evaluateState();
+    if(currentGame == value) return;
+    const bool psp = storylandNativeWeatherProfile(selectedWeatherProfile) ?
+        storylandWeatherProfilePsp(selectedWeatherProfile) : pspLighting;
+    setWeatherProfile(value == StorylandSkyGame::Manhunt2 ? StorylandWeatherProfile::Manhunt2 :
+        storylandWeatherProfile(value == StorylandSkyGame::Vcs, psp));
 }
 
 StorylandSkyGame StorylandSky::game() const { return currentGame; }
 
+unsigned StorylandSky::selectedWeather() const {
+    return currentGame == StorylandSkyGame::Manhunt2 ? unsigned(currentWeather) : nativeWeatherIndex;
+}
+
+bool StorylandSky::hasWeatherTable(StorylandWeatherProfile profile) const {
+    if(profile == StorylandWeatherProfile::Manhunt2) return manhunt2WeatherFileLoaded;
+    return storylandNativeWeatherProfile(profile) && nativeTimecycles[unsigned(profile)].isLoaded();
+}
+
+bool StorylandSky::weatherPresetAvailable(StorylandWeatherProfile profile, unsigned index) const {
+    if(index >= storylandWeatherCount(profile)) return false;
+    // Extra colours are a native data row, not an invented default weather.
+    if(storylandNativeWeatherProfile(profile) && index == 6u)
+        return hasWeatherTable(profile) || (storylandWeatherProfileVcs(profile) &&
+            vcsTimecycleLoaded && vcsTimecycleRowCounts[index] == 24u);
+    return true;
+}
+
+const char* StorylandSky::weatherSource(StorylandWeatherProfile profile) const {
+    if(!storylandValidWeatherProfile(profile)) return "Unknown weather source";
+    if(profile == StorylandWeatherProfile::Manhunt2)
+        return manhunt2WeatherFileLoaded ? "GLOBAL/WEATHER.INI" : "Built-in Manhunt 2 weather";
+    if(hasWeatherTable(profile)) return "GAME.DTZ (matching game and platform)";
+    if(storylandWeatherProfileVcs(profile) && vcsTimecycleLoaded)
+        return "Built-in VCS timecyc.dat (platform not verified)";
+    return "Default preview colours (load GAME.DTZ for native weather)";
+}
+
+bool StorylandSky::selectWeather(StorylandWeatherProfile profile, unsigned index) {
+    if(!weatherPresetAvailable(profile, index)) return false;
+    setWeatherProfile(profile);
+    // Selecting a game weather explicitly replaces the optional SA sky grade,
+    // but does not change the selected rendering shader or gameplay features.
+    setSanAndreasStyle(false);
+    if(profile == StorylandWeatherProfile::Manhunt2) setWeather(StorylandSkyWeather(index));
+    else setNativeWeather(index);
+    return true;
+}
+
 void StorylandSky::setWeather(StorylandSkyWeather value) {
-    currentWeather = value;
-    if (currentGame != StorylandSkyGame::Manhunt2) {
-        nativeWeatherIndex = std::min(static_cast<unsigned>(value), 3u);
-        nativeWeatherPrevious = nativeWeatherIndex;
-        nativeWeatherBlend = 0;
-        nativeRainIntensity = nativeWeatherIndex == 2u ? 1.0f : 0.0f;
+    if(unsigned(value) >= 6u) return;
+    if(currentGame != StorylandSkyGame::Manhunt2) {
+        if(sanAndreasStyle) {
+            currentWeather = value;
+            evaluateState();
+        } else setNativeWeather(std::min(unsigned(value), 3u));
+        return;
     }
+    currentWeather = manhuntWeatherSelection = value;
     evaluateState();
 }
 
@@ -424,6 +642,21 @@ float StorylandSky::time() const { return currentHour; }
 
 void StorylandSky::stepTime(float hours) { setTime(currentHour + hours); }
 
+bool StorylandSky::underwaterExtraColour(std::array<float,3>& color) const {
+    if(currentGame!=StorylandSkyGame::Vcs)return false;
+    // No native underwater preset is identified: start with a clear-water
+    // grade, and blend only the currently active script extra-colour preset.
+    color={.18f,.39f,.42f};
+    const auto& cycle=activeNativeTimecycle();
+    if(cycle.isLoaded()&&extraColourWeight>0.0f) {
+        const auto& extra=cycle.row(unsigned(extraColourRow),6);
+        const float weight=std::clamp(extraColourWeight,0.0f,1.0f)*.35f;
+        for(unsigned channel=0;channel<3;++channel)
+            color[channel]+=(float(extra.ambient[channel])/255.0f-color[channel])*weight;
+    }
+    return true;
+}
+
 void StorylandSky::setExtraColours(int index,bool fade) {
     if(index<-1||index>=24)return;
     if(extraColour==index&&extraColourFade==fade)return;
@@ -433,8 +666,41 @@ void StorylandSky::setExtraColours(int index,bool fade) {
     evaluateState();
 }
 
-void StorylandSky::update(float elapsedSeconds) {
-    if (!std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0f) return;
+void StorylandSky::update(float elapsedSeconds,float nativeTimeStep,uint32_t nativeFrame) {
+    const bool elapsedValid=std::isfinite(elapsedSeconds)&&elapsedSeconds>0;
+    if(currentGame==StorylandSkyGame::Vcs&&pspLighting&&!sanAndreasStyle) {
+        const auto weather=storylandVcsPspSkyWeather(nativeWeatherPrevious,nativeWeatherIndex,nativeWeatherBlend);
+        if(std::isfinite(nativeTimeStep)&&nativeTimeStep>=0) {
+            if(nativePspCloudFrameInitialized&&nativeFrame<nativePspCloudFrame) {
+                nativePspCloudMotion={};nativePspCameraHeading=0;
+                nativePspSunBlocked=false;nativePspPendingSunBlocked=false;
+            }
+            if(nativeFrame!=0&&(!nativePspCloudFrameInitialized||nativeFrame!=nativePspCloudFrame))
+                storylandVcsPspAdvanceCloudMotion(nativePspCloudMotion,nativePspCameraHeading,
+                    weather.wind,nativeTimeStep);
+            nativePspCloudFrame=nativeFrame;
+            nativePspCloudFrameInitialized=true;
+        } else if(elapsedValid)
+            storylandVcsPspAdvanceCloudMotion(nativePspCloudMotion,nativePspCameraHeading,
+                weather.wind,elapsedSeconds*50.0f);
+    }
+    if(currentGame==StorylandSkyGame::Vcs&&ps2Lighting&&!sanAndreasStyle) {
+        const auto weather=storylandVcsPs2SkyWeather(nativeWeatherPrevious,nativeWeatherIndex,nativeWeatherBlend);
+        if(std::isfinite(nativeTimeStep)&&nativeTimeStep>=0) {
+            if(nativePs2CloudFrameInitialized&&nativeFrame<nativePs2CloudFrame) {
+                nativePs2CloudMotion={};nativePs2CameraHeading=0;
+                nativePs2SunBlocked=false;nativePs2PendingSunBlocked=false;
+            }
+            if(nativeFrame!=0&&(!nativePs2CloudFrameInitialized||nativeFrame!=nativePs2CloudFrame))
+                storylandVcsPs2AdvanceCloudMotion(nativePs2CloudMotion,nativePs2CameraHeading,
+                    weather.wind,nativeTimeStep);
+            nativePs2CloudFrame=nativeFrame;
+            nativePs2CloudFrameInitialized=true;
+        } else if(elapsedValid)
+            storylandVcsPs2AdvanceCloudMotion(nativePs2CloudMotion,nativePs2CameraHeading,
+                weather.wind,elapsedSeconds*50.0f);
+    }
+    if(!elapsedValid)return;
     if(extraColourFade)extraColourWeight=std::clamp(extraColourWeight+
         (extraColour>=0?1.0f:-1.0f)*elapsedSeconds*(50.0f/120.0f),0.0f,1.0f);
     cloudOffset += elapsedSeconds * (0.0005f + currentState.windStrength * 0.0025f);
@@ -493,8 +759,8 @@ bool StorylandSky::loadVcsTimecycleText(const std::string& text, std::string& er
     errorMessage.clear();
     std::istringstream stream(text);
 
-    std::array<std::array<TimecycleRow, 24>, 4> parsedRows{};
-    std::array<uint32_t, 4> parsedCounts{};
+    std::array<std::array<TimecycleRow, 24>, 8> parsedRows{};
+    std::array<uint32_t, 8> parsedCounts{};
     int activeWeather = -1;
     std::string line;
 
@@ -509,8 +775,13 @@ bool StorylandSky::loadVcsTimecycleText(const std::string& text, std::string& er
                 std::string section = line.substr(marker + 1);
                 size_t sectionStart = section.find_first_not_of(" \t");
                 if (sectionStart != std::string::npos) section = section.substr(sectionStart);
+                const auto last=section.find_last_not_of(" \t");
+                if(last!=std::string::npos) section.resize(last+1);
                 section = uppercaseString(section);
                 int candidate = weatherIndexForSection(section);
+                // The supplied VCS timecyc.dat calls its hurricane table RAINY again.
+                if(candidate == 2 && parsedCounts[2] == 24 && parsedCounts[5] == 0 &&
+                    line.find("////") != std::string::npos) candidate = 5;
                 if (candidate >= 0 && parsedCounts[size_t(candidate)] == 0) activeWeather = candidate;
                 else if (candidate < 0 && section.find("AMBIENT") == std::string::npos) {
                     if (line.find("////") != std::string::npos) activeWeather = -1;
@@ -539,6 +810,10 @@ bool StorylandSky::loadVcsTimecycleText(const std::string& text, std::string& er
         row.sunSize = values[27];
         row.spriteSize = values[28];
         row.spriteBrightness = values[29];
+        row.shadowStrength = values[30];
+        row.radiosityIntensity = values[35];
+        row.radiosityLimit = values[36];
+        row.frameFilter = byteColor(values, 47);
         row.farClip = values[33];
         row.fogStart = values[34];
         row.lowCloud = byteColor(values, 38);
@@ -548,7 +823,7 @@ bool StorylandSky::loadVcsTimecycleText(const std::string& text, std::string& er
     }
 
     for (size_t weather = 0; weather < parsedCounts.size(); ++weather) {
-        if (parsedCounts[weather] != 24) {
+        if (parsedCounts[weather] != 24 && (weather < 4 || parsedCounts[weather] != 0)) {
             std::ostringstream message;
             message << "VCS timecyc.dat weather table " << weather << " contains "
                     << parsedCounts[weather] << " rows; expected 24.";
@@ -658,21 +933,22 @@ bool StorylandSky::loadManhunt2WeatherText(const std::string& text,std::string& 
 
 bool StorylandSky::hasManhunt2WeatherFile() const {return manhunt2WeatherFileLoaded;}
 
-void StorylandSky::readNativeFlareRasters(const std::vector<uint8_t>& dtz, bool vcs) {
-    for(auto& raster:nativeFlareRasters)raster={};
-    nativeFlareGame=vcs?1:0;
+void StorylandSky::readNativeFlareRasters(const std::vector<uint8_t>& dtz, StorylandWeatherProfile profile) {
+    const bool vcs=storylandWeatherProfileVcs(profile);
+    auto& rasters=nativeFlareRasters[unsigned(profile)];
+    for(auto& raster:rasters)raster={};
     ++nativeFlareRevision;
     if(nativeFlareRevision==0u)nativeFlareRevision=1u;
     std::set<std::string> requested;
-    for(unsigned type=0;type<nativeFlareRasters.size();++type) {
-        const char* name=storylandCoronaTextureName(int(type));
+    for(unsigned type=0;type<rasters.size();++type) {
+        if(type>=9&&!vcs)continue;
+        const char* name=nativeSkyTextureName(type);
         if(name)requested.insert(name);
     }
-    // Decode the original PS2 raster and CLUT bytes out of the resident
-    // GAME.DTZ texture dictionaries. Do not draw a replacement if absent.
+    // Original PSP/PS2 resources from the resident GAME.DTZ dictionaries.
     const auto textures=storylandFindNativeTextures(dtz,vcs,requested,4u*1024u*1024u);
-    for(const auto& texture:textures)for(unsigned type=0;type<nativeFlareRasters.size();++type) {
-        const char* name=storylandCoronaTextureName(int(type));
+    for(const auto& texture:textures)for(unsigned type=0;type<rasters.size();++type) {
+        const char* name=nativeSkyTextureName(type);
         if(!name||texture.name!=name)continue;
         if(texture.image.width<=0||texture.image.height<=0)continue;
         NativeFlareRaster raster;
@@ -681,16 +957,25 @@ void StorylandSky::readNativeFlareRasters(const std::vector<uint8_t>& dtz, bool 
         raster.rgba=texture.image.rgba;
         raster.ps2Alpha=texture.image.ps2Alpha;
         raster.ps2FiveBitColor=texture.image.ps2FiveBitColor;
-        if(raster.valid())nativeFlareRasters[type]=std::move(raster);
+        if(raster.valid())rasters[type]=std::move(raster);
     }
 }
 
 const StorylandSky::NativeFlareRaster& StorylandSky::nativeFlareRaster(unsigned type) const {
     static const NativeFlareRaster empty;
-    return type<nativeFlareRasters.size()?nativeFlareRasters[type]:empty;
+    return type<9 && storylandNativeWeatherProfile(selectedWeatherProfile) ?
+        nativeFlareRasters[unsigned(selectedWeatherProfile)][type]:empty;
+}
+
+const StorylandSky::NativeFlareRaster& StorylandSky::nativeCloudRaster(unsigned type) const {
+    static const NativeFlareRaster empty;
+    return type<5 && storylandNativeWeatherProfile(selectedWeatherProfile) ?
+        nativeFlareRasters[unsigned(selectedWeatherProfile)][type+9]:empty;
 }
 
 void StorylandSky::releaseNativeFlareGpu() const {
+    if(!storylandDx::active())storylandPs2ReleaseCloudProgram(nativePs2CloudProgram);
+    else nativePs2CloudProgram=0;
     for(uint32_t& id:nativeFlareGpu) {
         if(id!=0u&&glIsTexture(GLuint(id))) {
             const GLuint texture=GLuint(id);
@@ -702,13 +987,12 @@ void StorylandSky::releaseNativeFlareGpu() const {
 }
 
 unsigned StorylandSky::nativeFlareGpuTexture(unsigned type) const {
-    if(type>=nativeFlareRasters.size()||currentGame==StorylandSkyGame::Manhunt2||
-       nativeFlareGame!=(currentGame==StorylandSkyGame::Vcs?1:0))return 0u;
+    if(!storylandNativeWeatherProfile(selectedWeatherProfile) || type>=nativeFlareGpu.size())return 0u;
     if(nativeFlareUploadedRevision!=nativeFlareRevision) {
         releaseNativeFlareGpu();
         nativeFlareUploadedRevision=nativeFlareRevision;
     }
-    const NativeFlareRaster& raster=nativeFlareRasters[type];
+    const NativeFlareRaster& raster=nativeFlareRasters[unsigned(selectedWeatherProfile)][type];
     if(!raster.valid())return 0u;
     uint32_t& cached=nativeFlareGpu[type];
     if(cached!=0u&&glIsTexture(GLuint(cached)))return cached;
@@ -761,22 +1045,33 @@ bool StorylandSky::drawNativeCelestial(float x,float y,float z,float radius,floa
     return true;
 }
 
-bool StorylandSky::loadNativeTimecycle(const std::vector<uint8_t>& dtz,bool vcs,std::string& error) {
-    currentGame=vcs?StorylandSkyGame::Vcs:StorylandSkyGame::Lcs;
-    const bool loaded=nativeTimecycles[vcs ? 1u : 0u].load(dtz,vcs,error);
-    if(loaded) {
-        readNativeFlareRasters(dtz,vcs);
+bool StorylandSky::loadNativeTimecycle(const std::vector<uint8_t>& dtz,bool vcs,bool psp,
+    std::string& error,bool activate) {
+    const auto profile=storylandWeatherProfile(vcs,psp);
+    StorylandNativeTimecycle decoded;
+    if(!decoded.load(dtz,vcs,error,psp)) return false;
+    nativeTimecycles[unsigned(profile)]=std::move(decoded);
+    readNativeFlareRasters(dtz,profile);
+    if(activate) setWeatherProfile(profile);
+    if(selectedWeatherProfile==profile) {
         nativeSunInitialized=false;
+        nativePspCloudMotion={};nativePspCloudFrameInitialized=false;nativePspCameraHeading=0;
+        nativePspSunBlocked=false;nativePspPendingSunBlocked=false;
+        nativePs2CloudMotion={};nativePs2CloudFrameInitialized=false;nativePs2CameraHeading=0;
+        nativePs2SunBlocked=false;nativePs2PendingSunBlocked=false;
+        nativePs2SkyRandomState=1;
+        evaluateState();
     }
-    evaluateState();return loaded;
+    return true;
 }
 void StorylandSky::setNativeWeather(unsigned index) {
     const unsigned weather = std::min(index, 7u);
-    setNativeWeatherState(weather, weather, 0, weather == 2u || weather == 5u ? 1.0f : 0.0f);
+    setNativeWeatherState(weather, weather, 0, storylandNativeWeatherRain(weather));
 }
 
 void StorylandSky::setNativeWeatherState(unsigned previous, unsigned current, float interpolation, float rain) {
-    if (previous > 7 || current > 7 || !std::isfinite(interpolation) || !std::isfinite(rain)) {
+    if (currentGame == StorylandSkyGame::Manhunt2 || previous > 7 || current > 7 ||
+        !std::isfinite(interpolation) || !std::isfinite(rain)) {
         return;
     }
     nativeWeatherPrevious = previous;
@@ -789,19 +1084,44 @@ void StorylandSky::setNativeWeatherState(unsigned previous, unsigned current, fl
     evaluateState();
 }
 
-const StorylandSkyState& StorylandSky::state() const { return currentState; }
+const StorylandSkyState& StorylandSky::state() const {
+    if(!editorOverrides.enabled)return currentState;
+    editorState=storylandApplySkyLiveOverrides(currentState,editorOverrides);
+    return editorState;
+}
+
+std::array<uint8_t,3> StorylandSky::nativePs2SkyColor(
+    std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) const {
+    const auto& timecycle=activeNativeTimecycle();
+    const auto blend=storylandVcsTimecycleBlend(currentHour,nativeWeatherBlend);
+    const auto& extra=timecycle.row(unsigned(extraColourRow),6);
+    const bool replaceSky=extra.skyTop[0]!=0||extra.skyTop[1]!=0||extra.skyTop[2]!=0;
+    const std::array<const StorylandNativeTimecycleRow*,4> rows{
+        &timecycle.row(blend.hour,nativeWeatherPrevious),
+        &timecycle.row(blend.hour,nativeWeatherIndex),
+        &timecycle.row(blend.nextHour,nativeWeatherPrevious),
+        &timecycle.row(blend.nextHour,nativeWeatherIndex)};
+    std::array<uint8_t,3> color{};
+    for(size_t channel=0;channel<color.size();++channel) {
+        const std::array<uint8_t,4> corners{(rows[0]->*member)[channel],
+            (rows[1]->*member)[channel],(rows[2]->*member)[channel],
+            (rows[3]->*member)[channel]};
+        color[channel]=storylandVcsPs2SkyByte(corners,blend,(extra.*member)[channel],
+            replaceSky?extraColourWeight:0.0f);
+    }
+    return color;
+}
 
 StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
-    const auto& nativeTimecycle = nativeTimecycles[currentGame == StorylandSkyGame::Vcs ? 1u : 0u];
-    size_t weather = 0;
-    if (currentWeather == StorylandSkyWeather::Cloudy) weather = 1;
-    else if (currentWeather == StorylandSkyWeather::Rainy) weather = 2;
-    else if (currentWeather == StorylandSkyWeather::Foggy) weather = 3;
+    const auto& nativeTimecycle = activeNativeTimecycle();
+    size_t weather = nativeWeatherIndex;
+    if(!nativeTimecycle.isLoaded() && vcsTimecycleRowCounts[weather] != 24u)
+        weather = nativeWeatherIndex == 5u ? 2u : 0u;
 
     int firstHour = int(std::floor(currentHour)) % 24;
     int secondHour = (firstHour + 1) % 24;
     float amount = currentHour - std::floor(currentHour);
-    const bool nativeVcsPs2=currentGame==StorylandSkyGame::Vcs&&!pspLighting&&
+    const bool nativeVcsPs2=selectedWeatherProfile==StorylandWeatherProfile::VcsPs2&&
         nativeTimecycle.isLoaded()&&nativeTimecycle.isVcs();
     const auto nativeBlend=storylandVcsTimecycleBlend(currentHour,nativeWeatherBlend);
     if(nativeVcsPs2) {
@@ -819,6 +1139,8 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
             row.directional=color(source.directional);row.skyTop=color(source.skyTop);row.skyBottom=color(source.skyBottom);
             row.sunCore=color(source.sunCore);row.sunCorona=color(source.sunCorona);
             row.lowCloud=color(source.lowCloud);row.topCloud=color(source.cloudTop);row.bottomCloud=color(source.cloudBottom);
+            row.water={source.water[0]/255.0f,source.water[1]/255.0f,
+                source.water[2]/255.0f,source.water[3]/255.0f};
             row.sunSize=source.sunSize;row.spriteSize=source.spriteSize;row.spriteBrightness=source.spriteBrightness;
             row.shadowStrength=float(source.shadowStrength);
             row.farClip=source.farClip;row.fogStart=source.fogStart;
@@ -843,6 +1165,7 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
                 current.lowCloud = mixColor(previous.lowCloud, current.lowCloud, nativeWeatherBlend);
                 current.topCloud = mixColor(previous.topCloud, current.topCloud, nativeWeatherBlend);
                 current.bottomCloud = mixColor(previous.bottomCloud, current.bottomCloud, nativeWeatherBlend);
+                current.water = mixColor(previous.water, current.water, nativeWeatherBlend);
                 current.sunSize = previous.sunSize + (current.sunSize - previous.sunSize) * nativeWeatherBlend;
                 current.spriteSize = previous.spriteSize + (current.spriteSize - previous.spriteSize) * nativeWeatherBlend;
                 current.spriteBrightness = previous.spriteBrightness + (current.spriteBrightness - previous.spriteBrightness) * nativeWeatherBlend;
@@ -869,11 +1192,12 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
                 row.farClip+=(extra.farClip-row.farClip)*extraColourWeight;
                 row.fogStart+=(extra.fogStart-row.fogStart)*extraColourWeight;
                 const bool replaceSky=extra.skyTop.r!=0||extra.skyTop.g!=0||extra.skyTop.b!=0;
-                if(pspLighting||replaceSky) {
+                if((currentGame==StorylandSkyGame::Vcs&&pspLighting)||replaceSky) {
                     row.spriteSize+=(extra.spriteSize-row.spriteSize)*extraColourWeight;
                     row.spriteBrightness+=(extra.spriteBrightness-row.spriteBrightness)*extraColourWeight;
                 }
                 if(replaceSky) {
+                    row.water=mixColor(row.water,extra.water,extraColourWeight);
                     row.skyTop=mixColor(row.skyTop,extra.skyTop,extraColourWeight);
                     row.skyBottom=mixColor(row.skyBottom,extra.skyBottom,extraColourWeight);
                     row.sunCore=mixColor(row.sunCore,extra.sunCore,extraColourWeight);
@@ -897,6 +1221,10 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
         const auto& nextHourOldWeather=nativeTimecycle.row(nativeBlend.nextHour,nativeWeatherPrevious);
         const auto& nextHourNewWeather=nativeTimecycle.row(nativeBlend.nextHour,nativeWeatherIndex);
         const auto nativeSkyColor=[&](std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) {
+            if(ps2Lighting) {
+                const auto color=nativePs2SkyColor(member);
+                return StorylandSkyColor{color[0]/255.0f,color[1]/255.0f,color[2]/255.0f,1};
+            }
             std::array<float,3> color{};
             for(size_t channel=0;channel<color.size();++channel) {
                 const std::array<uint8_t,4> corners{(oldHourOldWeather.*member)[channel],
@@ -917,6 +1245,7 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
     result.ambientBlur = mixColor(first.ambientBlur, second.ambientBlur, amount);
     result.objectAmbientBlur = mixColor(first.objectAmbientBlur, second.objectAmbientBlur, amount);
     result.directional = mixColor(first.directional, second.directional, amount);
+    result.water = mixColor(first.water, second.water, amount);
     result.sunCore = mixColor(first.sunCore, second.sunCore, amount);
     result.sunCorona = mixColor(first.sunCorona, second.sunCorona, amount);
     float moonVisibility = std::max(1.0f - smoothStep(4.5f, 6.5f, currentHour),
@@ -948,11 +1277,14 @@ StorylandSkyState StorylandSky::evaluateVcsTimecycleState() const {
     result.worldFogStart = first.fogStart + (second.fogStart - first.fogStart) * amount;
     result.previewFogStart = 4.0f;
     result.previewFarClip = 12.0f;
-    result.cloudOpacity = weather == 0 ? 0.055f : weather == 1 ? 0.28f : weather == 2 ? 0.46f : 0.16f;
+    const unsigned selected=nativeWeatherIndex;
+    result.cloudOpacity = selected==0 || selected==4 ||
+        (selected==7 && currentGame==StorylandSkyGame::Vcs) ? 0.055f :
+        selected==1 ? 0.28f : selected==2 || selected==5 ? 0.46f : 0.16f;
     result.starIntensity = std::max(1.0f - smoothStep(4.5f, 6.25f, currentHour),
                                     smoothStep(19.25f, 21.0f, currentHour));
-    if (weather == 2) result.starIntensity = 0.0f;
-    else if (weather == 3) result.starIntensity *= 0.2f;
+    if (selected == 2 || selected == 5) result.starIntensity = 0.0f;
+    else if (selected == 3) result.starIntensity *= 0.2f;
     return result;
 }
 
@@ -1076,12 +1408,40 @@ StorylandSkyState StorylandSky::evaluateSanAndreasState() const {
     return state;
 }
 
+void StorylandSky::setHalloween(bool enabled) {
+    if(halloween==enabled)return;
+    halloween=enabled;
+    evaluateState();
+}
+
+void StorylandSky::setChristmas(bool enabled) {
+    if(christmas==enabled)return;
+    christmas=enabled;
+    evaluateState();
+}
+
 void StorylandSky::evaluateState() {
+    evaluateBaseState();
+    currentState.christmasGreyAmount = 0.0f;
+    if (christmas && currentGame == StorylandSkyGame::Lcs)
+        StorylandSeasonalSky::ApplyLcsChristmasWinter(currentState, currentHour,
+            nativeWeatherPrevious, nativeWeatherIndex, nativeWeatherBlend);
+    if (currentGame == StorylandSkyGame::Manhunt2) return;
+    if (christmas && !halloween)
+        StorylandSeasonalSky::ApplyChristmasPink(currentState, currentHour);
+    if (halloween) {
+        StorylandSeasonalSky::ApplyHalloween(currentState, currentHour,
+            currentGame == StorylandSkyGame::Lcs);
+        StorylandSeasonalSky::ApplyHalloweenWind(currentState, windDirectionDegrees);
+    }
+}
+
+void StorylandSky::evaluateBaseState() {
     if (sanAndreasStyle) {
         currentState=evaluateSanAndreasState();
         return;
     }
-    const auto& nativeTimecycle = nativeTimecycles[currentGame == StorylandSkyGame::Vcs ? 1u : 0u];
+    const auto& nativeTimecycle = activeNativeTimecycle();
     if(currentGame==StorylandSkyGame::Manhunt2) {
         currentState=evaluateManhunt2WeatherState();
         return;
@@ -1265,6 +1625,20 @@ void StorylandSky::evaluateState() {
         currentState.worldFogStart = 35.0f;
         currentState.worldFarClip = 180.0f;
     }
+    if(nativeWeatherIndex==4u || (nativeWeatherIndex==7u && currentGame==StorylandSkyGame::Vcs)) {
+        const float daylight=std::max(0.0f,currentState.sunDirectionZ);
+        const float amount=(nativeWeatherIndex==7u?.24f:.14f)*daylight;
+        currentState.zenith=mixColor(currentState.zenith,{.12f,.55f,.92f,1},amount);
+        currentState.horizon=mixColor(currentState.horizon,{.82f,.88f,.94f,1},amount);
+        currentState.cloudOpacity*=.35f;
+    } else if(nativeWeatherIndex==7u && currentGame==StorylandSkyGame::Lcs) {
+        const StorylandSkyColor snowSky{.55f,.58f,.62f,1};
+        currentState.zenith=mixColor(currentState.zenith,snowSky,.72f);
+        currentState.upper=mixColor(currentState.upper,snowSky,.76f);
+        currentState.horizon=mixColor(currentState.horizon,snowSky,.85f);
+        currentState.fog=mixColor(currentState.fog,snowSky,.8f);
+        currentState.cloudOpacity=.8f;
+    }
     currentState.cloudOffset = cloudOffset;
     applyNativeWeatherEffects(currentState);
 }
@@ -1273,12 +1647,27 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
     bool useCurrentView, float nativeFieldOfView) const {
     if (!enabled) return;
     if(!std::isfinite(radius)||radius<=0)radius=100;
+    const bool nativeVcsPsp=currentGame==StorylandSkyGame::Vcs&&pspLighting&&!sanAndreasStyle;
+    const bool nativeVcsPs2=currentGame==StorylandSkyGame::Vcs&&ps2Lighting&&!sanAndreasStyle;
+    const bool nativeOutside=nativeArea==0||nativeArea==1||nativeArea==2||nativeArea==4;
     std::array<float,16> cameraView{},cameraProjection{};
+    StorylandVcsPspHorizon nativeHorizon;
+    std::array<uint8_t,3> nativeHorizonColor{};
+    StorylandVcsPs2Horizon nativePs2Horizon;
+    std::array<uint8_t,3> nativePs2Top{},nativePs2Bottom{};
+    float cameraHeight=0;
     glGetFloatv(GL_PROJECTION_MATRIX,cameraProjection.data());
     if(useCurrentView) {
         glGetFloatv(GL_MODELVIEW_MATRIX,cameraView.data());
+        cameraHeight=-(cameraView[8]*cameraView[12]+cameraView[9]*cameraView[13]+
+            cameraView[10]*cameraView[14]);
         cameraView[12]=cameraView[13]=cameraView[14]=0;
         cameraView[3]=cameraView[7]=cameraView[11]=0;cameraView[15]=1;
+    } else if(nativeVcsPsp||nativeVcsPs2) {
+        GLint matrixMode=GL_MODELVIEW;glGetIntegerv(GL_MATRIX_MODE,&matrixMode);
+        glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+        multiplyQuaternion(viewRotation);glGetFloatv(GL_MODELVIEW_MATRIX,cameraView.data());
+        glPopMatrix();glMatrixMode(GLenum(matrixMode));
     }
 
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT |
@@ -1326,7 +1715,58 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
     }};
 
     glDisable(GL_BLEND);
-    if(useCurrentView) {
+    if(nativeVcsPsp) {
+        const auto byteColor=[](const StorylandSkyColor& color) {
+            const auto channel=[](float value) {
+                return uint8_t(std::clamp(int(std::clamp(value,0.0f,1.0f)*255.0f),0,255));
+            };
+            return std::array<uint8_t,3>{channel(color.r),channel(color.g),channel(color.b)};
+        };
+        auto top=byteColor(currentState.zenith),bottom=byteColor(currentState.horizon);
+        const auto& timecycle=activeNativeTimecycle();
+        if(timecycle.isLoaded()&&timecycle.isVcs()&&!halloween&&!christmas&&
+            currentState.lightningIntensity==0) {
+            const auto clock=storylandClockParts(currentHour);
+            const unsigned nextHour=(clock.hour+1u)%24u;
+            const auto& extra=timecycle.row(unsigned(extraColourRow),6);
+            const bool replaceSky=extra.skyTop[0]!=0||extra.skyTop[1]!=0||extra.skyTop[2]!=0;
+            const auto nativeColor=[&](std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) {
+                std::array<uint8_t,3> color{};
+                for(size_t channel=0;channel<color.size();++channel) {
+                    const std::array<uint8_t,4> corners{
+                        (timecycle.row(clock.hour,nativeWeatherPrevious).*member)[channel],
+                        (timecycle.row(clock.hour,nativeWeatherIndex).*member)[channel],
+                        (timecycle.row(nextHour,nativeWeatherPrevious).*member)[channel],
+                        (timecycle.row(nextHour,nativeWeatherIndex).*member)[channel]};
+                    color[channel]=storylandVcsPspSkyByte(corners,currentHour,nativeWeatherBlend,
+                        (extra.*member)[channel],replaceSky?extraColourWeight:0.0f);
+                }
+                return color;
+            };
+            top=nativeColor(&StorylandNativeTimecycleRow::skyTop);
+            bottom=nativeColor(&StorylandNativeTimecycleRow::skyBottom);
+        }
+        nativeHorizon=storylandVcsPspHorizon(cameraView.data(),cameraProjection.data(),cameraHeight);
+        nativeHorizonColor=storylandVcsPspHorizonColor(top,bottom);
+        drawVcsPspSkyGradient(nativeHorizon,top,bottom);
+    } else if(nativeVcsPs2) {
+        const auto byteColor=[](const StorylandSkyColor& color) {
+            return std::array<uint8_t,3>{
+                uint8_t(std::clamp(color.r*255.0f,0.0f,255.0f)),
+                uint8_t(std::clamp(color.g*255.0f,0.0f,255.0f)),
+                uint8_t(std::clamp(color.b*255.0f,0.0f,255.0f))};
+        };
+        nativePs2Top=byteColor(currentState.zenith);
+        nativePs2Bottom=byteColor(currentState.horizon);
+        const auto& timecycle=activeNativeTimecycle();
+        if(timecycle.isLoaded()&&timecycle.isVcs()&&!halloween&&!christmas&&
+            currentState.lightningIntensity==0) {
+            nativePs2Top=nativePs2SkyColor(&StorylandNativeTimecycleRow::skyTop);
+            nativePs2Bottom=nativePs2SkyColor(&StorylandNativeTimecycleRow::skyBottom);
+        }
+        nativePs2Horizon=storylandVcsPs2Horizon(cameraView.data(),cameraProjection.data(),cameraHeight);
+        drawVcsPs2SkyQuads(storylandVcsPs2SkyGradient(nativePs2Horizon,nativePs2Top,nativePs2Bottom));
+    } else if(useCurrentView) {
         const auto elevationForBand=[](float y) {
             const float height=y*.7002075382f;
             return height/std::hypot(height,1.0f);
@@ -1378,20 +1818,52 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    drawStars(radius * 0.96f, currentState.starIntensity);
+    if(!nativeVcsPsp&&!nativeVcsPs2) {
+        drawStars(radius * 0.96f, currentState.starIntensity);
+    }
 
-    if(currentGame==StorylandSkyGame::Vcs&&!pspLighting&&!sanAndreasStyle) {
+    if(currentGame==StorylandSkyGame::Vcs&&pspLighting&&!sanAndreasStyle) {
+        const auto brightness=storylandVcsMoonBrightness(currentHour,nativeWeatherPrevious,
+            nativeWeatherIndex,nativeWeatherBlend);
+        float moonView[16]{};
+        glGetFloatv(GL_MODELVIEW_MATRIX,moonView);
+        const auto moon=storylandVcsPspProjectSprite(moonView,cameraProjection.data(),
+            {0.0f,-100.0f,15.0f},10.0f,nativeFieldOfView);
+        const GLuint texture=brightness.raw&&moon.visible&&nativeOutside?GLuint(nativeFlareGpuTexture(2u)):0;
+        if(texture) {
+            glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+            glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+            glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
+            glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+            glBlendFunc(GL_ONE,GL_ONE);
+            const float tint=float(brightness.tint)/255.0f;
+            glColor4f(tint,tint,tint,1.0f);
+            glBegin(GL_QUADS);
+            glTexCoord2f(moon.u0,moon.v0);glVertex2f(moon.left,moon.top);
+            glTexCoord2f(moon.u0,moon.v1);glVertex2f(moon.left,moon.bottom);
+            glTexCoord2f(moon.u1,moon.v1);glVertex2f(moon.right,moon.bottom);
+            glTexCoord2f(moon.u1,moon.v0);glVertex2f(moon.right,moon.top);
+            glEnd();glDisable(GL_TEXTURE_2D);
+            glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+        }
+    } else if(currentGame==StorylandSkyGame::Vcs&&!pspLighting&&!sanAndreasStyle) {
         float moonView[16]{};
         glGetFloatv(GL_MODELVIEW_MATRIX,moonView);
         const auto moon=storylandVcsMoonSprite(moonView,cameraProjection.data(),nativeFieldOfView);
-        const GLuint texture=currentState.moon.a>0&&moon.visible?
+        const GLuint texture=currentState.moon.a>0&&moon.visible&&(!nativeVcsPs2||nativeOutside)?
             GLuint(nativeFlareGpuTexture(2u)):0;
         if(texture) {
             glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
             glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
             glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
             glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
-            glBlendFunc(GL_ONE,GL_ONE);setColor(currentState.moon);
+            glBlendFunc(GL_ONE,GL_ONE);
+            if(nativeVcsPs2) {
+                const auto brightness=storylandVcsMoonBrightness(currentHour,nativeWeatherPrevious,
+                    nativeWeatherIndex,nativeWeatherBlend);
+                const float tint=float(brightness.tint>>1u)/128.0f;
+                glColor4f(tint,tint,tint,127.0f/128.0f);
+            } else setColor(currentState.moon);
             glBegin(GL_QUADS);
             glTexCoord2f(0,0);glVertex2f(moon.x-moon.halfWidth,moon.y+moon.halfHeight);
             glTexCoord2f(0,1);glVertex2f(moon.x-moon.halfWidth,moon.y-moon.halfHeight);
@@ -1415,11 +1887,207 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
             currentState.moon,.82f,.75f);
     }
 
+    if(nativeVcsPsp) {
+        float cloudView[16]{};glGetFloatv(GL_MODELVIEW_MATRIX,cloudView);
+        nativePspCameraHeading=storylandVcsPspCameraHeading(cloudView);
+        if(nativeOutside) {
+            drawVcsPspStars(cloudView,cameraProjection.data(),nativeFieldOfView,currentHour,
+                nativeWeatherPrevious,nativeWeatherIndex,nativeWeatherBlend,
+                GLuint(nativeFlareGpuTexture(0u)),nativePspSkyRandomState);
+            nativePspPendingSunBlocked=false;
+        }
+        const auto& timecycle=activeNativeTimecycle();
+        if(nativeOutside&&timecycle.isLoaded()&&timecycle.isVcs()) {
+            const auto clock=storylandClockParts(currentHour);
+            const unsigned nextHour=(clock.hour+1u)%24u;
+            const auto& extra=timecycle.row(unsigned(extraColourRow),6);
+            const bool replaceSky=extra.skyTop[0]!=0||extra.skyTop[1]!=0||extra.skyTop[2]!=0;
+            const auto cloudColor=[&](std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) {
+                std::array<uint8_t,3> color{};
+                for(size_t channel=0;channel<color.size();++channel) {
+                    const std::array<uint8_t,4> corners{
+                        (timecycle.row(clock.hour,nativeWeatherPrevious).*member)[channel],
+                        (timecycle.row(clock.hour,nativeWeatherIndex).*member)[channel],
+                        (timecycle.row(nextHour,nativeWeatherPrevious).*member)[channel],
+                        (timecycle.row(nextHour,nativeWeatherIndex).*member)[channel]};
+                    color[channel]=storylandVcsPspSkyByte(corners,currentHour,nativeWeatherBlend,
+                        (extra.*member)[channel],replaceSky?extraColourWeight:0.0f);
+                }
+                if(halloween||christmas) {
+                    StorylandSkyColor seasonal{color[0]/255.0f,color[1]/255.0f,color[2]/255.0f,1};
+                    if(halloween)seasonal=StorylandSeasonalSky::MatchHalloweenHue(seasonal,currentState.cloud);
+                    else seasonal=StorylandSeasonalSky::Blend(seasonal,{.92f,.67f,.82f,1},
+                        StorylandSeasonalSky::ChristmasPinkAmount(currentHour)*.42f);
+                    color={uint8_t(std::clamp(seasonal.r*255.0f,0.0f,255.0f)),
+                        uint8_t(std::clamp(seasonal.g*255.0f,0.0f,255.0f)),
+                        uint8_t(std::clamp(seasonal.b*255.0f,0.0f,255.0f))};
+                }
+                return color;
+            };
+            const auto weather=storylandVcsPspSkyWeather(nativeWeatherPrevious,nativeWeatherIndex,nativeWeatherBlend);
+            const float roll=storylandVcsPspCameraRoll(cloudView);
+            size_t lowCount=0;
+            const auto lowClouds=storylandVcsPspLowCloudSprites(cloudView,cameraProjection.data(),cameraHeight,
+                cloudColor(&StorylandNativeTimecycleRow::lowCloud),
+                std::max({weather.fogginess,weather.cloudCoverage,weather.extraSunnyness}),
+                roll,nativeFieldOfView,lowCount);
+            StorylandVcsPspFluffyInputs fluffyInput;
+            fluffyInput.cameraHeight=cameraHeight;fluffyInput.rotation=nativePspCloudMotion.rotation;
+            fluffyInput.spin=nativePspCloudMotion.spriteRotation;fluffyInput.cameraRoll=roll;
+            fluffyInput.opacityObscuration=std::max(weather.fogginess,weather.extraSunnyness);
+            fluffyInput.highlightObscuration=std::max(weather.fogginess,weather.cloudCoverage);
+            fluffyInput.top=cloudColor(&StorylandNativeTimecycleRow::cloudTop);
+            fluffyInput.bottom=cloudColor(&StorylandNativeTimecycleRow::cloudBottom);
+            fluffyInput.fieldOfView=nativeFieldOfView;
+            const auto sun=storylandVcsPspProjectPoint(cloudView,cameraProjection.data(),
+                {currentState.sunDirectionX*150.0f,currentState.sunDirectionY*150.0f,
+                 currentState.sunDirectionZ*150.0f},nativeFieldOfView,true);
+            fluffyInput.sunScreen=sun.projected?std::array<float,2>{sun.x,sun.y}:
+                std::array<float,2>{1000000.0f,1000000.0f};
+            const auto fluffy=storylandVcsPspFluffyClouds(cloudView,cameraProjection.data(),fluffyInput);
+            nativePspPendingSunBlocked=fluffy.sunBlocked;
+            glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+            glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+            glEnable(GL_TEXTURE_2D);glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+            glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);
+            for(unsigned type=0;type<3;++type) {
+                const GLuint texture=GLuint(nativeFlareGpuTexture(type+9));
+                if(!texture)continue;
+                glBindTexture(GL_TEXTURE_2D,texture);glBegin(GL_QUADS);
+                for(size_t index=0;index<lowCount;++index) {
+                    const auto& sprite=lowClouds[index];
+                    if(sprite.texture!=type)continue;
+                    glColor4ub(sprite.color[0],sprite.color[1],sprite.color[2],255);
+                    for(const auto& vertex:sprite.vertices) {
+                        glTexCoord2f(vertex.u,vertex.v);glVertex2f(vertex.x,vertex.y);
+                    }
+                }
+                glEnd();
+            }
+            for(unsigned pass=0;pass<2;++pass) {
+                const unsigned type=pass?3:4;
+                const GLuint texture=GLuint(nativeFlareGpuTexture(type+9));
+                if(!texture)continue;
+                glBindTexture(GL_TEXTURE_2D,texture);
+                glBlendFunc(pass?GL_ONE:GL_SRC_ALPHA,pass?GL_ONE:GL_ONE_MINUS_SRC_ALPHA);
+                glBegin(GL_QUADS);
+                for(size_t index=0;index<fluffy.count;++index) {
+                    const auto& sprite=fluffy.sprites[index];
+                    if(sprite.texture!=type)continue;
+                    for(const auto& vertex:sprite.vertices) {
+                        glColor4ub(vertex.color[0],vertex.color[1],vertex.color[2],vertex.color[3]);
+                        glTexCoord2f(vertex.u,vertex.v);glVertex2f(vertex.x,vertex.y);
+                    }
+                }
+                glEnd();
+            }
+            glDisable(GL_TEXTURE_2D);glPopMatrix();
+            glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+        }
+        glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+        glDisable(GL_TEXTURE_2D);
+        drawVcsPspHorizonFade(nativeHorizon,nativeHorizonColor);
+        glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+    }
+
+    if(nativeVcsPs2) {
+        float cloudView[16]{};glGetFloatv(GL_MODELVIEW_MATRIX,cloudView);
+        nativePs2CameraHeading=std::atan2(-cloudView[2],-cloudView[6]);
+        const auto weather=storylandVcsPs2SkyWeather(nativeWeatherPrevious,nativeWeatherIndex,nativeWeatherBlend);
+        if(nativeOutside) {
+            drawVcsPs2Stars(cloudView,cameraProjection.data(),currentHour,
+                std::max(weather.fogginess,weather.cloudCoverage),
+                GLuint(nativeFlareGpuTexture(0u)),nativePs2SkyRandomState);
+            nativePs2PendingSunBlocked=false;
+        }
+        const auto& timecycle=activeNativeTimecycle();
+        if(nativeOutside&&timecycle.isLoaded()&&timecycle.isVcs()) {
+            const auto cloudColor=[&](std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) {
+                auto color=nativePs2SkyColor(member);
+                if(halloween||christmas) {
+                    StorylandSkyColor seasonal{color[0]/255.0f,color[1]/255.0f,color[2]/255.0f,1};
+                    if(halloween)seasonal=StorylandSeasonalSky::MatchHalloweenHue(seasonal,currentState.cloud);
+                    else seasonal=StorylandSeasonalSky::Blend(seasonal,{.92f,.67f,.82f,1},
+                        StorylandSeasonalSky::ChristmasPinkAmount(currentHour)*.42f);
+                    color={uint8_t(std::clamp(seasonal.r*255.0f,0.0f,255.0f)),
+                        uint8_t(std::clamp(seasonal.g*255.0f,0.0f,255.0f)),
+                        uint8_t(std::clamp(seasonal.b*255.0f,0.0f,255.0f))};
+                }
+                return color;
+            };
+            StorylandVcsPs2CloudInputs input;
+            input.cameraHeight=cameraHeight;
+            input.rotation=nativePs2CloudMotion.rotation;
+            input.spin=nativePs2CloudMotion.spriteRotation;
+            input.cameraRoll=storylandVcsPs2CameraRoll(cloudView);
+            input.fogginess=weather.fogginess;
+            input.cloudCoverage=weather.cloudCoverage;
+            input.extraSunnyness=weather.extraSunnyness;
+            input.low=cloudColor(&StorylandNativeTimecycleRow::lowCloud);
+            input.top=cloudColor(&StorylandNativeTimecycleRow::cloudTop);
+            input.bottom=cloudColor(&StorylandNativeTimecycleRow::cloudBottom);
+            const auto sun=storylandVcsPs2ProjectPoint(cloudView,cameraProjection.data(),
+                {currentState.sunDirectionX*150.0f,currentState.sunDirectionY*150.0f,
+                 currentState.sunDirectionZ*150.0f},true);
+            if(sun.projected)input.sunScreen={sun.x,sun.y};
+            const auto clouds=storylandVcsPs2Clouds(cloudView,cameraProjection.data(),input);
+            nativePs2PendingSunBlocked=clouds.sunBlocked;
+            if(clouds.count) {
+                std::array<GLuint,5> textures{};
+                for(unsigned type=0;type<textures.size();++type)
+                    textures[type]=GLuint(nativeFlareGpuTexture(type+9));
+                int previousProgram=0;
+                const bool directX=storylandDx::active();
+                const bool shaderReady=directX?storylandDx::beginPs2Clouds():
+                    storylandPs2BeginCloudProgram(nativePs2CloudProgram,previousProgram);
+                if(shaderReady) {
+                    glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+                    glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+                    glEnable(GL_TEXTURE_2D);glEnable(GL_BLEND);
+                    for(size_t first=0;first<clouds.count;) {
+                        const auto& initial=clouds.sprites[first];
+                        size_t end=first+1;
+                        while(end<clouds.count&&clouds.sprites[end].texture==initial.texture&&
+                            clouds.sprites[end].additive==initial.additive)++end;
+                        const GLuint texture=textures[initial.texture];
+                        if(texture) {
+                            glBindTexture(GL_TEXTURE_2D,texture);
+                            glBlendFunc(initial.additive?GL_ONE:GL_SRC_ALPHA,
+                                initial.additive?GL_ONE:GL_ONE_MINUS_SRC_ALPHA);
+                            glBegin(GL_QUADS);
+                            for(size_t index=first;index<end;++index) {
+                                for(const auto& vertex:clouds.sprites[index].vertices) {
+                                    glColor4ub(vertex.color[0],vertex.color[1],vertex.color[2],vertex.color[3]);
+                                    glTexCoord2f(vertex.u,vertex.v);glVertex2f(vertex.x,vertex.y);
+                                }
+                            }
+                            glEnd();
+                        }
+                        first=end;
+                    }
+                    if(directX)storylandDx::endPs2Clouds();
+                    else storylandPs2EndCloudProgram(previousProgram);
+                    glDisable(GL_TEXTURE_2D);glPopMatrix();
+                    glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+                }
+            }
+        }
+        glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+        glDisable(GL_TEXTURE_2D);glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        drawVcsPs2SkyQuads(storylandVcsPs2HorizonFade(nativePs2Horizon,nativePs2Top,nativePs2Bottom));
+        glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+    }
+
     if (currentGame == StorylandSkyGame::Lcs || currentGame == StorylandSkyGame::Manhunt2) {
         drawCloudBands(radius * 0.90f, currentState);
     }
 
-    if(!(currentGame==StorylandSkyGame::Vcs&&hasNativeTimecycle()&&!pspLighting)) {
+    if(!(currentGame==StorylandSkyGame::Vcs&&hasNativeTimecycle()&&
+        (!pspLighting||!sanAndreasStyle))) {
+    glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     StorylandSkyColor sunCorona = currentState.sunCorona;
     sunCorona.a = clampValue(currentState.sunCorona.a, 0.0f, 1.0f) * 0.62f;
@@ -1476,7 +2144,10 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
             if(!texture)continue;
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D,texture);
-            glColor4f(ghost.color[0],ghost.color[1],ghost.color[2],ghost.alpha);
+            StorylandSkyColor flareColor{ghost.color[0],ghost.color[1],ghost.color[2],ghost.alpha};
+            if (halloween && currentGame != StorylandSkyGame::Manhunt2)
+                flareColor = StorylandSeasonalSky::MatchHalloweenHue(flareColor, currentState.sunCorona);
+            setColor(flareColor);
             const float x0=ghost.x-ghost.size,y0=ghost.y-ghost.size;
             const float x1=ghost.x+ghost.size,y1=ghost.y+ghost.size;
             glBegin(GL_QUADS);
@@ -1501,8 +2172,9 @@ void StorylandSky::drawBackground(const StorylandSkyRotation& viewRotation, floa
 }
 
 void StorylandSky::drawNativeSunCoronas(bool clearLine,uint32_t milliseconds,float nativeTimeStep,
-    bool interior) const {
-    if(!enabled||currentGame!=StorylandSkyGame::Vcs||!hasNativeTimecycle()||pspLighting)return;
+    bool interior,float nativeFieldOfView) const {
+    if(!enabled||currentGame!=StorylandSkyGame::Vcs||!hasNativeTimecycle()||
+        (pspLighting&&sanAndreasStyle))return;
     std::array<float,16> view{},projection{};
     glGetFloatv(GL_MODELVIEW_MATRIX,view.data());
     glGetFloatv(GL_PROJECTION_MATRIX,projection.data());
@@ -1514,13 +2186,109 @@ void StorylandSky::drawNativeSunCoronas(bool clearLine,uint32_t milliseconds,flo
             uint8_t(std::clamp(color.g*255.0f,0.0f,255.0f)),
             uint8_t(std::clamp(color.b*255.0f,0.0f,255.0f))};
     };
+    if(pspLighting) {
+        if(!nativeSunInitialized||milliseconds<nativeSunMilliseconds) {
+            nativePspSunState={};
+            nativePspSunBlocked=false;
+            nativeSunInitialized=false;
+        }
+        if(!nativeSunInitialized||milliseconds!=nativeSunMilliseconds) {
+            auto core=byteColor(currentState.sunCore),corona=byteColor(currentState.sunCorona);
+            float sunSize=currentState.nativeSunSize,spriteSize=currentState.spriteSize;
+            if(!halloween&&!christmas&&currentState.lightningIntensity==0) {
+                const auto& timecycle=activeNativeTimecycle();
+                const auto clock=storylandClockParts(currentHour);
+                const unsigned nextHour=(clock.hour+1u)%24u;
+                const std::array<const StorylandNativeTimecycleRow*,4> rows{
+                    &timecycle.row(clock.hour,nativeWeatherPrevious),
+                    &timecycle.row(clock.hour,nativeWeatherIndex),
+                    &timecycle.row(nextHour,nativeWeatherPrevious),
+                    &timecycle.row(nextHour,nativeWeatherIndex)};
+                const auto nativeColor=[&](std::array<uint8_t,3> StorylandNativeTimecycleRow::* member) {
+                    std::array<uint8_t,3> color{};
+                    for(size_t channel=0;channel<color.size();++channel) {
+                        const std::array<uint8_t,4> corners{(rows[0]->*member)[channel],
+                            (rows[1]->*member)[channel],(rows[2]->*member)[channel],
+                            (rows[3]->*member)[channel]};
+                        color[channel]=storylandVcsPspSkyByte(corners,currentHour,nativeWeatherBlend);
+                    }
+                    return color;
+                };
+                const auto nativeSize=[&](float StorylandNativeTimecycleRow::* member) {
+                    std::array<uint8_t,4> corners{};
+                    for(size_t index=0;index<corners.size();++index)
+                        corners[index]=uint8_t(std::clamp(int(std::lround((rows[index]->*member)*10.0f)),0,255));
+                    return storylandVcsPspTimecycleValue(corners,currentHour,nativeWeatherBlend)/10.0f;
+                };
+                core=nativeColor(&StorylandNativeTimecycleRow::sunCore);
+                corona=nativeColor(&StorylandNativeTimecycleRow::sunCorona);
+                sunSize=nativeSize(&StorylandNativeTimecycleRow::sunSize);
+                spriteSize=nativeSize(&StorylandNativeTimecycleRow::spriteSize);
+            }
+            size_t count=0;
+            const auto registrations=storylandVcsPspSunRegistrations(
+                {currentState.sunDirectionX,currentState.sunDirectionY,currentState.sunDirectionZ},
+                camera,core,corona,sunSize,spriteSize,extraColourWeight!=0,interior,false,
+                nativePspSkyRandomState,count);
+            storylandVcsPspUpdateSun(nativePspSunState,registrations,count,camera,
+                clearLine&&!nativePspSunBlocked,nativeTimeStep);
+            nativePspSunBlocked=nativePspPendingSunBlocked;
+            nativeSunMilliseconds=milliseconds;
+            nativeSunInitialized=true;
+        }
+        for(size_t index=0;index<nativePspSunState.registrations.size();++index) {
+            const auto point=storylandVcsPspProjectSun(nativePspSunState.registrations[index].position,
+                view.data(),projection.data(),nativeFieldOfView);
+            storylandVcsPspObserveSun(nativePspSunState,index,point);
+        }
+        size_t spriteCount=0;
+        const auto sprites=storylandVcsPspSunSprites(nativePspSunState.registrations,
+            nativePspSunState.registrations.size(),nativePspSunState.alpha,view.data(),projection.data(),
+            spriteCount,nativeWeatherPrevious==3u?1.0f:0.0f,nativeFieldOfView);
+        if(!spriteCount)return;
+        glPushAttrib(GL_ENABLE_BIT|GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_CURRENT_BIT|
+            GL_TEXTURE_BIT|GL_TRANSFORM_BIT);
+        glDisable(GL_LIGHTING);glDisable(GL_FOG);glDisable(GL_ALPHA_TEST);glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);glDepthMask(GL_FALSE);glDepthFunc(GL_LEQUAL);
+        glMatrixMode(GL_TEXTURE);glPushMatrix();glLoadIdentity();
+        glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);glPushMatrix();glLoadIdentity();
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+        for(size_t index=0;index<spriteCount;++index) {
+            const auto& sprite=sprites[index];
+            const GLuint texture=GLuint(nativeFlareGpuTexture(sprite.texture));
+            if(!texture)continue;
+            if(sprite.depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
+            glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
+            StorylandSkyColor color{sprite.color[0],sprite.color[1],sprite.color[2],1.0f};
+            if(halloween)color=StorylandSeasonalSky::MatchHalloweenHue(color,currentState.sunCorona);
+            setColor(color);
+            glBegin(GL_QUADS);
+            for(const auto& vertex:sprite.vertices) {
+                glTexCoord2f(vertex.u,vertex.v);
+                glVertex3f(vertex.x,vertex.y,sprite.depth);
+            }
+            glEnd();
+        }
+        glPopMatrix();glMatrixMode(GL_PROJECTION);glPopMatrix();
+        glMatrixMode(GL_TEXTURE);glPopMatrix();glMatrixMode(GL_MODELVIEW);
+        glPopAttrib();
+        return;
+    }
     size_t registrationCount=0;
+    auto nativeCore=byteColor(currentState.sunCore);
+    auto nativeCorona=byteColor(currentState.sunCorona);
+    if(ps2Lighting&&!halloween&&!christmas&&currentState.lightningIntensity==0) {
+        nativeCore=nativePs2SkyColor(&StorylandNativeTimecycleRow::sunCore);
+        nativeCorona=nativePs2SkyColor(&StorylandNativeTimecycleRow::sunCorona);
+    }
     const auto registrations=storylandVcsSunRegistrations(
         {currentState.sunDirectionX,currentState.sunDirectionY,currentState.sunDirectionZ},camera,
-        byteColor(currentState.sunCore),byteColor(currentState.sunCorona),currentState.nativeSunSize,
+        nativeCore,nativeCorona,currentState.nativeSunSize,
         currentState.spriteSize,extraColourWeight!=0,interior,false,registrationCount);
     if(!nativeSunInitialized||milliseconds<nativeSunMilliseconds) {
         nativeSunAlpha={};nativeSunRegistrations={};nativeSunInitialized=false;
+        nativePs2SunBlocked=false;
     }
     for(size_t index=0;index<registrationCount;++index)nativeSunRegistrations[index]=registrations[index];
     if(!nativeSunInitialized||milliseconds!=nativeSunMilliseconds) {
@@ -1530,13 +2298,15 @@ void StorylandSky::drawNativeSunCoronas(bool clearLine,uint32_t milliseconds,flo
             const bool visible=index<registrationCount&&
                 storylandProjectCorona(registrations[index].position,view.data(),projection.data(),projected,
                     registrations[index].range,registrations[index].pullAway)&&projected.onScreen&&
-                (!registrations[index].checkObstacles||clearLine);
+                (!registrations[index].checkObstacles||
+                    (clearLine&&(!ps2Lighting||!nativePs2SunBlocked)));
             const float target=visible?255.0f:0.0f;
             if(nativeSunAlpha[index]<target)
                 nativeSunAlpha[index]=uint8_t(std::min(target,float(nativeSunAlpha[index])+change));
             else if(nativeSunAlpha[index]>target)
                 nativeSunAlpha[index]=uint8_t(std::max(target,float(nativeSunAlpha[index])-change));
         }
+        if(ps2Lighting)nativePs2SunBlocked=nativePs2PendingSunBlocked;
         nativeSunMilliseconds=milliseconds;nativeSunInitialized=true;
     }
     size_t spriteCount=0;
@@ -1557,7 +2327,10 @@ void StorylandSky::drawNativeSunCoronas(bool clearLine,uint32_t milliseconds,flo
         if(!texture)continue;
         if(sprite.depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
         glEnable(GL_TEXTURE_2D);glBindTexture(GL_TEXTURE_2D,texture);
-        glColor4f(sprite.color[0],sprite.color[1],sprite.color[2],1);
+        StorylandSkyColor flareColor{sprite.color[0],sprite.color[1],sprite.color[2],1.0f};
+        if (halloween)
+            flareColor = StorylandSeasonalSky::MatchHalloweenHue(flareColor, currentState.sunCorona);
+        setColor(flareColor);
         const float cosine=std::cos(sprite.rotation),sine=std::sin(sprite.rotation);
         glBegin(GL_QUADS);
         for(const auto& corner:std::array<std::array<float,2>,4>{{{-1,-1},{1,-1},{1,1},{-1,1}}}) {
@@ -1573,8 +2346,8 @@ void StorylandSky::drawNativeSunCoronas(bool clearLine,uint32_t milliseconds,flo
     glPopAttrib();
 }
 
-void StorylandSky::drawWeatherOverlay() const {
-    if(!enabled || (currentState.rainIntensity<=0.0f && currentState.snowIntensity<=0.0f &&
+void StorylandSky::drawWeatherOverlay(bool drawSnow, bool drawRain) const {
+    if(!enabled || ((!drawRain||currentState.rainIntensity<=0.0f) && (!drawSnow||currentState.snowIntensity<=0.0f) &&
        currentState.lightningIntensity<=0.0f)) return;
     glPushAttrib(GL_ENABLE_BIT|GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|
         GL_CURRENT_BIT|GL_LIGHTING_BIT|GL_TEXTURE_BIT|GL_TRANSFORM_BIT);
@@ -1591,7 +2364,7 @@ void StorylandSky::drawWeatherOverlay() const {
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
-    if(currentState.rainIntensity>0.0f) {
+    if(drawRain && currentState.rainIntensity>0.0f) {
         glLineWidth(1.0f);
         glBegin(GL_LINES);
         for(unsigned drop=0;drop<240;++drop) {
@@ -1607,7 +2380,7 @@ void StorylandSky::drawWeatherOverlay() const {
         }
         glEnd();
     }
-    if (currentState.snowIntensity > 0.0f) {
+    if (drawSnow && currentState.snowIntensity > 0.0f) {
         glPointSize(2.0f);
         glColor4f(0.90f,0.94f,1.0f,0.65f);
         glBegin(GL_POINTS);

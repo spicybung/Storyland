@@ -1,4 +1,5 @@
 #include "src/platform/android/storyland_android_gl.h"
+#include "src/storyland/storyland_editor_visibility.h"
 #include <GLES3/gl3.h>
 #include <SDL.h>
 #include <jni.h>
@@ -12,9 +13,18 @@
 #include "imgui_impl_sdl2.h"
 #include "src/platform/android/storyland_android_movie.h"
 #include "src/storyland/storyland_opening_movies.h"
+#include "src/storyland/storyland_credits_visuals.h"
 #include "src/storyland/storyland_game_files.h"
+#include "src/storyland/storyland_display_settings.h"
+#include "src/storyland/storyland_no_water.h"
+#include "src/storyland/storyland_lava_fire.h"
+#include "src/storyland/storyland_user_directories.h"
 #include "src/platform/android/storyland_android_resources.h"
+#include "src/storyland/storyland_lcs_extended_features.h"
 #include "src/platform/android/storyland_android_layout.h"
+#include "src/platform/android/storyland_android_workspace.h"
+#include "src/platform/android/storyland_android_live_viewport.h"
+#include "src/platform/android/storyland_android_dive_controls.h"
 #include "src/platform/android/storyland_android_presentation.h"
 #include <fstream>
 #include "src/platform/linux/storyland_linux_audio.h"
@@ -22,11 +32,24 @@
 #include "src/platform/linux/storyland_linux_renderer.h"
 #include "src/platform/linux/storyland_loading_presentation.h"
 #include "src/graphics/storyland_game_menu.h"
-#include "src/re/reVCS/frontend/storyland_vcs_loading_chapter.h"
+#include "src/platform/linux/storyland_portable_psp_frontend.h"
+#include "src/re/reVCS/frontend/LoadingChapter.h"
 #include "src/graphics/storyland_mesh_effects_ui.h"
 #include "src/graphics/storyland_frontend_widgets.h"
 #include "src/graphics/storyland_play_options_ui.h"
+#include "src/graphics/storyland_psychic_options_ui.h"
+#include "src/graphics/storyland_cheat_ui.h"
+#include "src/graphics/storyland_test_object_editor_ui.h"
+#include "src/graphics/storyland_scene_bookmarks_ui.h"
+#include "src/graphics/storyland_debug_log_ui.h"
+#include "src/storyland/storyland_scm_debugger_ui.h"
+#include "src/ps2/storyland_ps2_experimental_ui.h"
+#define STORYLAND_PSP_DISPLAY_OPENGL 1
+#include "src/psp/storyland_psp_experimental_ui.h"
+#include "src/graphics/storyland_graphics_quality_ui.h"
 #include "src/platform/linux/storyland_linux_session.h"
+#include "src/platform/linux/storyland_world_outliner.h"
+#include "src/platform/linux/storyland_live_runtime_inspector.h"
 #include "src/storyland/storyland_play_test_weapons.h"
 #include "src/storyland/storyland_pc_input.h"
 #include "src/storyland/storyland_bike_controls.h"
@@ -39,6 +62,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <thread>
 
 namespace {
 std::mutex requestMutex;
@@ -91,6 +115,19 @@ std::string programMusicError() {
     env->DeleteLocalRef(activity);
     return result;
 }
+float programMusicPulse() {
+    auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) return 0;
+    float result = 0;
+    jclass type = env->GetObjectClass(activity);
+    jmethodID method = env->GetMethodID(type,"getProgramMusicPulse","()F");
+    if (method) result = env->CallFloatMethod(activity,method);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); result = 0; }
+    env->DeleteLocalRef(type);
+    env->DeleteLocalRef(activity);
+    return std::isfinite(result) ? std::clamp(result,0.f,1.f) : 0.f;
+}
 void chooseResource(int token) {
     auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
     jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
@@ -130,7 +167,7 @@ movieFiles(const std::filesystem::path &root) {
     auto extension = iterator->path().extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return char(std::tolower(c)); });
-    if (extension == ".pss")
+    if (extension == ".pss" || extension == ".pmf")
       result.push_back(iterator->path());
     if (result.size() >= 256)
       break;
@@ -173,6 +210,7 @@ struct LoadResult {
 struct Finger {
   float x = 0, y = 0, startX = 0, startY = 0;
   int action = -1;
+  float sampledX = 0, sampledY = 0;
 };
 struct Button {
   const char *label;
@@ -181,20 +219,36 @@ struct Button {
 const Button buttons[] = {{"Aim", .73f, .58f},  {"Fire", .88f, .58f},
                           {"Jump", .73f, .75f}, {"Enter", .88f, .75f},
                           {"Run", .58f, .88f},  {"Reload", .88f, .91f},
-                          {"Radio", .58f, .58f}, {"Horn", .58f, .75f}};
-constexpr int RadioAction = 6, HornAction = 7, ButtonCount = 8;
-int actionAt(float x, float y, bool driving) {
-  for (int i = 0; i < (driving ? ButtonCount : RadioAction); ++i)
+                          {"Radio", .58f, .58f}, {"Horn", .58f, .75f},
+                          {"Dive", .43f, .58f}, {"Surface", .43f, .75f},
+                          {"Radio -", .43f, .58f}, {"Far", .43f, .58f},
+                          {"Near", .43f, .75f}, {"Action", .58f, .58f}};
+constexpr int RadioAction=6,HornAction=7,DiveAction=8,SurfaceAction=9,PreviousRadioAction=10;
+constexpr int PowerFarAction=11,PowerNearAction=12,PowerCycleAction=13,ButtonCount=14;
+bool powerButtonAvailable(int action, StorylandPsychicMode mode) {
+  if(action==PowerCycleAction)return mode==StorylandPsychicMode::Akira;
+  return mode==StorylandPsychicMode::Telekinesis||mode==StorylandPsychicMode::Akira;
+}
+int actionAt(float x, float y, bool driving, bool diveAvailable, bool diving, bool carouselEnabled,
+    StorylandPsychicMode psychicMode) {
+  for (int i=0;i<ButtonCount;++i) {
+    if((i==RadioAction||i==HornAction||i==PreviousRadioAction)&&!driving)continue;
+    if(i==PreviousRadioAction&&!carouselEnabled)continue;
+    if(i==DiveAction&&!diveAvailable)continue;
+    if(i==SurfaceAction&&(!diveAvailable||!diving))continue;
+    if(i>=PowerFarAction&&(driving||diveAvailable||!powerButtonAvailable(i,psychicMode)))continue;
     if (std::fabs(x - buttons[i].x) < .065f &&
         std::fabs(y - buttons[i].y) < .065f)
       return i;
+  }
   return -1;
 }
-void controls(const std::map<SDL_FingerID, Finger> &fingers,
+void controls(std::map<SDL_FingerID, Finger> &fingers,
               StorylandPlayTestInput &input,
-              StorylandPlayTestCameraInput &camera, bool *held) {
-  for (const auto &entry : fingers) {
-    const auto &finger = entry.second;
+              StorylandPlayTestCameraInput &camera, bool *held, bool psychicLook,
+              const StorylandAndroidLayout& layout) {
+  for (auto &entry : fingers) {
+    auto &finger = entry.second;
     if (finger.action >= 0) {
       held[finger.action] = true;
       continue;
@@ -209,19 +263,24 @@ void controls(const std::map<SDL_FingerID, Finger> &fingers,
       input.right = dx > .1f;
       input.forward = dy > .1f;
       input.backward = dy < -.1f;
+    } else if(psychicLook) {
+      camera.yawDelta-=(finger.x-finger.sampledX)*layout.size.x*.16f;
+      camera.pitchDelta+=(finger.y-finger.sampledY)*layout.size.y*.16f;
     } else {
       camera.left = dx < -.15f;
       camera.right = dx > .15f;
       camera.up = dy > .15f;
       camera.down = dy < -.15f;
     }
+    finger.sampledX=finger.x;finger.sampledY=finger.y;
   }
   input.running = true;
   input.sprinting = held[4];
   input.handbrake = held[2];
 }
 void drawControls(const std::map<SDL_FingerID, Finger> &fingers, const StorylandAndroidLayout& layout,
-                  bool driving, bool siren) {
+                  bool driving, bool siren, bool diveAvailable, bool diving, bool carouselEnabled,
+                  StorylandPsychicMode psychicMode, StorylandPsychicAction psychicAction, bool holding) {
   auto *draw = ImGui::GetForegroundDrawList();
   const auto size = layout.size;
   const auto origin = layout.origin;
@@ -234,12 +293,23 @@ void drawControls(const std::map<SDL_FingerID, Finger> &fingers, const Storyland
         entry.second.startY > .4f)
       draw->AddCircleFilled({origin.x+entry.second.x * size.x, origin.y+entry.second.y * size.y},
                             radius * .3f, IM_COL32(240, 90, 160, 200));
-  for (int index = 0; index < (driving ? ButtonCount : RadioAction); ++index) {
+  for (int index=0;index<ButtonCount;++index) {
+    if((index==RadioAction||index==HornAction||index==PreviousRadioAction)&&!driving)continue;
+    if(index==PreviousRadioAction&&!carouselEnabled)continue;
+    if(index==DiveAction&&!diveAvailable)continue;
+    if(index==SurfaceAction&&(!diveAvailable||!diving))continue;
+    if(index>=PowerFarAction&&(driving||diveAvailable||!powerButtonAvailable(index,psychicMode)))continue;
     const auto& button = buttons[index];
     ImVec2 center{origin.x+size.x * button.x, origin.y+size.y * button.y};
     draw->AddCircleFilled(center, size.y * .06f, IM_COL32(70, 20, 50, 180));
     draw->AddCircle(center, size.y * .06f, IM_COL32(240, 90, 160, 180), 32, 2);
-    const char* label = driving && index == 2 ? "Brake" : driving && index == 3 ? "Exit" :
+    const bool dropping=holding&&(psychicMode==StorylandPsychicMode::Telekinesis||
+        (psychicMode==StorylandPsychicMode::Akira&&psychicAction==StorylandPsychicAction::Lift));
+    const char* powerAction=dropping?"Drop":psychicMode==StorylandPsychicMode::Pyrokinesis?"Ignite":
+        psychicMode==StorylandPsychicMode::Telekinesis?"Lift":
+        psychicAction==StorylandPsychicAction::BloodBurst?"Burst":storylandPsychicActionName(psychicAction);
+    const char* label = !driving&&index==1&&psychicMode!=StorylandPsychicMode::None?powerAction:
+        driving && index == 2 ? "Brake" : driving && index == 3 ? "Exit" :
         siren && index == HornAction ? "Siren" : button.label;
     const auto text = ImGui::CalcTextSize(label);
     draw->AddText({center.x - text.x * .5f, center.y - text.y * .5f},
@@ -247,6 +317,26 @@ void drawControls(const std::map<SDL_FingerID, Finger> &fingers, const Storyland
   }
 }
 } // namespace
+extern "C" JNIEXPORT jfloat JNICALL
+Java_org_reignsstudio_storyland_StorylandProgramMusic_nativeCreditsMusicPulse(
+    JNIEnv* env,jclass,jbyteArray pcm,jint sampleRate,jint channels,jint bitsPerSample,
+    jint playbackMilliseconds) {
+    if (!pcm || sampleRate < 8000 || sampleRate > 192000 || channels < 1 || channels > 2 ||
+        (bitsPerSample != 8 && bitsPerSample != 16) ||
+        playbackMilliseconds < 0 || playbackMilliseconds > 220) return 0;
+    const size_t frameBytes = size_t(channels)*size_t(bitsPerSample/8);
+    const size_t byteCount = size_t(env->GetArrayLength(pcm));
+    const size_t maximumFrames = size_t(sampleRate)*220u/1000u+1u;
+    if (!byteCount || byteCount%frameBytes || byteCount > maximumFrames*frameBytes) return 0;
+    jbyte* samples = env->GetByteArrayElements(pcm,nullptr);
+    if (!samples) return 0;
+    const StorylandCreditsPcmView view{reinterpret_cast<const uint8_t*>(samples),byteCount,
+        uint32_t(sampleRate),uint16_t(channels),uint16_t(bitsPerSample)};
+    const float pulse = storylandCreditsMusicPulse(view,uint32_t(playbackMilliseconds),false);
+    env->ReleaseByteArrayElements(pcm,samples,JNI_ABORT);
+    return pulse;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_org_reignsstudio_storyland_StorylandActivity_openGame(JNIEnv *env, jclass,
                                                            jstring path) {
@@ -292,17 +382,22 @@ int main(int argc, char **argv) {
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+  SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-  SDL_Window *window = SDL_CreateWindow(
-      "Storyland", 0, 0, 1280, 720,
-      SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
-  if (!window) {
-    SDL_Quit();
-    return 1;
+  const auto createWindow=[]() {
+    return SDL_CreateWindow("Storyland", 0, 0, 1280, 720,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI);
+  };
+  SDL_Window *window=createWindow();
+  SDL_GLContext gl=window?SDL_GL_CreateContext(window):nullptr;
+  if(!gl) {
+    if(window)SDL_DestroyWindow(window);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);
+    window=createWindow();
+    gl=window?SDL_GL_CreateContext(window):nullptr;
   }
-  SDL_GLContext gl = SDL_GL_CreateContext(window);
   if (!gl) {
-    SDL_DestroyWindow(window);
+    if(window)SDL_DestroyWindow(window);
     SDL_Quit();
     return 1;
   }
@@ -352,10 +447,37 @@ int main(int argc, char **argv) {
     int selected=int(StorylandAudioMode::Ps2);
     if(saved>>selected)audio.setMode(storylandAudioModeFromInt(selected));
   }
+  const auto displayRoot=audioModePath.parent_path();
+  audio.setUserTracksRoot(displayRoot);
+  StorylandDisplaySettings displaySettings;
+  StorylandPsychicControls psychicControls;
+  if(!displayRoot.empty()) {
+    std::string displayError;
+    if(!displaySettings.load(storylandGameUserDirectory(displayRoot,true),displayError))
+      SDL_Log("Display settings: %s",displayError.c_str());
+    renderer.aspectRatio=displaySettings.aspectRatio;
+    renderer.graphicsQuality=displaySettings.graphicsQuality;
+    renderer.trails=displaySettings.trails;
+    renderer.showWater=displaySettings.showWater;
+  }
+  int displayGame=-1;
+  bool presentationDirty=true, presentationSynchronized=false;
+  StorylandPlayFrameMode presentationMode=StorylandPlayFrameMode::Fps60;
+  bool presentationUnlimited=false;
+  int presentationDisplay=-1;
+  StorylandSimulationCadence simulationCadence;
+  StorylandPlayFrameMode simulationMode=displaySettings.frameMode;
+  bool pendingJump=false, pendingInteract=false, pendingReload=false;
+  bool pendingAim=false, pendingFire=false, pendingCameraCentre=false;
+  bool pendingDive=false,pendingSurface=false;
+  float pendingYaw=0,pendingPitch=0;
+  bool powerMouseAim=false,powerMouseFire=false;
+  float powerMouseYaw=0,powerMousePitch=0,powerMouseWheel=0;
   StorylandAndroidMovie movie;
   StorylandOpeningMovies<StorylandMoviePlayer> openingSequence;
   StorylandOpeningMovieSkipInput openingSkipInput;
   StorylandAndroidResources resources;
+  StorylandAndroidLiveViewport liveViewport;
   StorylandAndroidPresentation studio;
   studio.showIntro(uint32_t(SDL_GetPerformanceCounter()));
   int programTrack=0;
@@ -366,6 +488,17 @@ int main(int argc, char **argv) {
   StorylandCoopPanel coopPanel;
   StorylandPortableChat coopChat;
   bool quit = false, panels = true, background = false, previous[ButtonCount]{};
+  const auto stopPlayForViewer = [&](bool frontendPending) {
+    const bool wasPlayGame=(session->active()&&session->isPlayingGame())||frontendPending;
+    const int nextShader=storylandShaderAfterPlayStop(renderer.shaderProfile(),wasPlayGame,session->vcs());
+    audio.stop();
+    session->stopGame();
+    if(wasPlayGame&&session->loaded()&&renderer.shaderProfile()!=nextShader) {
+      std::string shaderError;
+      if(!renderer.setShaderProfile(nextShader,shaderError))
+        error="Could not apply the PS2 graphics style: "+shaderError;
+    }
+  };
   StorylandPcKeyPress weaponSwitch, cameraCentre;
   StorylandVehicleSirenControls sirenControls;
   renderer.helpBindings.keyboard=false;
@@ -410,7 +543,7 @@ int main(int argc, char **argv) {
     error.clear();
     try {
       audio.setEnabled(false);
-      loadingPresentation.start(session->gameRoot(),session->vcs());
+      loadingPresentation.start(session->gameRoot(),session->vcs(),renderer.pcShaderEnabled());
       if (game ? session->startGame(error) : session->startTest(error)) {
         refreshLoadingChapter();
         loadingPresentation.ready();
@@ -422,7 +555,7 @@ int main(int argc, char **argv) {
         panels=true;
       }
     } catch (const std::bad_alloc &) {
-      error = "Storyland failed to allocate enough memory. Play was stopped.";
+      error = "Storyland ran out of memory and stopped the game.";
       loadingPresentation.cancel();
       session->stopGame();
       panels=true;
@@ -505,6 +638,8 @@ int main(int argc, char **argv) {
       }
     }
     const auto resolveRetail = [&](std::string wanted) {
+      if (session->archive.isPsp())
+        return session->archive.resolveGameFile(wanted, storylandFindPspOpeningMovie(session->gameRoot(), wanted));
       const auto retailName = wanted;
       std::transform(wanted.begin(), wanted.end(), wanted.begin(),
           [](unsigned char value) { return char(std::tolower(value)); });
@@ -519,7 +654,9 @@ int main(int argc, char **argv) {
     };
     openingSequence.begin(storylandResolveOpeningMovies(session->vcs(), pal,
         storylandPcShaderProfile(renderer.shaderProfile()), resolveRetail,
-        bundledOpeningMovie, !session->archive.isPsp()));
+        bundledOpeningMovie, !session->archive.isPsp(),!session->vcs()&&session->archive.isPsp()?
+            storylandLcsPspLegalCard(session->gameRoot(),pal,std::filesystem::path(session->missionGxt.sourcePath()).stem().string()):
+            std::filesystem::path{}));
     startAfterMovie = movieVisible = openingSequence.active();
     moviePaused = false;
     session->paused = true;
@@ -534,13 +671,33 @@ int main(int argc, char **argv) {
   auto inputLayout=storylandAndroidLayout({float(width),float(height)},initialDensity,uiZoom,{0,0,0,0});
   auto previousTime = std::chrono::steady_clock::now();
   const auto startedAt = previousTime;
+  double nextPresentation=0;
   int workspacePage = 0;
+  int requestedWorkspacePage = -1;
+  bool playGameDebugOnly = false;
+  bool lcsPreferencesInitialized = false;
+  bool lcsRadioPreference = false;
+  bool lcsCrouchPreference = false;
   const auto saveDirectory=audioModePath.parent_path();
   const auto menuServices = [&]() {
     StorylandGameMenuServices services;
     services.artwork=renderer.frontendAssets();
-    services.loaded=session->loaded();
+    services.loaded=session->hasGameData();
     services.active=session->active()&&session->isPlayingGame();
+    const auto* mapAssets=renderer.frontendAssets();
+    if (session->active() && (session->vcs() || session->archive.isPsp() || session->runtime.extendedAndSaFeatures) &&
+        mapAssets && mapAssets->radarGrid > 0 && mapAssets->radarTileSize > 0 &&
+        !mapAssets->radarTiles.empty()) {
+      services.setMapActive=[&](bool active) { session->runtime.pauseMap=active; };
+      services.updateMap=[&]() {
+        const auto* hud=renderer.frontendAssets();
+        if (!hud || hud->radarGrid <= 0 || hud->radarTileSize <= 0) return;
+        storylandGameMenuUpdateMap(session->runtime.pauseMapZoom,session->runtime.pauseMapPanX,
+            session->runtime.pauseMapPanY,session->runtime.mapCollectibleLayer,
+            session->runtime.pauseMapWaypoint,hud->radarWorldMinimum,hud->radarTileSize*hud->radarGrid,
+            session->environment.invertedMap);
+      };
+    }
     services.vcsVisualGlow=services.loaded&&session->vcs();
     services.title=session->vcs()?"Grand Theft Auto: Vice City Stories":"Grand Theft Auto: Liberty City Stories";
     services.canSave=session->canSaveGame(&services.saveRestriction);
@@ -548,6 +705,12 @@ int main(int argc, char **argv) {
     services.newGame=[&](std::string& failure) {
       const bool started=startPlay(true);
       failure=error;
+      if(started) {
+        storylandSetNoWater(session->archive.nativeWorld(),session->runtime,session->active()&&displaySettings.noWater);
+        session->runtime.hud=displaySettings.showHud;
+        session->runtime.missionRoutesEnabled=displaySettings.missionRoutes;
+        session->environment.missionAudioSubtitleEnabled=displaySettings.subtitles;
+      }
       if(!started)gameMenu.showMain();
       return started;
     };
@@ -568,7 +731,16 @@ int main(int argc, char **argv) {
       panels=false;
       fingers.clear();
     };
-    services.quit=[&]() {quit=true;};
+    services.exitGame=[&]() {
+      const bool frontendPending=!session->active()&&session->loaded();
+      gameMenu.close();
+      stopPlayForViewer(frontendPending);
+      panels=true;
+      workspacePage=0;
+      playGameDebugOnly=false;
+      fingers.clear();
+      ImGui::SetWindowFocus(nullptr);
+    };
     services.debug=[&]() {
       gameMenu.close();
       panels=true;
@@ -580,12 +752,15 @@ int main(int argc, char **argv) {
     services.loadGame=[&](int slot,std::string& failure) {
       audio.stop();
       audio.setEnabled(false);
-      loadingPresentation.start(session->gameRoot(),session->vcs());
+      loadingPresentation.start(session->gameRoot(),session->vcs(),renderer.pcShaderEnabled());
       if(!session->loadGameSlot(saveDirectory,slot,failure)) {
         loadingPresentation.cancel();
         audio.setEnabled(true);
         return false;
       }
+      session->runtime.hud=displaySettings.showHud;
+      session->environment.missionAudioSubtitleEnabled=displaySettings.subtitles;
+      storylandSetNoWater(session->archive.nativeWorld(),session->runtime,displaySettings.noWater);
       refreshLoadingChapter();
       loadingPresentation.ready();
       panels=false;
@@ -602,34 +777,239 @@ int main(int argc, char **argv) {
       session->environment.saveMenuRequested=false;
       session->environment.saveGameFinished=true;
     };
-    services.drawSettings=[&]() {
-      storylandFrontendText(renderer.frontendAssets(),"Game settings are available in the Storyland workspace.");
-      if(storylandFrontendButton(renderer.frontendAssets(),"Open settings",ImVec2(-1,36))) {
-        gameMenu.close();
-        panels=true;
-        workspacePage=3;
-        session->paused=session->active();
-        fingers.clear();
-      }
+    services.retailSettings.sections=storylandPortableSettingsSections(
+      std::vector<std::string>(StorylandPortableShaderNames.begin(),StorylandPortableShaderNames.end()),true);
+    services.retailSettings.sourcePaths={session->gameRoot(),std::filesystem::path(session->archive.sourcePath())};
+    services.retailSettings.inputEnabled=!coopPanel.open&&!coopChat.open&&
+      !loadingPresentation.active()&&!openingSkipInput.blocksMenu();
+    const auto retailSettingValue=[&](const StorylandFrontendElement& element) {
+      const auto& hook=element.hook;
+      if(hook=="HOOK_STORYLAND_AUDIO_STYLE")return int(audio.mode());
+      if(hook=="HOOK_HUD_MODE")return int(displaySettings.showHud);
+      if(hook=="HOOK_SHOW_SUBTITLES")return int(displaySettings.subtitles);
+      if(hook=="HOOK_STORYLAND_MISSION_ROUTES")return int(displaySettings.missionRoutes);
+      if(hook=="HOOK_STORYLAND_SHADER")return storylandShaderSelectionIndex(renderer.shaderProfile());
+      if(hook=="HOOK_STORYLAND_ASPECT_RATIO")return int(displaySettings.aspectRatio);
+      if(hook=="HOOK_TRAILS")return int(displaySettings.trails);
+      if(hook=="HOOK_STORYLAND_FXAA")return int(displaySettings.graphicsQuality.fxaa);
+      if(hook=="HOOK_STORYLAND_ANISOTROPY")return int(displaySettings.graphicsQuality.anisotropic16x);
+      if(hook=="HOOK_STORYLAND_FRAME_MODE")return int(displaySettings.frameMode);
+      if(hook=="HOOK_STORYLAND_FRAME_LIMITER")return int(displaySettings.disableFrameLimiter);
+      return 0;
     };
+    services.retailSettings.value=retailSettingValue;
+    services.retailSettings.action=[&,retailSettingValue](const StorylandFrontendAction& action,
+        const StorylandFrontendElement& element) {
+      int next=0;
+      if(!storylandRetailSettingsNextValue(action,element,retailSettingValue(element),next))return;
+      const auto& hook=element.hook;
+      bool saveDisplay=false;
+      if(hook=="HOOK_STORYLAND_AUDIO_STYLE") {
+        audio.setMode(storylandAudioModeFromInt(next));
+        if(!audioModePath.empty()) {
+          std::ofstream saved(audioModePath,std::ios::trunc);
+          saved<<next<<"\n";
+          saved.close();
+          if(!saved)error="Could not save the audio mode.";
+        }else error="The audio settings directory is unavailable.";
+      }else if(hook=="HOOK_STORYLAND_SHADER") {
+        renderer.setShaderProfile(StorylandPortableShaderProfiles[size_t(next)],error);
+      }else if(hook=="HOOK_HUD_MODE") {
+        displaySettings.showHud=next!=0;
+        session->runtime.hud=displaySettings.showHud;
+        saveDisplay=true;
+      }else if(hook=="HOOK_SHOW_SUBTITLES") {
+        displaySettings.subtitles=next!=0;
+        session->environment.missionAudioSubtitleEnabled=displaySettings.subtitles;
+        saveDisplay=true;
+      }else if(hook=="HOOK_STORYLAND_MISSION_ROUTES") {
+        displaySettings.missionRoutes=next!=0;
+        session->runtime.missionRoutesEnabled=displaySettings.missionRoutes;
+        saveDisplay=true;
+      }else if(hook=="HOOK_STORYLAND_ASPECT_RATIO") {
+        displaySettings.aspectRatio=StorylandAspectRatio(next);
+        renderer.aspectRatio=displaySettings.aspectRatio;
+        saveDisplay=true;
+      }else if(hook=="HOOK_TRAILS") {
+        displaySettings.trails=next!=0;
+        renderer.trails=displaySettings.trails;
+        saveDisplay=true;
+      }else if(hook=="HOOK_STORYLAND_FXAA"||hook=="HOOK_STORYLAND_ANISOTROPY") {
+        if(hook=="HOOK_STORYLAND_FXAA")displaySettings.graphicsQuality.fxaa=next!=0;
+        else displaySettings.graphicsQuality.anisotropic16x=next!=0;
+        renderer.graphicsQuality=displaySettings.graphicsQuality;
+        saveDisplay=true;
+      }else if(hook=="HOOK_STORYLAND_FRAME_MODE") {
+        displaySettings.frameMode=StorylandPlayFrameMode(next);
+        presentationDirty=true;
+        saveDisplay=true;
+      }else if(hook=="HOOK_STORYLAND_FRAME_LIMITER") {
+        displaySettings.disableFrameLimiter=next!=0;
+        presentationDirty=true;
+        saveDisplay=true;
+      }
+      if(saveDisplay)displaySettings.save(
+        storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+    };
+    services.retailSettings.status=[&]() {
+      if(!error.empty())return error;
+      if(displaySettings.graphicsQuality.fxaa&&!renderer.fxaaStatus().empty())return renderer.fxaaStatus();
+      if(displaySettings.graphicsQuality.anisotropic16x&&renderer.maximumAnisotropy()<16.0f) {
+        if(renderer.maximumAnisotropy()<=1.0f)
+          return std::string("Sharper angled textures are not supported on this device.");
+        return std::string("This device supports texture filtering up to ")+
+          std::to_string(int(renderer.maximumAnisotropy()))+"x.";
+      }
+      return std::string{};
+    };
+    services.drawSettings=[&]() {
+      const auto saveDisplay=[&]() {
+        displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+      };
+      if(ImGui::CollapsingHeader("Controller Setup")) {
+        ImGui::TextWrapped("Touch controls, a connected gamepad, and keyboard input are supported.");
+        ImGui::TextWrapped("Use the left stick to move and the right stick to control the camera.");
+      }
+      if(ImGui::CollapsingHeader("Audio Setup")) {
+        int profile=int(audio.mode());
+        if(ImGui::Combo("Audio style",&profile,"PC (Enhanced)\0PS2\0PSP\0")) {
+          audio.setMode(storylandAudioModeFromInt(profile));
+          if(!audioModePath.empty()) {
+            std::ofstream saved(audioModePath,std::ios::trunc);
+            saved<<profile<<"\n";
+            saved.close();
+            if(!saved)error="Could not save the audio mode.";
+          } else error="The audio settings directory is unavailable.";
+        }
+      }
+      if(ImGui::CollapsingHeader("Display Setup",ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool changed=ImGui::Checkbox("HUD",&displaySettings.showHud);
+        changed|=ImGui::Checkbox("Subtitles",&displaySettings.subtitles);
+        changed|=ImGui::Checkbox("Mission Routes",&displaySettings.missionRoutes);
+        if(changed) {
+          session->runtime.hud=displaySettings.showHud;
+          session->runtime.missionRoutesEnabled=displaySettings.missionRoutes;
+          session->environment.missionAudioSubtitleEnabled=displaySettings.subtitles;
+          saveDisplay();
+        }
+        int shader=storylandShaderSelectionIndex(renderer.shaderProfile());
+        if(ImGui::Combo("Shader",&shader,StorylandPortableShaderNames.data(),int(StorylandPortableShaderNames.size())))
+          renderer.setShaderProfile(StorylandPortableShaderProfiles[size_t(shader)],error);
+        int aspect=int(displaySettings.aspectRatio);
+        if(ImGui::Combo("Aspect ratio",&aspect,StorylandAspectRatioNames,5)) {
+          displaySettings.aspectRatio=StorylandAspectRatio(aspect);
+          renderer.aspectRatio=displaySettings.aspectRatio;
+          saveDisplay();
+        }
+        if(ImGui::Checkbox("Motion trails",&displaySettings.trails)) {
+          renderer.trails=displaySettings.trails;
+          saveDisplay();
+        }
+      }
+      if(ImGui::CollapsingHeader("Advanced")) {
+        const char* modes[]={"30 FPS","60 FPS","60 FPS + 120 Hz"};
+        int selected=int(displaySettings.frameMode);
+        if(ImGui::Combo("Frame rate",&selected,modes,3)) {
+          displaySettings.frameMode=StorylandPlayFrameMode(selected);
+          presentationDirty=true;
+          saveDisplay();
+        }
+        if(ImGui::Checkbox("Disable Frame Limiter",&displaySettings.disableFrameLimiter)) {
+          presentationDirty=true;
+          saveDisplay();
+        }
+        if(storylandDrawGraphicsAdvancedOptions(displaySettings.graphicsQuality,
+            renderer.maximumAnisotropy(),renderer.graphicsQualityApplies(),renderer.fxaaStatus())) {
+          renderer.graphicsQuality=displaySettings.graphicsQuality;
+          saveDisplay();
+        }
+      }
+      if(!error.empty())ImGui::TextWrapped("%s",error.c_str());
+    };
+    storylandBindPortablePspMenu(services,*session,audio,displaySettings,
+        storylandGameUserDirectory(displayRoot,session->vcs()),error);
     return services;
   };
   while (!quit) {
+    session->runtime.ragdollEnabled=displaySettings.ragdollEnabled;
+    session->runtime.psychicMode=displaySettings.psychicMode;
+    session->runtime.psychicAction=displaySettings.psychicAction;
+    if (!session->active() || !session->isPlayingGame()) playGameDebugOnly = false;
+    if (!session->loaded()) lcsPreferencesInitialized = false;
+    if (session->loaded() && !session->vcs()) {
+      if (!lcsPreferencesInitialized) {
+        lcsRadioPreference = session->runtime.radioCarouselEnabled;
+        lcsCrouchPreference = session->runtime.extendedLcsCrouch;
+        lcsPreferencesInitialized = true;
+      }
+      const auto effective=storylandLcsExtendedFeatures(session->runtime.extendedAndSaFeatures,
+          lcsRadioPreference,lcsCrouchPreference,session->extendedCrouchAvailable);
+      session->runtime.radioCarouselEnabled = effective.radio;
+      session->runtime.extendedLcsCrouch = effective.crouch;
+    }
+    if(session->loaded()) {
+      const bool noWater=session->active()&&displaySettings.noWater;
+      if(session->archive.nativeWorld().waterEnabled==noWater)
+        storylandSetNoWater(session->archive.nativeWorld(),session->runtime,noWater);
+      const bool activeLava=session->active()&&displaySettings.waterIsLava;
+      if(session->runtime.waterIsLava!=activeLava)
+        storylandSetWaterIsLava(session->runtime,activeLava);
+    }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+      if((event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_MOUSEBUTTONUP)&&
+          event.button.which!=SDL_TOUCH_MOUSEID) {
+        const bool down=event.type==SDL_MOUSEBUTTONDOWN;
+        if(event.button.button==SDL_BUTTON_RIGHT)powerMouseAim=down;
+        if(event.button.button==SDL_BUTTON_LEFT)powerMouseFire=down;
+      }
+      if(event.type==SDL_MOUSEMOTION&&event.motion.which!=SDL_TOUCH_MOUSEID) {
+        powerMouseYaw-=float(event.motion.xrel)*.16f;
+        powerMousePitch+=float(event.motion.yrel)*.16f;
+      }
+      if(event.type==SDL_MOUSEWHEEL&&event.wheel.which!=SDL_TOUCH_MOUSEID)
+        powerMouseWheel+=float(event.wheel.y)*(event.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-1.0f:1.0f);
+      if(event.type==SDL_WINDOWEVENT&&event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
+        powerMouseAim=powerMouseFire=false;
+        powerMouseYaw=powerMousePitch=powerMouseWheel=0;
+      }
+      if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_TAB &&
+          session->active() && session->isPlayingGame() && !gameMenu.open() && !movieVisible &&
+          !studio.active() && !loadingPresentation.active() && !coopChat.open && !coopPanel.open &&
+          !ImGui::GetIO().WantTextInput && (!session->paused || playGameDebugOnly)) {
+        playGameDebugOnly = !playGameDebugOnly;
+        panels = false;
+        session->paused = playGameDebugOnly;
+        fingers.clear();
+        continue;
+      }
+      if (event.type == SDL_KEYDOWN && !event.key.repeat && playGameDebugOnly &&
+          (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_AC_BACK) &&
+          !ImGui::GetIO().WantTextInput) {
+        playGameDebugOnly = false;
+        session->paused = false;
+        fingers.clear();
+        continue;
+      }
       if(event.type==SDL_KEYDOWN||
           (event.type==SDL_MOUSEBUTTONDOWN&&event.button.which!=SDL_TOUCH_MOUSEID))
         renderer.helpBindings.keyboard=true;
       else if(event.type==SDL_FINGERDOWN||event.type==SDL_CONTROLLERBUTTONDOWN||
           (event.type==SDL_CONTROLLERAXISMOTION&&std::abs(int(event.caxis.value))>12000))
         renderer.helpBindings.keyboard=false;
-      if (event.type == SDL_KEYDOWN && !event.key.repeat &&
-          event.key.keysym.sym == SDLK_t && !coopChat.open && !coopPanel.open &&
+      if (event.type == SDL_KEYDOWN && !coopChat.open && !coopPanel.open &&
           !panels && !movieVisible && !studio.active() && !loadingPresentation.active() && session->active() &&
-          session->coopNetwork().connected() && !ImGui::GetIO().WantTextInput) {
-        coopChat.show();
-        fingers.clear();
-        continue;
+          !gameMenu.open() && !session->paused && session->coopNetwork().connected() &&
+          !ImGui::GetIO().WantTextInput) {
+        if (event.key.keysym.sym == SDLK_PAGEUP) { coopChat.pageUp(); continue; }
+        if (event.key.keysym.sym == SDLK_PAGEDOWN) { coopChat.pageDown(); continue; }
+        if (event.key.keysym.sym == SDLK_END) { coopChat.newest(); continue; }
+        if (!event.key.repeat && (event.key.keysym.sym == SDLK_t ||
+            event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_KP_ENTER)) {
+          coopChat.show(event.key.keysym.scancode);
+          fingers.clear();
+          continue;
+        }
       }
       if (event.type == SDL_KEYDOWN && coopChat.open &&
           (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_AC_BACK)) {
@@ -638,6 +1018,10 @@ int main(int argc, char **argv) {
         continue;
       }
       ImGui_ImplSDL2_ProcessEvent(&event);
+      if (coopChat.open && (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP ||
+          event.type == SDL_TEXTINPUT || event.type == SDL_TEXTEDITING ||
+          event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP ||
+          event.type == SDL_CONTROLLERAXISMOTION)) continue;
       if (event.type == SDL_QUIT)
         quit = true;
       if (event.type == SDL_APP_WILLENTERBACKGROUND) {
@@ -651,11 +1035,14 @@ int main(int argc, char **argv) {
         audio.setEnabled(!movieVisible&&!studio.active()&&!loadingPresentation.active());
         if (auto* playing = currentMovie()) playing->pause(moviePaused);
         previousTime = std::chrono::steady_clock::now();
+        simulationCadence.reset();
+        presentationDirty=true;
       }
       if (event.type == SDL_RENDER_DEVICE_RESET) {
         loadingPresentation.releaseTexture();
         renderer.shutdown();
         resources.releasePreview();
+        liveViewport.release();
         if (auto* playing = currentMovie()) playing->resetTexture();
         ImGui_ImplOpenGL3_DestroyDeviceObjects();
         storylandAndroidGlShutdown();
@@ -725,9 +1112,14 @@ int main(int argc, char **argv) {
         const auto screen=io.DisplaySize;
         const float x=(event.tfinger.x*screen.x-inputLayout.origin.x)/inputLayout.size.x;
         const float y=(event.tfinger.y*screen.y-inputLayout.origin.y)/inputLayout.size.y;
-        if(event.type==SDL_FINGERDOWN&&!studio.active()&&!gameMenu.open()&&!panels&&!coopPanel.open&&!coopChat.open&&!movieVisible&&x>=0&&x<=1&&y>=inputLayout.toolbarHeight/inputLayout.size.y&&y<=1&&
+        if(event.type==SDL_FINGERDOWN&&!studio.active()&&!gameMenu.open()&&!panels&&!playGameDebugOnly&&!coopPanel.open&&!coopChat.open&&!movieVisible&&x>=0&&x<=1&&y>=inputLayout.toolbarHeight/inputLayout.size.y&&y<=1&&
             !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel))
-            fingers[event.tfinger.fingerId]={x,y,x,y,actionAt(x,y,session->runtime.occupiedVehicle>=0)};
+            fingers[event.tfinger.fingerId]={x,y,x,y,actionAt(x,y,session->runtime.occupiedVehicle>=0,
+                storylandAndroidDiveControlsAvailable(true,session->vcs(),session->runtime.extendedAndSaFeatures,
+                    session->runtime.playerDivingAvailable,session->runtime.playerWater.active,
+                    session->runtime.occupiedVehicle>=0),session->runtime.playerWater.diving,
+                session->vcs()?session->runtime.extendedAndSaFeatures:session->runtime.radioCarouselEnabled,
+                session->runtime.playerWater.active?StorylandPsychicMode::None:session->runtime.psychicMode),x,y};
         if(event.type==SDL_FINGERMOTION) {
             const auto found=fingers.find(event.tfinger.fingerId);
             if(found!=fingers.end()){found->second.x=x;found->second.y=y;}
@@ -746,12 +1138,13 @@ int main(int argc, char **argv) {
     {std::lock_guard<std::mutex> lock(requestMutex);replacement.swap(importedResource);replacementName.swap(importedResourceName);replacementToken=importedToken;}
     if (!replacement.empty()) {
         if(replacementToken==-1) {
+          const bool frontendPending=!session->active()&&(startAfterMovie||gameMenu.open());
           openingSequence.stop();
           movie.stop();
           openingSkipInput.reset();
           movieVisible=startAfterMovie=moviePaused=false;
           gameMenu.close();
-          audio.stop();session->stopGame();panels=true;workspacePage=0;
+          stopPlayForViewer(frontendPending);panels=true;workspacePage=0;
         }
         resources.importFile(std::filesystem::u8path(replacement),replacementToken,replacementName);
     }
@@ -763,13 +1156,13 @@ int main(int argc, char **argv) {
       companionPath.swap(requestedCompanion);
     }
     if (!archivePath.empty()) {
+      const bool frontendPending=!session->active()&&(startAfterMovie||gameMenu.open());
       openingSequence.stop();
       movie.stop();
       openingSkipInput.reset();
       movieVisible=startAfterMovie=moviePaused=false;
       gameMenu.close();
-      audio.stop();
-      session->stopGame();
+      stopPlayForViewer(frontendPending);
       panels=true;
       workspacePage=0;
       fingers.clear();
@@ -797,10 +1190,10 @@ int main(int argc, char **argv) {
         try {
           result.session = std::make_unique<StorylandLinuxSession>();
           if (!result.session->loadGame(std::filesystem::u8path(path),
-                                        result.error))
+                                        result.error,true))
             result.session.reset();
         } catch (const std::bad_alloc &) {
-          result.error = "Storyland failed to allocate enough memory. The game "
+          result.error = "Storyland ran out of memory. The game "
                          "was not opened.";
           result.session.reset();
         } catch (const std::exception &e) {
@@ -816,11 +1209,12 @@ int main(int argc, char **argv) {
       error = result.error;
       if (result.session) {
         session = std::move(result.session);
+        displayGame=-1;
         movies = movieFiles(session->gameRoot());
         bind();
         try {
           loadingPresentation.setProgress(.5f);
-          loadingPresentation.start(session->gameRoot(),session->vcs());
+          loadingPresentation.start(session->gameRoot(),session->vcs(),renderer.pcShaderEnabled());
           if(renderer.initialize(*session,error))loadingPresentation.ready();
           else loadingPresentation.cancel();
         } catch (const std::exception &e) {
@@ -833,6 +1227,28 @@ int main(int argc, char **argv) {
     const float seconds = std::clamp(
         std::chrono::duration<float>(now - previousTime).count(), 0.f, .05f);
     previousTime = now;
+    if(session->hasGameData()) {
+      const int game=session->vcs()?1:0;
+      if(game!=displayGame) {
+        displayGame=game;
+        std::string displayError;
+        if(!displayRoot.empty() && !displaySettings.load(
+             storylandGameUserDirectory(displayRoot,session->vcs()),displayError))
+          SDL_Log("Display settings: %s",displayError.c_str());
+        storylandLoadPortablePspPreferences(*session,displaySettings,
+            storylandGameUserDirectory(displayRoot,session->vcs()));
+        renderer.aspectRatio=displaySettings.aspectRatio;
+        renderer.graphicsQuality=displaySettings.graphicsQuality;
+        renderer.trails=displaySettings.trails;
+        renderer.showWater=displaySettings.showWater;
+        storylandSetNoWater(session->archive.nativeWorld(),session->runtime,session->active()&&displaySettings.noWater);
+        session->runtime.hud=displaySettings.showHud;
+        session->runtime.missionRoutesEnabled=displaySettings.missionRoutes;
+        session->environment.missionAudioSubtitleEnabled=displaySettings.subtitles;
+        presentationDirty=true;
+        simulationCadence.reset();
+      }
+    }
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     const auto metrics = phoneMetrics();
@@ -843,9 +1259,17 @@ int main(int argc, char **argv) {
       return storylandFrontendButton(renderer.frontendAssets(),label,
           ImVec2(width>0?width*unit:0,38*unit));
     };
-    ImGui::GetStyle() = storylandAndroidStyle(unit);
+    ImGui::GetStyle() = storylandAndroidStyle(unit,resources.theme(session->archive));
     io.FontGlobalScale = unit/initialDensity;
     ImGui::NewFrame();
+    static StorylandDebugLogUi debugLogUi;
+    static StorylandDebugLogObserver debugLogObserver;
+    constexpr bool showExperimentalEmulation=false;
+    static bool scriptDebuggerOpen=false,scriptWasPaused=false,ps2ExperimentalOpen=false,pspExperimentalOpen=false;
+    if(storylandScmDebugger.paused&&!scriptWasPaused)scriptDebuggerOpen=true;
+    scriptWasPaused=storylandScmDebugger.paused;
+    debugLogObserver.update(session->active(),session->vcs(),session->status(),
+        session->mission.diagnostic,session->program.threadErrors(),{},error);
     ImGui::BeginDisabled(loadingPresentation.active());
     studio.advance(seconds);
     const float toolbarBottom = layout.origin.y+layout.toolbarHeight;
@@ -870,114 +1294,95 @@ int main(int argc, char **argv) {
         }
       }
     }
-    if (!studio.active()) {
+    bool liveWorldRequested=false;
+    if (!studio.active() && !playGameDebugOnly) {
     const ImGuiWindowFlags workspaceFlags = ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
         ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoDocking|
-        ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse;
+        ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_MenuBar|
+        ImGuiWindowFlags_NoBackground;
     ImGui::SetNextWindowPos(layout.origin);
     ImGui::SetNextWindowSize({layout.size.x,panels&&!movieVisible?layout.size.y:layout.toolbarHeight});
     ImGui::SetNextWindowScroll({0,0});
     ImGui::Begin("Storyland",nullptr,workspaceFlags);
-    if(panels&&!movieVisible)storylandDrawFrontendBackground(ImGui::GetWindowDrawList(),renderer.frontendAssets(),
-        layout.origin,ImVec2(layout.origin.x+layout.size.x,layout.origin.y+layout.size.y),IM_COL32(255,255,255,90));
-    if(layout.size.x/unit>650) {
-      ImGui::AlignTextToFramePadding();
-      storylandFrontendText(renderer.frontendAssets(),"STORYLAND",0,"fancytext",IM_COL32(255,110,179,255));
-      ImGui::SameLine();
-    }
-    const bool toolbarWorkspace=layout.size.x/unit>=360;
-    const bool toolbarStop=layout.size.x/unit>=560;
+    ImGui::GetWindowDrawList()->AddRectFilled(layout.origin,
+        {layout.origin.x+layout.size.x,layout.origin.y+layout.toolbarHeight},IM_COL32(28,20,32,248));
     const bool shortWorkspace=layout.size.y/unit<340;
     bool messageRequested=false;
-    ImGui::BeginDisabled(movieVisible||resources.busy());
     static int pendingOpen = 0;
-    if(frontendButton("Open",64))ImGui::OpenPopup("Open files");
-    if(ImGui::BeginPopup("Open files")) {
-        if(ImGui::Selectable("Game folder",false,0,{240*unit,40*unit}))pendingOpen=1;
-        if(ImGui::Selectable("File",false,0,{240*unit,40*unit}))pendingOpen=2;
-        ImGui::EndPopup();
+    StorylandAndroidWorkspaceState toolbar;
+    toolbar.workspace=panels;
+    toolbar.loaded=session->loaded();
+    toolbar.hasGameData=session->hasGameData();
+    toolbar.busy=loading.valid()||resources.busy();
+    toolbar.active=session->active();
+    toolbar.movie=movieVisible;
+    toolbar.moviePaused=moviePaused;
+    toolbar.menuOpen=gameMenu.open();
+    toolbar.canPause=!session->environment.pauseMenuDisabled&&
+        (!session->environment.widescreen||session->environment.allowPauseInWidescreen);
+    toolbar.cutscene=session->active()&&session->environment.cutscene.playing;
+    toolbar.coopConnected=session->coopNetwork().connected();
+    const auto action=storylandDrawAndroidWorkspaceToolbar(toolbar,unit,layout.size.x);
+    using WorkspaceAction=StorylandAndroidWorkspaceAction;
+    const auto openPage=[&](int page) {
+        workspacePage=page;
+        requestedWorkspacePage=page;
+        panels=true;
+        if(session->active())session->paused=true;
+        gameMenu.close();
+        fingers.clear();
+    };
+    switch(action) {
+    case WorkspaceAction::OpenGame: pendingOpen=1; break;
+    case WorkspaceAction::OpenFile: pendingOpen=2; break;
+    case WorkspaceAction::Resources: openPage(0); break;
+    case WorkspaceAction::PlayOptions: openPage(1); break;
+    case WorkspaceAction::Movies: openPage(2); break;
+    case WorkspaceAction::Settings: openPage(3); break;
+    case WorkspaceAction::ToggleWorkspace:
+        if(panels&&session->active())menuServices().resume();
+        else {gameMenu.close();panels=!panels;session->paused=panels&&session->active();fingers.clear();}
+        break;
+    case WorkspaceAction::PlayTest: startPlay(false); break;
+    case WorkspaceAction::PlayGame: beginOpening(); break;
+    case WorkspaceAction::Stop: {
+        const bool frontendPending=!session->active()&&(startAfterMovie||gameMenu.open());
+        gameMenu.close();
+        if(movieVisible){openingSequence.stop();movie.stop();movieVisible=startAfterMovie=moviePaused=false;openingSkipInput.finish();audio.setEnabled(true);}
+        stopPlayForViewer(frontendPending);panels=true;workspacePage=0;requestedWorkspacePage=0;
+        break;
+    }
+    case WorkspaceAction::Resume: menuServices().resume(); break;
+    case WorkspaceAction::Pause:
+        gameMenu.showPause();panels=false;session->paused=true;session->runtime.pauseMenu=true;fingers.clear();break;
+    case WorkspaceAction::SkipScene: session->requestCutsceneSkip();audio.synchronize(*session);break;
+    case WorkspaceAction::PauseMovie: moviePaused=!moviePaused;if(auto* playing=currentMovie())playing->pause(moviePaused);break;
+    case WorkspaceAction::SkipMovie: finishMovie();break;
+    case WorkspaceAction::Coop: coopPanel.open=true;fingers.clear();break;
+    case WorkspaceAction::Chat:
+        coopPanel.open=false;panels=false;playGameDebugOnly=false;gameMenu.close();
+        session->paused=false;coopChat.show();fingers.clear();break;
+    case WorkspaceAction::Log: debugLogUi.open();break;
+    case WorkspaceAction::ScriptDebugger: scriptDebuggerOpen=true;break;
+    case WorkspaceAction::About: studio.showAbout();panels=true;session->paused=session->active();fingers.clear();break;
+    case WorkspaceAction::Thanks: studio.showThanks();panels=true;session->paused=session->active();fingers.clear();break;
+    case WorkspaceAction::Intro: {
+        const auto studioMovie=bundledOpeningMovie("reigns_studio.pss");
+        if(!studioMovie.empty())beginMovie(studioMovie);
+        else {studio.showIntro(uint32_t(SDL_GetPerformanceCounter()));panels=true;session->paused=session->active();fingers.clear();}
+        break;
+    }
+    case WorkspaceAction::None: break;
     }
     if(pendingOpen) {
         if(resources.modified())ImGui::OpenPopup("Unsaved files");
         else {if(pendingOpen==1)chooseGame();else chooseResource(-1);pendingOpen=0;}
     }
-    ImGui::SetNextWindowSize({std::min(360*unit,layout.size.x-24*unit),0},ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize({std::min(360*unit,std::max(1.0f,layout.size.x-24*unit)),0},ImGuiCond_Appearing);
     if(ImGui::BeginPopupModal("Unsaved files",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("Save your changes before opening another file?");
         if(frontendButton("Keep editing")){pendingOpen=0;ImGui::CloseCurrentPopup();}
         if(frontendButton("Discard and open")){ImGui::CloseCurrentPopup();if(pendingOpen==1)chooseGame();else chooseResource(-1);pendingOpen=0;}
-        ImGui::EndPopup();
-    }
-    ImGui::EndDisabled(); ImGui::SameLine();
-    if(toolbarWorkspace && frontendButton("Tools",layout.size.x/unit<560?64:74)) {
-        if(!movieVisible){gameMenu.close();panels=!panels;session->paused=panels&&session->active();fingers.clear();}
-    }
-    if(toolbarWorkspace)ImGui::SameLine();
-    if(frontendButton("Play",62))ImGui::OpenPopup("Play actions");
-    if(ImGui::BeginPopup("Play actions")) {
-        ImGui::BeginDisabled(!session->loaded()||loading.valid()||resources.busy()||movieVisible);
-        if(ImGui::Selectable("Play Test",false,0,{180*unit,44*unit}))startPlay(false);
-        if(ImGui::Selectable("Play Game",false,0,{180*unit,44*unit})) {
-            beginOpening();
-        }
-        if(session->active()&&ImGui::Selectable("Resume",false,0,{180*unit,44*unit}))menuServices().resume();
-        if(session->active()&&!gameMenu.open()&&!session->environment.pauseMenuDisabled&&
-            (!session->environment.widescreen||session->environment.allowPauseInWidescreen)&&
-            ImGui::Selectable("Pause",false,0,{180*unit,44*unit})) {
-            gameMenu.showPause();panels=false;session->paused=true;session->runtime.pauseMenu=true;fingers.clear();
-        }
-        ImGui::EndDisabled();ImGui::EndPopup();
-    }
-    if(toolbarStop) {ImGui::SameLine(); ImGui::BeginDisabled(!session->active()&&!movieVisible&&!gameMenu.open());
-    if(frontendButton("Stop",58)) {
-        gameMenu.close();
-        if(movieVisible){openingSequence.stop();movie.stop();movieVisible=startAfterMovie=moviePaused=false;openingSkipInput.finish();audio.setEnabled(true);}
-        audio.stop();session->stopGame();panels=true;
-    }
-    ImGui::EndDisabled();} ImGui::SameLine();
-    if(frontendButton("More",62))ImGui::OpenPopup("More actions");
-    if(ImGui::BeginPopup("More actions")) {
-        if(shortWorkspace&&!movieVisible) {
-            const char* pages[]={"Resources","Play options","Movies","Settings"};
-            for(int page=0;page<4;++page)if(ImGui::Selectable(pages[page],workspacePage==page,0,{200*unit,44*unit})) {
-                workspacePage=page;panels=true;session->paused=session->active();
-            }
-            ImGui::Separator();
-        }
-        if(!movieVisible&&!error.empty()&&ImGui::Selectable("Message details",false,0,{200*unit,44*unit})){panels=true;session->paused=session->active();messageRequested=true;}
-        if(!toolbarStop&&(session->active()||movieVisible||gameMenu.open())&&ImGui::Selectable("Stop",false,0,{200*unit,44*unit})) {
-            gameMenu.close();
-            if(movieVisible){openingSequence.stop();movie.stop();movieVisible=startAfterMovie=moviePaused=false;openingSkipInput.finish();audio.setEnabled(true);}
-            audio.stop();session->stopGame();panels=true;
-        }
-        if(movieVisible) {
-            if(ImGui::Selectable(moviePaused?"Resume movie":"Pause movie",false,0,{200*unit,44*unit})){moviePaused=!moviePaused;if(auto* playing=currentMovie())playing->pause(moviePaused);}
-            if(ImGui::Selectable("Skip movie",false,0,{200*unit,44*unit}))finishMovie();
-        } else if(session->active()&&session->environment.cutscene.playing&&ImGui::Selectable("Skip scene",false,0,{200*unit,44*unit})) {
-            session->requestCutsceneSkip();audio.synchronize(*session);
-        }
-        if(!movieVisible&&ImGui::Selectable("Co-op",false,0,{200*unit,44*unit})) {
-            coopPanel.open=true;
-            fingers.clear();
-        }
-        if(!movieVisible&&session->coopNetwork().connected()&&
-            ImGui::Selectable("Chat",false,0,{200*unit,44*unit})) {
-            coopChat.show();
-            fingers.clear();
-        }
-        if(ImGui::Selectable("Show files",false,0,{200*unit,44*unit})){panels=true;session->paused=session->active();}
-        ImGui::Separator();
-        if (ImGui::Selectable("Open file",false,0,{200*unit,40*unit})) chooseResource(-1);
-        ImGui::Separator();
-        ImGui::BeginDisabled(movieVisible);
-        if(ImGui::Selectable("About Storyland",false,0,{200*unit,44*unit})){studio.showAbout();panels=true;session->paused=session->active();fingers.clear();}
-        if(ImGui::Selectable("Special Thanks",false,0,{200*unit,44*unit})){studio.showThanks();panels=true;session->paused=session->active();fingers.clear();}
-        if(ImGui::Selectable("Reigns Studio intro",false,0,{200*unit,44*unit})) {
-            const auto studioMovie=bundledOpeningMovie("reigns_studio.pss");
-            if(!studioMovie.empty())beginMovie(studioMovie);
-            else {studio.showIntro(uint32_t(SDL_GetPerformanceCounter()));panels=true;session->paused=session->active();fingers.clear();}
-        }
-        ImGui::EndDisabled();
         ImGui::EndPopup();
     }
     if(panels&&!movieVisible) {
@@ -986,12 +1391,13 @@ int main(int argc, char **argv) {
         const float footerHeight=shortWorkspace?0:30*unit;
         const auto beginPage=[&](const char* label,int page){
             if(shortWorkspace)return workspacePage==page;
-            const bool open=ImGui::BeginTabItem(label);if(open)workspacePage=page;return open;
+            const ImGuiTabItemFlags flags=requestedWorkspacePage==page?ImGuiTabItemFlags_SetSelected:0;
+            const bool open=ImGui::BeginTabItem(label,nullptr,flags);if(open)workspacePage=page;return open;
         };
         const auto endPage=[&](){if(!shortWorkspace)ImGui::EndTabItem();};
         if(shortWorkspace||ImGui::BeginTabBar("Pages",ImGuiTabBarFlags_FittingPolicyScroll)) {
             if(beginPage("Resources",0)) {
-                if((!session->loaded()&&!resources.standalone())||loading.valid()) {
+                if((!session->hasGameData()&&!resources.standalone())||loading.valid()) {
                     ImGui::BeginChild("Welcome",{0,-footerHeight});
                     storylandFrontendText(renderer.frontendAssets(),"Open a game folder or file.");
                     if (!loading.valid() && !resources.status().empty())
@@ -1001,8 +1407,40 @@ int main(int argc, char **argv) {
                     if (!loading.valid() && frontendButton("Open file")) chooseResource(-1);
                     ImGui::EndChild();
                 } else {
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(0,0,0,0));
                     ImGui::BeginChild("Files",{0,-footerHeight});
-                    resources.draw(session->archive,session->active(),std::filesystem::current_path(),layout,chooseResource);
+                    ImGui::PopStyleColor();
+                    const auto orbitWorld=[&](float dx,float dy) {
+                        auto& camera=session->camera;
+                        if(session->environment.camera.active || session->environment.cutscene.playing)return;
+                        if(!camera.initialized) {
+                            const auto& player=session->playerPosition;
+                            camera.target={player.x,player.y,player.z+1.0f};
+                            camera.eye={player.x-4.0f,player.y-6.0f,player.z+3.0f};
+                            camera.stringEye=camera.eye;
+                            camera.initialized=true;
+                        }
+                        const float x=camera.eye.x-camera.target.x;
+                        const float y=camera.eye.y-camera.target.y;
+                        const float z=camera.eye.z-camera.target.z;
+                        const float radius=std::hypot(x,y,z);
+                        if(!std::isfinite(radius)||radius<.01f)return;
+                        const float yaw=std::atan2(y,x)-dx*.008f;
+                        const float pitch=std::clamp(std::atan2(z,std::hypot(x,y))+dy*.008f,-1.45f,1.45f);
+                        const float horizontal=radius*std::cos(pitch);
+                        camera.eye={camera.target.x+horizontal*std::cos(yaw),
+                            camera.target.y+horizontal*std::sin(yaw),camera.target.z+radius*std::sin(pitch)};
+                        camera.stringEye=camera.eye;
+                        camera.yaw=std::atan2(camera.target.y-camera.eye.y,camera.target.x-camera.eye.x)*57.295779513f;
+                        camera.pitch=pitch*57.295779513f;
+                    };
+                    const auto liveTexture=[&](int viewportWidth,int viewportHeight)->ImTextureID {
+                        if(!liveViewport.prepare(viewportWidth,viewportHeight))return ImTextureID{};
+                        liveWorldRequested=true;
+                        return (ImTextureID)(intptr_t)liveViewport.texture();
+                    };
+                    resources.draw(session->archive,session->active(),std::filesystem::current_path(),layout,
+                        chooseResource,session->loaded(),orbitWorld,liveTexture);
                     ImGui::EndChild();
                 }
                 endPage();
@@ -1010,9 +1448,58 @@ int main(int argc, char **argv) {
             if(beginPage("Play",1)) {
                 ImGui::BeginChild("Play settings",{0,-footerHeight});
                 ImGui::TextUnformatted("PLAY");
+                if(frontendButton("Log"))debugLogUi.open();
+                if(frontendButton("Script Debugger"))scriptDebuggerOpen=true;
+                storylandDrawPortableWorldOutliner(*session);
+                storylandDrawPortableLiveRuntimeInspector(*session);
                 if(session->active()&&frontendButton("Resume game"))menuServices().resume();
-                if(StorylandPlayOptionsSection section{"World",false,true})
+                if(StorylandPlayOptionsSection section{"Visibility layers",false}) {
+                    ImGui::Checkbox("World objects",&storylandEditorVisibility.worldGeometry);
+                    ImGui::Checkbox("Vehicles",&storylandEditorVisibility.vehicles);
+                    ImGui::Checkbox("Effects",&storylandEditorVisibility.effects);
+                    ImGui::Checkbox("Native paths",&storylandEditorVisibility.paths);
+                }
+                if(StorylandPlayOptionsSection section{"Debug View",false}) {
+                    ImGui::Checkbox("Collisions",&storylandEditorVisibility.collision);
+                    ImGui::Checkbox("Bounding Spheres",&storylandEditorVisibility.boundingSpheres);
+                    ImGui::Checkbox("Traffic Paths",&storylandEditorVisibility.trafficPaths);
+                    ImGui::Checkbox("Road Detection Paths",&storylandEditorVisibility.roadDetectionPaths);
+                }
+                if(StorylandPlayOptionsSection section{"World",false,true}) {
                     ImGui::Checkbox("Inverted Map",&session->environment.invertedMap);
+                    if(ImGui::Checkbox("No Water",&displaySettings.noWater)) {
+                        if(session->loaded())storylandSetNoWater(session->archive.nativeWorld(),session->runtime,session->active()&&displaySettings.noWater);
+                        displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+                    }
+                    if(ImGui::Checkbox("Water is Lava",&displaySettings.waterIsLava)) {
+                        storylandSetWaterIsLava(session->runtime,session->active()&&displaySettings.waterIsLava);
+                        displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+                    }
+                    renderer.drawEnvironmentControls(*session);
+                }
+                if(session->loaded()&&session->vcs()) {
+                    if(StorylandPlayOptionsSection section{"Player movement",false,true}) {
+                        ImGui::Checkbox("Extended + SA Features",&session->runtime.extendedAndSaFeatures);
+                        ImGui::TextWrapped("While swimming, use Dive and Surface on screen, or the controller D-pad down and up.");
+                    }
+                } else if (session->loaded()) {
+                    if(StorylandPlayOptionsSection section{"Player movement",false,true}) {
+                        ImGui::Checkbox("Extended + SA Features", &session->runtime.extendedAndSaFeatures);
+                        ImGui::Checkbox("Extended + SA Radio", &lcsRadioPreference);
+                        ImGui::BeginDisabled(!session->extendedCrouchAvailable);
+                        ImGui::Checkbox("SA Crouch", &lcsCrouchPreference);
+                        ImGui::EndDisabled();
+                    }
+                }
+                if(StorylandPlayOptionsSection section{"Powers and ragdolls",false,true}) {
+                    if(storylandDrawPsychicOptions(displaySettings,false,true)) {
+                        session->runtime.ragdollEnabled=displaySettings.ragdollEnabled;
+                        session->runtime.psychicMode=displaySettings.psychicMode;
+                        session->runtime.psychicAction=displaySettings.psychicAction;
+                        displaySettings.save(storylandGameUserDirectory(displayRoot,
+                            session->hasGameData()?session->vcs():true),error);
+                    }
+                }
                 if(StorylandPlayOptionsSection section{"Pedestrians",false,true}) {
                     ImGui::Checkbox("Aggressive Pedestrians",&session->runtime.aggressivePedestrians);
                     bool zombiePedestrians=session->runtime.zombiePedestrians;
@@ -1024,16 +1511,36 @@ int main(int argc, char **argv) {
                     ImGui::EndDisabled();
                 }
                 if(StorylandPlayOptionsSection section{"Vehicles",false,true})
-                    ImGui::Checkbox("Mafia 2 Vehicle Collision",&session->runtime.collisionOccupantDamage);
+                    storylandDrawVehicleOptions(session->runtime,false);
+                if(StorylandPlayOptionsSection section{"Cheats",false})
+                    storylandDrawCheatOptions(session->runtime,session->active()&&session->vcs(),false);
+                if(session->active()&&!session->isPlayingGame()) {
+                    if(StorylandPlayOptionsSection section{"Test objects",false}) {
+                        storylandDrawSessionSceneBookmarks(*session,storylandGameUserDirectory(displayRoot,session->vcs()));
+                        static StorylandTestObjectEditorUi objectEditor;
+                        objectEditor.draw(session->environment,session->playerPosition,
+                            [&](int32_t model,std::string& failure) {
+                                return session->prepareTestObjectModel(model,failure);
+                            });
+                    }
+                }
                 if(StorylandPlayOptionsSection section{"Co-op",false}) {
-                    storylandCoopFriendlyFireMenu(session->coopNetwork(), session->environment.coopFriendlyFire);
+                    storylandCoopFriendlyFireMenu(session->coopNetwork(), session->environment.coopFriendlyFire, false);
                     if(frontendButton("Host or join"))coopPanel.open=true;
                     ImGui::BeginDisabled(!session->coopNetwork().connected());
-                    if(frontendButton("Chat"))coopChat.show();
+                    if(frontendButton("Chat")) {
+                        coopPanel.open=false;
+                        panels=false;
+                        playGameDebugOnly=false;
+                        gameMenu.close();
+                        session->paused=false;
+                        coopChat.show();
+                        fingers.clear();
+                    }
                     ImGui::EndDisabled();
                 }
                 if(StorylandPlayOptionsSection section{"Controls",false}) {
-                    ImGui::TextWrapped("Choose Play Game or Play Test. Your files stay open when you return.");
+                    ImGui::TextWrapped("Choose Game or Test from Play. Your files stay open when you return.");
                     ImGui::TextWrapped("Use the left pad to move or drive. Drag to turn the camera. Use the buttons on the right to aim, fire, jump, enter, run or reload.");
                     ImGui::TextWrapped("Press Back to return. Keyboard and controller are supported.");
                 }
@@ -1043,7 +1550,7 @@ int main(int argc, char **argv) {
             if(beginPage("Movies",2)) {
                 ImGui::BeginChild("Movie browser",{0,-footerHeight});
                 ImGui::TextUnformatted("GAME MOVIES");
-                if(movies.empty())ImGui::TextWrapped("No PSS movies found.");
+                if(movies.empty())ImGui::TextWrapped("No PSS or PMF movies found.");
                 for(const auto& file:movies)if(ImGui::Selectable(file.filename().string().c_str(),false,0,{0,44*unit})){startAfterMovie=false;beginMovie(file);break;}
                 ImGui::EndChild();endPage();
             }
@@ -1056,15 +1563,36 @@ int main(int argc, char **argv) {
                 if(ImGui::Combo("##Shader",&shaderSelection,StorylandPortableShaderNames.data(),
                     int(StorylandPortableShaderNames.size())))
                     renderer.setShaderProfile(StorylandPortableShaderProfiles[size_t(shaderSelection)],error);
+                const char* frameModes[]={"30 FPS","60 FPS","60 FPS + 120 Hz"};
+                int frameMode=int(displaySettings.frameMode);
+                if(ImGui::Combo("Frame rate",&frameMode,frameModes,3)) {
+                    displaySettings.frameMode=StorylandPlayFrameMode(frameMode);
+                    displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+                    presentationDirty=true;
+                }
+                if(ImGui::Checkbox("Disable Frame Limiter",&displaySettings.disableFrameLimiter)) {
+                    displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+                    presentationDirty=true;
+                }
+                if(ImGui::IsItemHovered())ImGui::SetTooltip(
+                    "Allow more frames per second. Gameplay keeps its selected speed.");
                 ImGui::Checkbox("Bounding boxes",&renderer.showBounds);
-                if(ImGui::BeginMenu("Mesh effects")) {
+                if(ImGui::Checkbox("Show water",&displaySettings.showWater)) {
+                    renderer.showWater=displaySettings.showWater;
+                    displaySettings.save(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true),error);
+                }
+                if(ImGui::BeginMenu("Model effects")) {
                     storylandMeshEffectMenu(renderer.meshEffects,session->animationSeconds());ImGui::EndMenu();
                 }
                 ImGui::Separator();
                 ImGui::TextUnformatted("AUDIO");
+                if (session->loaded() && ImGui::Button("Rescan User Tracks")) {
+                    const size_t count=audio.rescanUserTracks(*session);
+                    error=std::to_string(count)+" supported User Tracks files found.";
+                }
                 int audioProfile=int(audio.mode());
                 ImGui::SetNextItemWidth(std::min(300*unit,ImGui::GetContentRegionAvail().x));
-                if(ImGui::Combo("Audio Mode",&audioProfile,"PC (Enhanced)\0PS2\0PSP\0")) {
+                if(ImGui::Combo("Audio style",&audioProfile,"PC (Enhanced)\0PS2\0PSP\0")) {
                     audio.setMode(storylandAudioModeFromInt(audioProfile));
                     if(!audioModePath.empty()) {
                         std::ofstream saved(audioModePath,std::ios::trunc);
@@ -1088,6 +1616,7 @@ int main(int argc, char **argv) {
             }
             if(!shortWorkspace)ImGui::EndTabBar();
         }
+        requestedWorkspacePage=-1;
         const std::string status=!error.empty()?error:!resources.status().empty()?resources.status():session->status();
         if(!shortWorkspace&&!error.empty()) {
             if(ImGui::SmallButton("Details"))ImGui::OpenPopup("Storyland message");ImGui::SameLine();
@@ -1101,8 +1630,47 @@ int main(int argc, char **argv) {
     }
     ImGui::End();
     }
-    if(!movieVisible&&!studio.active()&&!gameMenu.open())coopPanel.draw(*session,unit);
-    if(!movieVisible&&!studio.active()&&!gameMenu.open())coopChat.draw(session->coopNetwork(),unit);
+    if (playGameDebugOnly && session->active() && session->isPlayingGame()) {
+        ImGui::SetNextWindowSize({std::min(520.f*unit, layout.size.x*.9f),
+            std::min(550.f*unit, layout.size.y*.9f)}, ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Debug tools")) {
+            if(frontendButton("Log"))debugLogUi.open();
+            ImGui::SameLine();
+            if(frontendButton("Script Debugger"))scriptDebuggerOpen=true;
+            if(StorylandPlayOptionsSection section{"Debug View",false}) {
+                ImGui::Checkbox("Collisions",&storylandEditorVisibility.collision);
+                ImGui::Checkbox("Bounding Spheres",&storylandEditorVisibility.boundingSpheres);
+                ImGui::Checkbox("Traffic Paths",&storylandEditorVisibility.trafficPaths);
+                ImGui::Checkbox("Road Detection Paths",&storylandEditorVisibility.roadDetectionPaths);
+            }
+            ImGui::TextWrapped("%s",session->status().c_str());
+            if(frontendButton("Resume game")) {
+                playGameDebugOnly=false;
+                session->paused=false;
+                fingers.clear();
+            }
+        }
+        ImGui::End();
+    }
+    if(!movieVisible&&!studio.active()&&!gameMenu.open()) {
+        const bool wasComposing=coopChat.open;
+        coopPanel.draw(*session,coopChat,unit);
+        if(!wasComposing&&coopChat.open) {
+            panels=false;
+            playGameDebugOnly=false;
+            session->paused=false;
+            fingers.clear();
+        }
+    }
+    if(!movieVisible&&!studio.active()&&!gameMenu.open()) {
+        const auto chatView=storylandFitView(int(io.DisplaySize.x),int(io.DisplaySize.y),renderer.aspectRatio);
+        const ImVec2 chatOrigin{std::max(float(chatView.x),layout.origin.x),
+            std::max(float(chatView.y),toolbarBottom)};
+        const ImVec2 chatSize{
+            std::max(1.0f,std::min(float(chatView.x+chatView.width),layout.origin.x+layout.size.x)-chatOrigin.x),
+            std::max(1.0f,std::min(float(chatView.y+chatView.height),layout.origin.y+layout.size.y)-chatOrigin.y)};
+        coopChat.draw(session->coopNetwork(),unit,{chatOrigin,chatSize});
+    }
     ImGui::EndDisabled();
     if(!movieVisible&&!studio.active()&&!loadingPresentation.active()) {
       if(session->active()&&session->environment.saveMenuRequested&&!gameMenu.scriptedSave()) {
@@ -1126,16 +1694,29 @@ int main(int argc, char **argv) {
         !ImGui::GetIO().WantTextInput&&!movieVisible&&!openingSkipInput.blocksMenu()&&!gameMenu.open()&&session->active()&&!session->paused&&
         !background&&(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)!=0;
     const bool keyboardEnabled=inputEnabled&&!ImGui::GetIO().WantCaptureKeyboard;
+    camera.suspended=!inputEnabled;
+    camera.activity=inputEnabled&&(!fingers.empty()||
+        (keyboardEnabled&&std::any_of(keys,keys+SDL_NUM_SCANCODES,[](Uint8 key){return key!=0;})));
     if(weaponSwitch.update(keys[SDL_SCANCODE_Q]!=0,keyboardEnabled))
       storylandCyclePlayerWeapon(session->runtime);
     camera.refocus=cameraCentre.update(keys[SDL_SCANCODE_B]!=0,keyboardEnabled&&
         session->environment.cameraControlEnabled&&session->runtime.occupiedVehicle<0&&
         session->environment.remoteVehicle<0&&session->environment.remoteControl.vehicle<0);
+    uint8_t pspShoulders=0;
+    bool padHandbrake=false;
     if (inputEnabled) {
       const bool driving = session->runtime.occupiedVehicle >= 0;
       const bool motorcycle = storylandControlledVehicleIsMotorcycle(session->runtime);
-      controls(fingers, input, camera, held);
-      drawControls(fingers,layout,driving,storylandPlayerVehicleHasSiren(session->runtime));
+      const auto touchPowerMode=!driving&&!session->runtime.playerWater.active?
+          session->runtime.psychicMode:StorylandPsychicMode::None;
+      controls(fingers,input,camera,held,touchPowerMode!=StorylandPsychicMode::None,layout);
+      const bool diveAvailable=storylandAndroidDiveControlsAvailable(true,session->vcs(),
+          session->runtime.extendedAndSaFeatures,session->runtime.playerDivingAvailable,
+          session->runtime.playerWater.active,driving);
+      drawControls(fingers,layout,driving,storylandPlayerVehicleHasSiren(session->runtime),
+          diveAvailable,session->runtime.playerWater.diving,
+          session->vcs()?session->runtime.extendedAndSaFeatures:session->runtime.radioCarouselEnabled,
+          touchPowerMode,session->runtime.psychicAction,session->runtime.psychicState.holding);
       const auto touchPedals = input.vehiclePedalPressures();
       const auto movementKeys = storylandPcMovementKeys(driving, motorcycle,
           keyboardEnabled && keys[SDL_SCANCODE_W], keyboardEnabled && keys[SDL_SCANCODE_S],
@@ -1158,6 +1739,8 @@ int main(int argc, char **argv) {
         held[3] |= keys[SDL_SCANCODE_F];
         held[5] |= !driving && keys[SDL_SCANCODE_R];
         held[RadioAction] |= driving && keys[SDL_SCANCODE_R];
+        held[RadioAction] |= driving && keys[SDL_SCANCODE_RIGHTBRACKET];
+        held[PreviousRadioAction] |= driving && keys[SDL_SCANCODE_LEFTBRACKET];
         held[HornAction] |= driving && keys[SDL_SCANCODE_H];
       }
       if (controller) {
@@ -1167,6 +1750,13 @@ int main(int argc, char **argv) {
         float y =
             -SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY) /
             32767.f;
+        const bool swapPad=session->vcs()&&session->archive.isPsp()&&session->pspPreferences.swapAnalogueAndDpad;
+        if(swapPad) {
+          x=float(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_RIGHT))-
+              float(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_LEFT));
+          y=float(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_UP))-
+              float(SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_DOWN));
+        }
         if (std::hypot(x, y) > .18f) {
           input.analogMovement = true;
           input.analogHorizontal = x;
@@ -1189,6 +1779,11 @@ int main(int argc, char **argv) {
         camera.right = rx > 5000;
         camera.up = ry < -5000;
         camera.down = ry > 5000;
+        if(touchPowerMode!=StorylandPsychicMode::None) {
+          camera.left=camera.right=camera.up=camera.down=false;
+          camera.yawDelta-=std::abs(rx)>5000?float(rx)/32767.0f*105.0f*seconds:0;
+          camera.pitchDelta+=std::abs(ry)>5000?float(ry)/32767.0f*63.0f*seconds:0;
+        }
         const int leftTrigger = std::max(0, int(SDL_GameControllerGetAxis(
             controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT)));
         const int rightTrigger = std::max(0, int(SDL_GameControllerGetAxis(
@@ -1214,19 +1809,85 @@ int main(int argc, char **argv) {
         held[5] |=
             SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B);
         held[RadioAction] |= driving && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-        held[HornAction] |= driving && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        const bool carouselEnabled=session->vcs()?session->runtime.extendedAndSaFeatures:session->runtime.radioCarouselEnabled;
+        held[PreviousRadioAction] |= driving && carouselEnabled && !swapPad && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+        held[RadioAction] |= driving && carouselEnabled && !swapPad && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        if(driving&&session->vcs()&&session->archive.isPsp()) {
+          const bool left=SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_LEFTSHOULDER)!=0;
+          const bool right=SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)!=0;
+          pspShoulders=uint8_t(int(left)+2*int(right));
+          const auto pedals=input.vehiclePedalPressures();
+          padHandbrake=session->pspPreferences.vehicleHandbrake(right,pedals[0]>0,pedals[1]>0);
+        } else held[HornAction] |= driving && SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
       }
-      input.handbrake = held[2];
+      input.handbrake = held[2]||padHandbrake;
+    }
+    const bool physicalPowerMouse=inputEnabled&&session->runtime.psychicMode!=StorylandPsychicMode::None&&
+        session->runtime.occupiedVehicle<0&&!session->runtime.playerWater.active&&
+        (!io.WantCaptureMouse||SDL_GetRelativeMouseMode()==SDL_TRUE);
+    if(physicalPowerMouse) {
+      held[0]|=powerMouseAim;
+      held[1]|=powerMouseFire;
+      if(held[0]) {camera.yawDelta+=powerMouseYaw;camera.pitchDelta+=powerMousePitch;}
+    }
+    const bool capturePowerMouse=physicalPowerMouse&&powerMouseAim;
+    if((SDL_GetRelativeMouseMode()==SDL_TRUE)!=capturePowerMouse)
+      SDL_SetRelativeMouseMode(capturePowerMouse?SDL_TRUE:SDL_FALSE);
+    StorylandPsychicControlFrame psychicFrame;
+    psychicFrame.mode=session->runtime.psychicMode;
+    psychicFrame.enabled=inputEnabled&&session->environment.control&&
+        session->environment.cameraControlEnabled&&!session->environment.camera.active&&
+        !session->environment.cutscene.playing&&session->runtime.health>0&&
+        session->runtime.occupiedVehicle<0&&session->environment.remoteVehicle<0&&
+        session->environment.remoteControl.vehicle<0&&!session->runtime.playerWater.active;
+    psychicFrame.aim=held[0];psychicFrame.fire=held[1];
+    psychicFrame.cancel=keyboardEnabled&&keys[SDL_SCANCODE_X];
+    psychicFrame.previousAction=(keyboardEnabled&&keys[SDL_SCANCODE_LEFTBRACKET])||
+        (controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_LEFT));
+    psychicFrame.nextAction=held[PowerCycleAction]||(keyboardEnabled&&keys[SDL_SCANCODE_RIGHTBRACKET])||
+        (controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_RIGHT));
+    const bool powerFar=held[PowerFarAction]||
+        (controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_UP));
+    const bool powerNear=held[PowerNearAction]||
+        (controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_DOWN));
+    psychicFrame.depthAxis=float(powerFar)-float(powerNear);
+    psychicFrame.depthSteps=physicalPowerMouse?powerMouseWheel:0;
+    psychicFrame.yawDelta=camera.yawDelta;
+    psychicFrame.pitchDelta=camera.pitchDelta;
+    const bool psychicAiming=psychicControls.update(psychicFrame,seconds);
+    camera.activity|=psychicAiming;
+    powerMouseYaw=powerMousePitch=powerMouseWheel=0;
+    if(psychicControls.consumesFire()) {held[1]=false;pendingFire=false;}
+    if(psychicAiming) {
+      held[0]=held[1]=held[5]=false;
+      pendingAim=pendingFire=pendingReload=false;
+      camera.refocus=false;
+      if(session->vcs()&&session->archive.isPsp()&&session->pspPreferences.swapAnalogueAndDpad) {
+        input.analogMovement=false;
+        input.forward=keyboardEnabled&&keys[SDL_SCANCODE_W];
+        input.backward=keyboardEnabled&&keys[SDL_SCANCODE_S];
+        input.left=keyboardEnabled&&keys[SDL_SCANCODE_A];
+        input.right=keyboardEnabled&&keys[SDL_SCANCODE_D];
+      }
     }
     const bool hornHeld=held[HornAction]||keys[SDL_SCANCODE_H]||
-        (controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))||
+        (controller&&!(session->vcs()&&session->archive.isPsp())&&
+            SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))||
         std::any_of(fingers.begin(),fingers.end(),[](const auto& entry){return entry.second.action==HornAction;});
+    const bool diveAvailable=storylandAndroidDiveControlsAvailable(inputEnabled,session->vcs(),
+        session->runtime.extendedAndSaFeatures,session->runtime.playerDivingAvailable,
+        session->runtime.playerWater.active,session->runtime.occupiedVehicle>=0);
+    const auto diveControls=storylandAndroidDiveControls(diveAvailable,session->runtime.playerWater.diving,
+        held[DiveAction],held[SurfaceAction],keyboardEnabled&&(keys[SDL_SCANCODE_LCTRL]||keys[SDL_SCANCODE_RCTRL]),
+        keyboardEnabled&&keys[SDL_SCANCODE_SPACE],
+        controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_DOWN),
+        controller&&SDL_GameControllerGetButton(controller,SDL_CONTROLLER_BUTTON_DPAD_UP));
     try {
       audio.setVehicleHornHeld(sirenControls.update(session->runtime,hornHeld,
           inputEnabled&&session->active(),seconds));
       if(!loadingFrame&&held[RadioAction]&&!previous[RadioAction])audio.cycleRadio(*session,1);
+      if(!loadingFrame&&held[PreviousRadioAction]&&!previous[PreviousRadioAction])audio.cycleRadio(*session,-1);
       const double coopTime=std::chrono::duration<double>(now-startedAt).count();
-      if(!loadingFrame)session->updateCoop(coopTime);
       if (!loadingFrame&&!movieVisible&&!studio.active()) {
         audio.synchronize(*session);
         audio.advanceSilently(seconds);
@@ -1235,25 +1896,79 @@ int main(int argc, char **argv) {
           io.DisplaySize.x / std::max(1.f, io.DisplaySize.y);
       const bool wasActive = session->active();
       if (session->environment.invertedMap) storylandInvertPlayControls(input,camera);
-      if (!loadingFrame&&!movieVisible&&!studio.active())
-        session->tick(seconds, input, camera, held[2] && !previous[2],
-                      held[3] && !previous[3], held[0], held[1],
-                      held[5] && !previous[5]);
-      if(!loadingFrame)session->publishCoop(coopTime);
+      if(simulationMode!=displaySettings.frameMode) {
+        simulationMode=displaySettings.frameMode;
+        simulationCadence.reset();
+      }
+      if(!inputEnabled) {
+        pendingJump=pendingInteract=pendingReload=pendingAim=pendingFire=pendingCameraCentre=false;
+        pendingDive=pendingSurface=false;
+        pendingYaw=pendingPitch=0;
+        psychicControls.clear();
+      } else {
+        pendingJump|=held[2]&&!previous[2];
+        pendingInteract|=held[3]&&!previous[3];
+        pendingReload|=held[5]&&!previous[5];
+        pendingAim|=held[0];pendingFire|=held[1];
+        pendingCameraCentre|=camera.refocus;
+        pendingDive|=diveControls.dive;
+        pendingSurface|=diveControls.surface;
+        pendingYaw+=camera.yawDelta;pendingPitch+=camera.pitchDelta;
+      }
+      const bool canAdvance=!loadingFrame&&!movieVisible&&!studio.active();
+      const bool advancing=canAdvance&&session->active();
+      const float simulationSeconds=advancing?
+          float(simulationCadence.advance(seconds,displaySettings.frameMode)):seconds;
+      if(!advancing)simulationCadence.reset();
+      if(canAdvance&&simulationSeconds>0) {
+        session->updateCoop(coopTime);
+        input.psychic=psychicControls.consume();
+        if(session->environment.invertedMap)input.psychic.yawDelta=-input.psychic.yawDelta;
+        camera.yawDelta=pendingYaw;camera.pitchDelta=pendingPitch;
+        camera.refocus|=pendingCameraCentre;
+        session->runtime.playerDiveDown=pendingDive;
+        session->runtime.playerDiveUp=pendingSurface;
+        session->runtime.aeroLowScreenDroplets=renderer.shaderProfile()==12;
+        session->runtime.aeroUltraHighScreenDroplets=
+            renderer.shaderProfile()==StorylandUltraHighShaderProfile;
+        session->tick(simulationSeconds,input,camera,pendingJump,pendingInteract,
+                      pendingAim,pendingFire,pendingReload,nullptr,pspShoulders);
+        if(displaySettings.psychicAction!=session->runtime.psychicAction) {
+          displaySettings.psychicAction=session->runtime.psychicAction;
+          displaySettings.save(storylandGameUserDirectory(displayRoot,session->vcs()),error);
+        }
+        session->publishCoop(coopTime);
+        pendingJump=pendingInteract=pendingReload=pendingAim=pendingFire=pendingCameraCentre=false;
+        pendingDive=pendingSurface=false;
+        pendingYaw=pendingPitch=0;
+      }
       if (wasActive && !session->active()) {
         panels = true;
         fingers.clear();
       }
       if (!loadingFrame&&!movieVisible&&!studio.active())
         audio.synchronize(*session);
+      if(psychicAiming&&session->runtime.psychicInput.aim)
+        storylandDrawPsychicAim(session->runtime.psychicMode,session->runtime.psychicAction,
+            session->runtime.psychicState.holding,session->runtime.psychicState.status,true);
       SDL_GL_GetDrawableSize(window, &width, &height);
       glViewport(0, 0, width, height);
       glClearColor(.06f, .035f, .055f, 1);
       glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-      if (session->loaded() && !loading.valid() && !loadingFrame && !movieVisible&&!studio.active())
-        renderer.draw(*session, width, height);
+      renderer.geometryAoTargetFps=displaySettings.frameMode==StorylandPlayFrameMode::Fps30?30:60;
+      renderer.performance.enabled=debugLogUi.isOpen();
+      if (session->loaded() && !loading.valid() && !loadingFrame && !movieVisible&&!studio.active()) {
+        if(liveWorldRequested&&liveViewport.begin()) {
+          const bool showHud=session->runtime.hud;
+          session->runtime.hud=false;
+          try {renderer.draw(*session,liveViewport.width(),liveViewport.height());}
+          catch(...) {session->runtime.hud=showHud;liveViewport.end();throw;}
+          session->runtime.hud=showHud;
+          liveViewport.end();
+        } else renderer.draw(*session, width, height);
+      }
     } catch (const std::bad_alloc &) {
-      error = "Storyland failed to allocate enough memory. Play was stopped.";
+      error = "Storyland ran out of memory and stopped the game.";
       gameMenu.close();
       audio.stop();
       session->stopGame();
@@ -1312,14 +2027,9 @@ int main(int argc, char **argv) {
           IM_COL32(
               0, 0, 0,
               int(std::clamp(session->runtime.entryFade, 0.f, 1.f) * 255)));
-    if (session->environment.fadeAlpha > 0)
-      presentation->AddRectFilled(
-          {0, toolbarBottom}, io.DisplaySize,
-          IM_COL32(
-              session->environment.fadingColor[0],
-              session->environment.fadingColor[1],
-              session->environment.fadingColor[2],
-              int(std::clamp(session->environment.fadeAlpha, 0.f, 1.f) * 255)));
+    const auto fade=session->presentationFade();
+    if(fade[3])presentation->AddRectFilled({0,toolbarBottom},io.DisplaySize,
+        IM_COL32(fade[0],fade[1],fade[2],fade[3]));
     if (movieVisible) {
       const float top = toolbarBottom;
       presentation->AddRectFilled({0, top}, size, IM_COL32_BLACK);
@@ -1336,13 +2046,15 @@ int main(int argc, char **argv) {
         presentation->AddImage(ImTextureID(playing->texture()),
             {size.x * bounds.left, top + (size.y - top) * bounds.top},
             {size.x * bounds.right, top + (size.y - top) * bounds.bottom});
-      } else {
+      } else if (!startAfterMovie||!storylandDrawLcsPspLegalCard(presentation,renderer.frontendAssets(),
+          openingSequence.currentLegalCard(),{0,top},size)) {
         const auto status = startAfterMovie ? openingSequence.status() : movie.status();
         presentation->AddText({20, top + 20}, IM_COL32_WHITE,
             status.empty() ? "Preparing movie..." : status.c_str());
       }
     }
-    if(studio.active())studio.draw(layout,pixelFont,programMusicError());
+    if(studio.active())studio.draw(layout,pixelFont,programMusicError(),
+        studio.musicTrack()==2?programMusicPulse():0.f);
     if(programTrack!=studio.musicTrack()) {
         programTrack=studio.musicTrack();
         setProgramMusic(programTrack);
@@ -1350,16 +2062,55 @@ int main(int argc, char **argv) {
     if(loadingFrame) {
       loadingPresentation.draw(loading.valid()?"Opening game data...":"Preparing game...");
     }
+    if(debugLogUi.isOpen()) {
+      StorylandGraphicsLogStats stats;stats.backend="OpenGL ES";stats.width=width;stats.height=height;
+      const auto* device=glGetString(GL_RENDERER);if(device)stats.device=reinterpret_cast<const char*>(device);
+      for(size_t stage=0;stage<StorylandRenderPerformance::Count;++stage)
+        stats.stages.emplace_back(StorylandRenderPerformance::displayNames[stage],renderer.performance.milliseconds[stage]);
+      stats.counts={{"World placements",renderer.performance.placements},{"Actors",renderer.performance.actors}};
+      debugLogUi.setGraphics(stats);
+    }
+    debugLogUi.draw(storylandGameUserDirectory(displayRoot,session->hasGameData()?session->vcs():true));
+    storylandDrawScmDebugger(scriptDebuggerOpen,session->program,session->mission,session->script);
+    if(showExperimentalEmulation) {
+        storylandDrawPs2Experimental(ps2ExperimentalOpen,session?session->gameRoot():std::filesystem::path{});
+        storylandDrawPspExperimental(pspExperimentalOpen);
+    }
     ImGui::Render();
     if(io.WantTextInput&&!SDL_IsTextInputActive())SDL_StartTextInput();
     else if(!io.WantTextInput&&SDL_IsTextInputActive())SDL_StopTextInput();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    const int display=SDL_GetWindowDisplayIndex(window);
+    const auto mode=session->active()?displaySettings.frameMode:StorylandPlayFrameMode::Fps60;
+    const bool unlimited=session->active()&&displaySettings.disableFrameLimiter;
+    if(presentationDirty||display!=presentationDisplay||mode!=presentationMode||
+       unlimited!=presentationUnlimited) {
+      presentationDirty=false;presentationDisplay=display;presentationMode=mode;
+      presentationUnlimited=unlimited;
+      SDL_DisplayMode displayMode{};
+      const int refresh=SDL_GetCurrentDisplayMode(display,&displayMode)==0?displayMode.refresh_rate:0;
+      const int interval=storylandPresentationSwapInterval(mode,refresh,unlimited);
+      const int requested=unlimited?0:(interval>0?interval:1);
+      const bool accepted=SDL_GL_SetSwapInterval(requested)==0;
+      presentationSynchronized=interval>0&&accepted&&SDL_GL_GetSwapInterval()==interval;
+      if(!accepted&&!unlimited)SDL_GL_SetSwapInterval(1);
+      nextPresentation=std::chrono::duration<double>(std::chrono::steady_clock::now()-startedAt).count();
+    }
     SDL_GL_SwapWindow(window);
+    if(!quit&&!unlimited) {
+      const double completed=std::chrono::duration<double>(std::chrono::steady_clock::now()-startedAt).count();
+      nextPresentation=storylandNextPresentationTime(nextPresentation,completed,
+          storylandPresentationFrameSeconds(mode,false),presentationSynchronized);
+      if(!presentationSynchronized)
+        std::this_thread::sleep_until(startedAt+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(nextPresentation)));
+    }
   }
   if (loading.valid())
     loading.wait();
   loadingPresentation.cancel();
   resources.reset();
+  liveViewport.release();
   setProgramMusic(0);
   openingSequence.stop();
   movie.stop();

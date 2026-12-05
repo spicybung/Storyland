@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,11 +30,23 @@ struct StorylandLoadingScreen {
     std::string name;
     RgbaImage image;
     bool fillViewport = false;
+    float displayAspect = 0;
 };
+
+inline std::pair<float,float> storylandLoadingImageSize(const StorylandLoadingScreen& screen,float width,float height) {
+    if(screen.displayAspect<=0&&screen.fillViewport)return {width,height};
+    const float aspect=screen.displayAspect>0?screen.displayAspect:float(screen.image.width)/std::max(1,screen.image.height);
+    const float fittedHeight=std::min(height,width/aspect);
+    return {fittedHeight*aspect,fittedHeight};
+}
+
+std::map<std::string,std::filesystem::path> storylandLcsPspScreenFiles(const std::filesystem::path& gamePath);
+std::filesystem::path storylandLcsPspLegalCard(const std::filesystem::path& gamePath,bool european,
+    const std::string& language);
 
 std::vector<StorylandLoadingScreen> storylandReadLoadingScreens(
     const std::filesystem::path& gamePath, bool vcs = false,
-    const std::filesystem::path& artworkDirectory = {});
+    const std::filesystem::path& artworkDirectory = {}, bool lcsPcArtwork = false);
 std::vector<StorylandLoadingScreen> storylandReadVcsSplashScreens(
     const std::filesystem::path& artworkDirectory = {});
 
@@ -63,6 +76,21 @@ inline std::vector<size_t> storylandLoadingScreenSelection(
         }
     }
     return selection;
+}
+
+template<class Runtime,class Environment>
+void storylandUpdateLevelSplash(Runtime& runtime,const Environment& environment,bool lcsPsp,uint32_t worldLevel) {
+    runtime.suppressLevelSplash=environment.suppressLevelSplash;
+    const bool scripted=environment.splashScreen!=runtime.lastScriptSplash;
+    runtime.lastScriptSplash=environment.splashScreen;
+    const bool valid=worldLevel>=1&&worldLevel<=3&&environment.area==0;
+    const bool crossing=lcsPsp&&valid&&runtime.lastSplashIsland&&runtime.lastSplashIsland!=worldLevel;
+    if(valid)runtime.lastSplashIsland=worldLevel;
+    if(scripted&&!environment.splashScreen.empty())runtime.splashScreen=environment.splashScreen;
+    else if(crossing&&!environment.suppressLevelSplash&&!environment.cutscene.playing&&!environment.camera.active)
+        runtime.splashScreen="splash"+std::to_string(worldLevel);
+    else return;
+    runtime.splashStartedAt=runtime.elapsed;
 }
 
 class StorylandLoadingSequence {

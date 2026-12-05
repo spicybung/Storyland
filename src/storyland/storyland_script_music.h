@@ -1,4 +1,5 @@
 #pragma once
+#include "src/re/reVCS/audio/Radio.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,16 +14,29 @@ struct StorylandScriptMusicEmitter {
     template<class Archive> void saveState(Archive& archive) {archive(position,radius,stream);}
 };
 
-inline int32_t storylandVcsMusicPositionFromMilliseconds(uint64_t milliseconds) {
-    // 04FB converts the native stream byte position by 308/256. The host
-    // provides a millisecond cursor, whose retail VB conversion is 7/256.
-    const uint64_t maximum=uint64_t(std::numeric_limits<int32_t>::max());
-    if(milliseconds>maximum*7u/308u)return std::numeric_limits<int32_t>::max();
-    const uint64_t bytes=milliseconds*256u/7u;
-    return int32_t(std::min(bytes*308u/256u,maximum));
+inline int32_t storylandVcsMusicPositionFromMilliseconds(uint64_t milliseconds, bool psp = false) {
+    return StorylandVcsRadio::scriptPositionFromMilliseconds(milliseconds, psp);
 }
 
-inline const char* storylandVcsMusicStreamStem(int stream) {
+inline const char* storylandVcsMusicStreamStem(int stream,bool psp=false) {
+    if(psp) {
+        switch(stream) {
+        case 5:return "wave_am";
+        case 11:return "sawmill_working_loop";
+        case 21:return "amb_biker_bar";
+        case 22:return "construction";
+        case 23:return "philcollins";
+        case 53:return "intro";
+        case 63:return "mara3";
+        case 64:return "mara4";
+        case 79:return "bryb2";
+        case 80:return "bryb4";
+        case 82:return "lanc2";
+        case 87:return "lanc7";
+        case 107:return "diac5";
+        default:break;
+        }
+    }
     // VCS PS2 CDSTREAM.IRX, 112 path records at module address 0x6410.
     static constexpr const char* names[]={
         "flash","vrock","paradise","vcpr","vcfl","wave","fresh","espant",

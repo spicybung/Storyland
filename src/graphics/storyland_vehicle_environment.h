@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 struct StorylandVehicleEnvironmentState {
     bool viewerOpen = false;
@@ -106,6 +108,27 @@ inline bool storylandVehicleEnvironmentInsideProbe(
     const float dz = z - eye[2];
     return std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
         dx * dx + dy * dy + dz * dz <= radius * radius;
+}
+
+template<class Areas>
+inline std::array<std::vector<std::pair<size_t,size_t>>,2> storylandVehicleEnvironmentPlacements(
+    const Areas& areas, const std::vector<size_t>& offsets, const std::vector<uint8_t>& selected,
+    const std::array<float,3>& position) {
+    std::array<std::vector<std::pair<size_t,size_t>>,2> result;
+    for(size_t area=0;area<areas.size()&&area<offsets.size();++area) {
+        if(offsets[area]>=selected.size())continue;
+        const auto& placements=areas[area]->placements();
+        const size_t count=std::min(placements.size(),selected.size()-offsets[area]);
+        for(size_t index=0;index<count;++index) {
+            if(!selected[offsets[area]+index])continue;
+            const auto& placement=placements[index];
+            if(placement.passName=="LIGHTS"||!storylandVehicleEnvironmentInsideProbe(
+                position,placement.x,placement.y,placement.z))continue;
+            const bool transparent=placement.passName=="TRANSPARENT"||placement.passName=="NOZWRITE";
+            result[transparent?1u:0u].emplace_back(area,index);
+        }
+    }
+    return result;
 }
 
 inline constexpr std::array<std::array<float,3>,6> StorylandEnvironmentDirections{{

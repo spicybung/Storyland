@@ -14,7 +14,7 @@ final class StorylandCompanionFiles {
             return new String[]{stem + ".img"};
         }
         if (lower.endsWith(".dtz") || lower.equals("game.bin")) {
-            return new String[]{"gta3PS2.img", "gta3PSP.img"};
+            return new String[]{"gta3PS2.img", "gta3PSP.img", "gta3PSPHR.img", "gta3.img"};
         }
         if (lower.endsWith(".img")) {
             if (lower.startsWith("gta3ps")) {

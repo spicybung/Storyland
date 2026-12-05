@@ -25,6 +25,9 @@ constexpr PcArtworkFile pcArtworkFiles[] = {
     {StorylandPcTexturePack::Fonts, "fonts", "fonts.xtx"},
     {StorylandPcTexturePack::Particles, "particle", "particle.xtx"},
     {StorylandPcTexturePack::Buttons, "pcbtns", "pcbtns.xtx"},
+    {StorylandPcTexturePack::LcsHud, "lcs_hud", "lcs/hd_hud.txd"},
+    {StorylandPcTexturePack::LcsFonts, "lcs_fonts", "lcs/hd_fonts.txd"},
+    {StorylandPcTexturePack::LcsWorldSigns, "lcs_signs", "lcs/hd_world_signs.txd"},
 };
 
 std::filesystem::path pcArtworkDirectory() {
@@ -93,7 +96,9 @@ bool storylandReadPcTextures(StorylandPcTexturePack pack,
         }
         LeedsTextureArchive archive;
         std::string error;
-        if (!archive.loadFromMemory(bytes, LeedsPlatform::Auto, error,
+        const bool desktopRw = pack == StorylandPcTexturePack::LcsHud || pack == StorylandPcTexturePack::LcsFonts ||
+            pack == StorylandPcTexturePack::LcsWorldSigns;
+        if (!archive.loadFromMemory(bytes, desktopRw ? LeedsPlatform::DesktopRw : LeedsPlatform::Auto, error,
                 std::filesystem::path(file.path).wstring()) || archive.textures().empty() ||
             archive.textures().size() > 256) {
             failed(file.path, error.empty() ? "invalid texture dictionary." : error);

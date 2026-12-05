@@ -7,8 +7,22 @@
 
 enum class StorylandDffTarget {
     SanAndreas,
-    MobileLcs
+    MobileLcs,
+    Gta3,
+    ViceCity,
+    Custom
 };
+
+struct StorylandDffExportOptions {
+    StorylandDffTarget target = StorylandDffTarget::SanAndreas;
+    uint32_t rwVersion = 0u;
+    uint16_t build = 0xFFFFu;
+};
+
+uint32_t storylandDffDefaultVersion(StorylandDffTarget target);
+bool storylandValidateDffExportOptions(
+    const StorylandDffExportOptions& options, std::string& error);
+uint32_t storylandDffLibraryId(const StorylandDffExportOptions& options);
 
 struct StorylandDffExportFrame {
     std::string name;
@@ -54,7 +68,19 @@ bool storylandBuildDffExportScene(
 
 bool storylandWriteDff(
     const StorylandDffExportScene& scene,
+    const StorylandDffExportOptions& options,
+    std::vector<uint8_t>& output,
+    std::string& error);
+
+bool storylandWriteDff(
+    const StorylandDffExportScene& scene,
     StorylandDffTarget target,
+    std::vector<uint8_t>& output,
+    std::string& error);
+
+bool storylandConvertModelToDff(
+    const StorylandModelFile& source,
+    const StorylandDffExportOptions& options,
     std::vector<uint8_t>& output,
     std::string& error);
 

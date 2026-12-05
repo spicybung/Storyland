@@ -2,7 +2,8 @@ static void captureStorylandVehicleEnvironment(
     const std::vector<const StorylandArchiveBrowser*>& browsers,
     const StorylandNativePoint& eye,float farClip,
     const StorylandWorldDetailPlan* details=nullptr,
-    const std::vector<uint8_t>* selected=nullptr,bool reflectivePreview=false) {
+    const std::vector<uint8_t>* selected=nullptr,bool reflectivePreview=false,
+    const StorylandC2dWorldLightState* frameLightState=nullptr) {
     auto& state=gVehicleEnvironment;
     glGetFloatv(GL_MODELVIEW_MATRIX,state.cameraView.data());
     if(!state.enabled) {state.ready=false;state.completedFaces=0;state.nextCaptureFace=0;return;}
@@ -93,8 +94,13 @@ static void captureStorylandVehicleEnvironment(
         std::vector<uint8_t> visible;
     };
     std::vector<EnvironmentArea> areas(browsers.size());
-    const StorylandC2dWorldLightState worldLightState(gDtzArchive.leeds2dfxEffects(),
-        gDtzArchive.leeds2dfxWorldInstances(),storylandWorldLightClock());
+    std::optional<StorylandC2dWorldLightState> localLightState;
+    if(!frameLightState) {
+        localLightState.emplace(gDtzArchive.leeds2dfxEffects(),
+            gDtzArchive.leeds2dfxWorldInstances(),storylandWorldLightClock());
+        frameLightState=&*localLightState;
+    }
+    const auto& worldLightState=*frameLightState;
     for(size_t area=0;area<browsers.size();++area)if(browsers[area]) {
         const auto& browser=*browsers[area];
         auto& frame=areas[area];

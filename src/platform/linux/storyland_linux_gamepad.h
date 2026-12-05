@@ -1,11 +1,49 @@
 #pragma once
 
 #include "src/platform/windows/storyland_controller.h"
+#include "src/re/reVCS/frontend/PSPMenuSettings.h"
 #include "src/storyland/storyland_play_test.h"
+#include "src/storyland/storyland_retail_pc_camera.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+
+inline void storylandConfigureLinuxPspGamepad(StorylandControllerState& controller,
+    bool pspControls, bool gameplayEnabled, const StorylandVcsPspMenuSettings& preferences) {
+    controller.directionalForMovement = !pspControls;
+    controller.suppressAnalogMovement = false;
+    if (pspControls && gameplayEnabled)
+        preferences.swapDirections(controller.pad);
+}
+
+inline StorylandPspCameraInput storylandConfigureLinuxPspCamera(
+    StorylandControllerState& controller, bool pspControls, bool driving, bool aircraft,
+    const StorylandVcsPspMenuSettings& preferences, StorylandPlayTestCameraInput& camera,
+    float seconds) {
+    const auto result = pspControls ? storylandPspCameraInput(controller, driving, aircraft,
+        preferences.padSetup == 0) : StorylandPspCameraInput{};
+    controller.suppressAnalogMovement = pspControls && result.suppressMovement;
+    if (pspControls && result.freeAim) camera.freeAim = true;
+    const int horizontal = pspControls && result.lookAround ? controller.pad[0] : controller.pad[2];
+    const int vertical = pspControls && result.lookAround ? controller.pad[1] : controller.pad[3];
+    if (pspControls) {
+        camera.yawDelta += -storylandRetailCameraStick(horizontal) * 110.0f * seconds;
+        camera.pitchDelta += storylandRetailCameraStick(vertical) * 78.0f * seconds;
+    } else {
+        camera.yawDelta += -float(horizontal) / 128.0f * 100.0f * seconds;
+        camera.pitchDelta += float(vertical) / 128.0f * 70.0f * seconds;
+    }
+    return result;
+}
+
+inline StorylandPspCameraInput storylandLinuxPspNativeCamera(
+    const std::array<int16_t, 20>& pad, bool driving, bool aircraft,
+    const StorylandVcsPspMenuSettings& preferences) {
+    StorylandControllerState controller;
+    std::copy(pad.begin(), pad.end(), controller.pad.begin());
+    return storylandPspCameraInput(controller, driving, aircraft, preferences.padSetup == 0);
+}
 
 inline int storylandStrongerGamepadAxis(int keyboard, int gamepad) {
     return std::abs(gamepad) > std::abs(keyboard) ? gamepad : keyboard;

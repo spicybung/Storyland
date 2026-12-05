@@ -2,8 +2,9 @@
 
 #include "src/storyland/storyland_native_speech.h"
 #include "src/storyland/storyland_native_random.h"
-#include "src/re/reVCS/audio/storyland_vcs_speech_audio.h"
-#include "src/re/reLCS2/audio/storyland_lcs_script_speech.h"
+#include "src/re/reVCS/audio/SpeechAudio.h"
+#include "src/re/reLCS2/audio/ScriptSpeech.h"
+#include "src/re/reLCS2/audio/CarjackSpeech.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -11,6 +12,10 @@
 
 constexpr uint16_t StorylandNoCharacterSpeech=0xEF;
 constexpr uint64_t StorylandPlayerSpeechIdentity=1;
+
+inline bool storylandCarjackSpeechEvent(bool vcs, uint16_t event) {
+    return vcs ? event == 0x78 || event == 0x7A : storylandLcsCarjackSpeechEvent(event);
+}
 
 inline uint64_t storylandNewCharacterSpeechIdentity() {
     static std::atomic<uint64_t> next{2};
@@ -21,7 +26,7 @@ struct StorylandCharacterSpeechTiming {
     uint32_t nextDelay,nextRandom,repeatDelay,repeatRandom,sharedDelay;
 };
 inline constexpr std::array<StorylandCharacterSpeechTiming,58> StorylandVcsCharacterSpeechTiming={{
-#include "src/re/reVCS/audio/storyland_vcs_speech_timing.inc"
+#include "src/re/reVCS/audio/SpeechTiming.inc"
 }};
 
 struct StorylandCharacterSpeechQueue {
@@ -126,17 +131,22 @@ inline const StorylandCharacterSpeechTiming* storylandLcsPlayerSpeechTiming(uint
     static constexpr StorylandCharacterSpeechTiming bullet{100,2,100,2,1000};
     static constexpr StorylandCharacterSpeechTiming burning{1500,500,1500,1000,3000};
     static constexpr StorylandCharacterSpeechTiming defend{200,200,200,200,1000};
+    static constexpr StorylandCharacterSpeechTiming jacking{800,200,1000,500,2000};
+    static constexpr StorylandCharacterSpeechTiming jacked{800,400,2000,1000,2600};
     switch(event) {
     case 0x67:return &death;
     case 0x68:case 0x69:case 0x6A:return &ordinary;
     case 0x6B:return &bullet;
     case 0x6C:return &burning;
+    case 0x79:return &jacking;
+    case 0x7B:return &jacked;
     case 0x8B:return &defend;
     default:return nullptr;
     }
 }
 
 inline const StorylandSpeechRange* storylandLcsPlayerSpeechRange(uint16_t event) {
+    if (storylandLcsCarjackSpeechEvent(event)) return storylandLcsCarjackSpeechRange(0, event);
     // GetPlayerTalkSfx 0x1A9238 uses absolute sample IDs, including NO_SAMPLE for death.
     static constexpr StorylandSpeechRange ranges[]={
         {0,0x68,0,4797,16}, {0,0x69,0,4813,15}, {0,0x6A,0,4785,12},

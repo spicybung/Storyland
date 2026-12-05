@@ -3,6 +3,7 @@ uniform sampler2D tex1;
 uniform int uUseTexture;
 uniform int uRenderMode;
 uniform int uPrelightMode;
+uniform float uChristmasNeutralAmount;
 uniform vec3 uFogColor;
 uniform vec3 uPs2Fog;
 uniform int uPs2TextureFunction;
@@ -97,7 +98,6 @@ vec4 ps2TextureFunction(vec4 texel, vec4 fragment) {
 }
 
 void main() {
-    vec4 primary = floor(clamp(vPs2Color / vPs2ClipW, 0.0, 255.0) + 0.0001);
     vec4 texel = vec4(128.0);
     if (uUseTexture != 0) {
         texel = floor(texture2D(tex0, vTex0) * 255.0 + 0.5);
@@ -109,9 +109,11 @@ void main() {
         gl_FragColor = inspection;
         return;
     }
+    vec4 primary = floor(clamp(vPs2Color / vPs2ClipW, 0.0, 255.0) + 0.0001);
     vec4 color = uUseTexture != 0 ? ps2TextureFunction(texel, primary) : primary;
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
     if (uPs2BudokaiReflection != 0 && (uDualTextureMode == 2 || uDualTextureMode == 4) &&
+            uDualTextureStrength > 0.0 &&
             uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2)) {
         vec2 environmentUv = uDualTextureMode == 4
             ? ps2BudokaiEnvironmentAtlasUv(reflect(-normalize(vPs2ReflectionView),
@@ -128,13 +130,19 @@ void main() {
         vec3 fogColor = floor(clamp(uFogColor, 0.0, 1.0) * 255.0 + 0.0001);
         color.rgb = floor(color.rgb * fog / 256.0) + floor(fogColor * (255.0 - fog) / 256.0);
     }
-    if (uDualTextureMode == 2 && uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2)
+    if (uDualTextureMode == 2 && uPs2EnvironmentCoefficient >= 2.0 &&
+            uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2)
 #if STORYLAND_PS2_BUDOKAI_REFLECTION
             && uPs2BudokaiReflection == 0
 #endif
             ) {
         vec4 environment = floor(texture2D(tex1, vNativeEnvironmentUV * uDualTextureScale.xy) * 255.0 + 0.5);
         color.rgb = ps2EnvironmentReflection(color.rgb, environment.rgb, primary.rgb, uPs2EnvironmentCoefficient);
+    }
+    if (uChristmasNeutralAmount > 0.0 && uPrelightMode == 0 &&
+            (uRenderMode == 0 || uRenderMode == 2)) {
+        float luminance = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+        color.rgb = mix(color.rgb, vec3(luminance), clamp(uChristmasNeutralAmount, 0.0, 1.0));
     }
     gl_FragColor = vec4(color.rgb / 255.0, clamp(color.a / 128.0, 0.0, 1.0));
 }

@@ -1,0 +1,133 @@
+{
+  "format": "DYOMVCS",
+  "version": 1,
+  "game": "VCS",
+  "title": "Baxter getaway",
+  "author": "Storyland",
+  "description": "An editable combat and driving sample: survive a Beretta-equipped attacker, defeat that target, enter the marked Perennial, and drive to the final checkpoint. Actor 37 (bmycr), vehicle 176 (peren), and weapon 19 (Beretta, model 346) are verified original VCS IDs. The reward is confined to the isolated play test.",
+  "player": {
+    "position": {
+      "x": -1592.25,
+      "y": -144.375,
+      "z": 13.6025715,
+      "heading": -90.0
+    },
+    "health": 100,
+    "armour": 100,
+    "weapon": 19,
+    "ammunition": 160
+  },
+  "hour": 12,
+  "minute": 0,
+  "weather": 0,
+  "reward": 500,
+  "timeLimitSeconds": 240.0,
+  "successText": "Mission passed",
+  "failureText": "Mission failed. Retry from the DYOM editor.",
+  "entities": [
+    {
+      "id": "guard",
+      "name": "Attacking guard",
+      "kind": "actor",
+      "model": 37,
+      "position": {
+        "x": -1581.25,
+        "y": -140.375,
+        "z": 13.6025715,
+        "heading": 90.0
+      },
+      "health": 60,
+      "weapon": 19,
+      "ammunition": 34,
+      "pedestrianType": 4,
+      "behavior": "attack_player",
+      "primaryColor": -1,
+      "secondaryColor": -1,
+      "pickupType": 3,
+      "mustSurvive": false
+    },
+    {
+      "id": "getaway",
+      "name": "Getaway Perennial",
+      "kind": "vehicle",
+      "model": 176,
+      "position": {
+        "x": -1583.25,
+        "y": -151.375,
+        "z": 13.6025715,
+        "heading": -90.0
+      },
+      "health": 1000,
+      "weapon": 0,
+      "ammunition": 0,
+      "pedestrianType": 4,
+      "behavior": "idle",
+      "primaryColor": 6,
+      "secondaryColor": 6,
+      "pickupType": 3,
+      "mustSurvive": true
+    }
+  ],
+  "objectives": [
+    {
+      "id": "survive",
+      "text": "Survive the attacker for three seconds. Keep the getaway car intact.",
+      "kind": "survive",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "",
+      "durationSeconds": 3.0,
+      "timeLimitSeconds": 0.0
+    },
+    {
+      "id": "defeat_guard",
+      "text": "Defeat the marked attacker.",
+      "kind": "defeat_actor",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "guard",
+      "durationSeconds": 5.0,
+      "timeLimitSeconds": 90.0
+    },
+    {
+      "id": "enter_car",
+      "text": "Enter the marked Perennial.",
+      "kind": "enter_vehicle",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "getaway",
+      "durationSeconds": 5.0,
+      "timeLimitSeconds": 60.0
+    },
+    {
+      "id": "drive_out",
+      "text": "Drive the Perennial to the final marker.",
+      "kind": "reach_point_in_vehicle",
+      "position": {
+        "x": -1570.25,
+        "y": -151.375,
+        "z": 13.6025715,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "getaway",
+      "durationSeconds": 5.0,
+      "timeLimitSeconds": 90.0
+    }
+  ]
+}

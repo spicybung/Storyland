@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/re/reVCS/runtime/storyland_vcs_attachment.h"
+#include "src/re/reVCS/runtime/Attachment.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include "src/storyland/storyland_weapon_attachment.h"
 

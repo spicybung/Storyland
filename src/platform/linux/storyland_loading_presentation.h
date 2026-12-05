@@ -14,13 +14,13 @@ class StorylandLoadingPresentation {
 public:
     ~StorylandLoadingPresentation() { cancel(); }
 
-    void start(const std::filesystem::path& path, bool vcs, unsigned chapter = 1) {
+    void start(const std::filesystem::path& path, bool vcs, bool pcArtwork) {
         const float previousProgress = openingStage && sequence.active() ? progress : 0.0f;
         cancel();
         progress = previousProgress;
-        screens = storylandReadLoadingScreens(path, vcs);
+        screens = storylandReadLoadingScreens(path, vcs, {}, pcArtwork);
         vcsArtwork = vcs;
-        currentChapter = chapter >= 1 && chapter <= 3 ? chapter : 1;
+        currentChapter = 1;
         selection = storylandLoadingScreenSelection(screens, vcsArtwork, currentChapter);
         sequence.begin(selection.size());
     }
@@ -92,14 +92,9 @@ public:
         if (texture && textureScreen < screens.size() &&
             std::find(selection.begin(), selection.end(), textureScreen) != selection.end()) {
             const auto& screen = screens[textureScreen];
-            const auto& image = screen.image;
-            ImVec2 origin{0, 0};
-            ImVec2 extent = size;
-            if (!screen.fillViewport) {
-                const float scale = std::min(size.x / float(image.width), size.y / float(image.height));
-                extent = {float(image.width) * scale, float(image.height) * scale};
-                origin = {(size.x - extent.x) * .5f, (size.y - extent.y) * .5f};
-            }
+            const auto fitted=storylandLoadingImageSize(screen,size.x,size.y);
+            const ImVec2 extent(fitted.first,fitted.second);
+            const ImVec2 origin((size.x-extent.x)*.5f,(size.y-extent.y)*.5f);
             draw->AddImage(static_cast<ImTextureID>(texture), origin,
                 {origin.x + extent.x, origin.y + extent.y});
         }

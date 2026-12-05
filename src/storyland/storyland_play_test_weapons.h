@@ -3,7 +3,7 @@
 #include "src/storyland/storyland_mission_vm.h"
 
 bool storylandGiveWeapon(StorylandPlayTestRuntime& runtime,size_t weapon,int ammunition,bool equip=true);
-bool storylandCyclePlayerWeapon(StorylandPlayTestRuntime& runtime);
+bool storylandCyclePlayerWeapon(StorylandPlayTestRuntime& runtime,int direction=1);
 size_t storylandBetaWeaponIndex(const StorylandPlayTestRuntime& runtime,StorylandBetaWeapon feature,bool vcs);
 void storylandUpdateBetaWeaponGrants(StorylandPlayTestRuntime& runtime);
 bool storylandSetBetaWeaponEnabled(StorylandPlayTestRuntime& runtime,StorylandBetaWeapon feature,
@@ -31,6 +31,19 @@ bool storylandReturnPlayerWeapons(StorylandPlayTestRuntime& runtime);
 bool storylandApplyMissionCharacterDamage(StorylandPlayTestRuntime& runtime,
     const StorylandMissionCharacterDamage& request, bool creditLocalPlayer = true);
 bool storylandExplodeMissionCharacterHead(StorylandPlayTestRuntime& runtime, int32_t handle);
+bool storylandIgnitePowerPed(StorylandPlayTestRuntime& runtime,bool mission,int32_t target,
+    const StorylandNativePoint& position);
+bool storylandDamagePowerPed(StorylandPlayTestRuntime& runtime,bool mission,int32_t target,
+    float damage,const StorylandNativePoint& position,const StorylandNativePoint& source);
+bool storylandBurstPowerPed(StorylandPlayTestRuntime& runtime,bool mission,int32_t target,
+    const StorylandNativePoint& position,const StorylandNativePoint& source);
+bool storylandIgnitePowerVehicle(StorylandPlayTestRuntime& runtime,size_t slot);
+void storylandCaptureVehicleFireSource(StorylandPlayTestRuntime& runtime,size_t slot,
+    StorylandMissionEnvironment::DamageSource source,bool physicalCollision=false,float previousHealth=250.0f);
+void storylandArmVehicleLethalExplosion(StorylandPlayTestRuntime& runtime,size_t slot,
+    StorylandMissionEnvironment::DamageSource source,bool delayed);
+StorylandMissionEnvironment::DamageSource storylandResolveVehicleFireSource(
+    const StorylandPlayTestRuntime& runtime,const StorylandVehicleFireSource& source);
 void storylandReloadWeapon(StorylandPlayTestRuntime& runtime);
 void storylandSetPlayTestWantedLevel(StorylandPlayTestRuntime& runtime,int wanted);
 bool storylandTakePhotograph(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& nativeWorld);
@@ -57,11 +70,13 @@ bool storylandHasPlayTestTarget(const StorylandPlayTestRuntime& runtime);
 bool storylandPlayTestTargetNativeRoot(const StorylandPlayTestRuntime& runtime,
     StorylandNativePoint& result);
 bool storylandPlayTestAimKeepsHeading(const StorylandPlayTestRuntime& runtime);
-bool storylandPlayTestAimBlocksMovement(const StorylandPlayTestRuntime& runtime);
+bool storylandPlayTestAimBlocksMovement(const StorylandPlayTestRuntime& runtime, bool fireHeld=false,
+    bool aimHeld=false);
 void storylandClearPlayTestTarget(StorylandPlayTestRuntime& runtime);
 void storylandPreparePlayTestTarget(StorylandPlayTestRuntime& runtime,
     const StorylandNativeWorld& world, const std::vector<StorylandNativeTrafficActor>& pedestrians,
-    const StorylandNativePoint& player, float& heading, bool targetHeld);
+    const StorylandNativePoint& player, float& heading, bool targetHeld,
+    int cycleDirection=0,const StorylandNativePoint* cameraPosition=nullptr);
 void storylandUpdatePlayTestWeapons(StorylandPlayTestRuntime& runtime,const StorylandNativeWorld& world,
     std::vector<StorylandNativeTrafficActor>& pedestrians,const StorylandNativePoint& player,
     float& heading,float cameraYaw,bool targetHeld,bool fire,bool reloadPressed,float seconds,
@@ -72,6 +87,9 @@ void storylandStoreScriptProjectiles(StorylandPlayTestRuntime& runtime);
 void storylandDamagePlayTestPed(StorylandPlayTestRuntime& runtime,size_t index,float damage,
     const StorylandNativePoint& position,bool playerAttack,bool vehicleImpact=false,uint8_t hitDirection=0,
     const StorylandNativePoint* source=nullptr);
+void storylandDamagePlayTestPedWithMelee(StorylandPlayTestRuntime& runtime,size_t index,float damage,
+    const StorylandNativePoint& position,const StorylandWeaponDefinition& weapon,
+    const StorylandNativePoint& source);
 void storylandDamagePlayTestPedWithVehicle(StorylandPlayTestRuntime& runtime,size_t index,float damage,
     const StorylandNativePoint& position,bool playerAttack,int32_t nativeWeapon,uint8_t hitDirection,
     const StorylandNativePoint& source,uint8_t hitPiece=0);
@@ -87,6 +105,8 @@ bool storylandFireHunterGun(StorylandPlayTestRuntime& runtime,const StorylandNat
     const std::vector<StorylandNativeTrafficActor>& pedestrians,int32_t handle,std::string& error,
     const StorylandWeaponDefinition* nativeWeapon=nullptr);
 
+bool storylandWreckMissionVehicleWithoutExplosion(StorylandPlayTestRuntime& runtime,
+    const std::vector<StorylandNativeTrafficActor>& vehicles,int32_t handle);
 bool storylandWreckPlayTestVehicle(StorylandPlayTestRuntime& runtime,
     const std::vector<StorylandNativeTrafficActor>& vehicles,size_t slot);
 void storylandDetonatePlayTestVehicle(StorylandPlayTestRuntime& runtime,

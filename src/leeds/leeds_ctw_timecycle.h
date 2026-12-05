@@ -30,7 +30,7 @@ public:
                 uint32_t(bytes[offset + 2]) << 16 | uint32_t(bytes[offset + 3]) << 24;
             std::memcpy(&source[index], &word, 4);
             if (source[index] != -4096 && (source[index] < 0 || source[index] > 255 * 4096)) {
-                error = "PSP timecycle.dat contains a value outside the native byte-channel range.";
+                error = "PSP timecycle.dat contains a color or lighting value outside the allowed range of 0 to 255.";
                 return false;
             }
         }

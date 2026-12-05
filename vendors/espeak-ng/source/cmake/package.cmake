@@ -12,7 +12,7 @@ list(APPEND CPACK_SOURCE_IGNORE_FILES
   /docs/
   /emscripten/
   /fastlane/
-  /tools/
+  /scripts/
   /vim/
 )
 

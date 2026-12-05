@@ -1,6 +1,8 @@
 #pragma once
 #include "src/storyland/storyland_mission_vm.h"
 
+class StorylandScmFile;
+
 class StorylandMissionProgram {
 public:
     StorylandMissionProgram() {
@@ -9,7 +11,12 @@ public:
     }
     bool start(const std::vector<uint8_t>& scm,uint32_t mainOffset,
         const std::vector<uint32_t>& missionOffsets,StorylandMissionVm& mission,
-        StorylandMissionEnvironment& environment,bool vcs=true);
+        StorylandMissionEnvironment& environment,bool vcs=true,
+        StorylandVcsOpcodePlatform platform=StorylandVcsOpcodePlatform::Ps2);
+    bool startWorldServices(const StorylandScmFile& script,StorylandMissionVm& mission,
+        StorylandMissionEnvironment& environment,bool vcs,const std::vector<int32_t>& initialGlobals,
+        const std::map<size_t,std::string>& initialStrings,
+        StorylandVcsOpcodePlatform platform=StorylandVcsOpcodePlatform::Ps2);
     bool seedPersistentGlobals(const std::map<size_t,int32_t>& saved,StorylandMissionVm& mission) {
         if(!running)return false;
         for(const auto& entry:saved)if(entry.first>=globals.size())return false;
@@ -17,13 +24,26 @@ public:
         main.globals=globals;mission.globals=globals;return true;
     }
     const std::vector<int32_t>& persistentSaveGlobals() const {return globals;}
+    const std::map<size_t,std::string>& persistentGlobalStrings() const {return strings;}
+    bool updateExternalGlobals(const StorylandMissionVm& source, StorylandMissionVm& mission) {
+        if(!running || source.globals.size()!=globals.size())return false;
+        globals=source.globals;strings=source.globalStrings;
+        mission.globals=globals;mission.globalStrings=strings;
+        return true;
+    }
     void stop();
+    void stopSelectedMission(StorylandMissionVm& mission);
     void failMission(StorylandMissionVm& mission,const std::string& reason);
     bool startCoopMission(int32_t index, StorylandMissionVm& mission);
     bool restartMission(int32_t index, StorylandMissionVm& mission);
+    bool startSelectedMission(const StorylandScmFile& script, int32_t index,
+        StorylandMissionVm& mission, StorylandMissionEnvironment& environment, bool vcs,
+        StorylandVcsOpcodePlatform platform=StorylandVcsOpcodePlatform::Ps2);
     bool applyCoopOutcome(StorylandMissionVm& mission, StorylandMissionOutcome outcome,
         StorylandMissionFailure failure, const std::string& key);
     void tick(uint32_t elapsedMilliseconds,StorylandMissionVm& mission);
+    // Executes at most one opcode in a paused thread without advancing time.
+    bool debuggerStep(StorylandMissionVm& mission,const StorylandMissionVm* target);
     bool active() const {return running;}
     bool consumeMissionCleanupRequests(StorylandMissionVm& mission) {
         bool requested=false;
@@ -161,13 +181,14 @@ public:
         const auto bind=[&](StorylandMissionVm& vm) {
             vm.sharedRetailScript=source.sharedRetailScript;vm.script=source.script;
             vm.opcodeDefinitions=source.opcodeDefinitions;vm.provisionalOpcodes=source.provisionalOpcodes;
+            vm.vcsOpcodePlatform=source.vcsOpcodePlatform;
             vm.environment=&environment;
             if(!vm.validSavedExecution(vm.scriptBytes().size()))return false;
             return true;
         };
         if(background.size()>96||!bind(main))return false;
         for(auto& vm:background)if(!bind(vm))return false;
-        return missionIndex>=-1&&(missionIndex<0||size_t(missionIndex)<offsets.size());
+        return missionIndex>=-1&&(missionIndex<0||size_t(missionIndex)<offsets.size())&&bindWorldServices();
     }
 private:
     bool running=false;
@@ -179,6 +200,13 @@ private:
     std::map<size_t,std::string> strings;
     std::string diagnostic;
     std::set<std::string> backgroundErrors;
+    int32_t worldAreaGlobal=-1;
+    int32_t worldDefaultArea=-1;
+    std::vector<std::pair<int32_t,int32_t>> worldAreaModes;
+    bool bindWorldServices();
+    int32_t stuntSuppressionGlobal() const;
+    int32_t selectedUniqueStuntSuppressionGlobal(const StorylandMissionVm& mission) const;
+    void synchronizeWorldArea();
     void publish(const StorylandMissionVm& vm);
     void processScriptTerminations(StorylandMissionVm& mission);
     void run(StorylandMissionVm& vm,uint32_t elapsedMilliseconds,bool advanceEnvironment);

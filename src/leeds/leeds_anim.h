@@ -104,6 +104,8 @@ public:
         const std::vector<std::string>& allowedNames);
     void removeDecodedBank(const std::string& bankName);
     bool isIfp() const;
+    bool usesVcsNativeSequenceIds() const { return nativeBoneIdFlag == 8u; }
+    uint16_t nativeSequenceIdFlag() const { return nativeBoneIdFlag; }
     bool isManhuntIfp() const { return manhuntIfp; }
 
     std::vector<StorylandAnimPoseBone> poseAt(float seconds) const;

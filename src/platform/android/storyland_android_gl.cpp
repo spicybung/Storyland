@@ -21,7 +21,7 @@ Matrix multiply(const Matrix &a, const Matrix &b) {
   return result;
 }
 struct Vertex {
-  float position[4], color[4], uv[2], uv1[2], normal[3];
+  float position[4], color[4], uv[2], uv1[2], normal[3], ao;
 };
 struct Attribute {
   const unsigned char *pointer = nullptr;
@@ -32,11 +32,16 @@ struct Attribute {
 struct SavedState {
   GLbitfield bits = 0;
   bool texture = false, alpha = false;
-  GLboolean depth = false, blend = false, cull = false, scissor = false, writeDepth = true;
+  GLboolean depth = false, blend = false, cull = false, scissor = false, stencil = false, dither = false;
+  GLboolean polygonOffsetFill = false, writeDepth = true;
   GLint source = GL_ONE, destination = GL_ZERO, sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
   GLint blendRgb = GL_FUNC_ADD, blendAlpha = GL_FUNC_ADD, depthFunction = GL_LESS;
   GLint cullFace = GL_BACK, frontFace = GL_CCW, activeTexture = GL_TEXTURE0;
+  GLint stencilClear = 0;
+  std::array<GLint, 2> stencilFunction{}, stencilReference{}, stencilReadMask{}, stencilWriteMask{};
+  std::array<GLint, 2> stencilFail{}, stencilDepthFail{}, stencilDepthPass{};
   float line = 1, alphaLimit = 0, pointSize = 1, clearDepth = 1;
+  float polygonOffsetFactor = 0, polygonOffsetUnits = 0;
   GLenum alphaFunction = GL_GREATER;
   GLenum matrix = GL_MODELVIEW;
   std::array<float, 4> color{1, 1, 1, 1};
@@ -47,7 +52,7 @@ struct SavedState {
 };
 struct SavedClientState {
   Attribute position, color, normal;
-  std::array<Attribute, 2> uv;
+  std::array<Attribute, 3> uv;
   unsigned textureUnit = 0;
   GLint vertexArray = 0, arrayBuffer = 0, elementBuffer = 0;
 };
@@ -59,8 +64,8 @@ struct Context {
   std::vector<SavedClientState> clientStates;
   GLenum matrixMode = GL_MODELVIEW, primitive = GL_TRIANGLES;
   unsigned textureUnit = 0;
-  Attribute position, color, uv[2], normal;
-  Vertex current{{0, 0, 0, 1}, {1, 1, 1, 1}, {0, 0}, {0, 0}, {0, 0, 1}};
+  Attribute position, color, uv[3], normal;
+  Vertex current{{0, 0, 0, 1}, {1, 1, 1, 1}, {0, 0}, {0, 0}, {0, 0, 1}, 1.0f};
   bool texture = false, alpha = false;
   float alphaLimit = 0, pointSize = 1;
   GLenum alphaFunction = GL_GREATER;
@@ -160,7 +165,7 @@ void draw(GLenum mode, std::vector<Vertex> &vertices, const std::vector<uint32_t
   glBindBuffer(GL_ARRAY_BUFFER, context.buffer);
   glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(Vertex)),
                vertices.data(), GL_STREAM_DRAW);
-  for (GLuint i = 0; i < 5; ++i)
+  for (GLuint i = 0; i < 6; ++i)
     glEnableVertexAttribArray(i);
   glVertexAttribPointer(
       0, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex),
@@ -175,6 +180,8 @@ void draw(GLenum mode, std::vector<Vertex> &vertices, const std::vector<uint32_t
   glVertexAttribPointer(
       4, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
       reinterpret_cast<const void *>(offsetof(Vertex, normal)));
+  glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                        reinterpret_cast<const void *>(offsetof(Vertex, ao)));
   if (indices) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, context.elementBuffer);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(indices->size() * sizeof(uint32_t)), indices->data(), GL_STREAM_DRAW);
@@ -218,6 +225,7 @@ bool storyAlphaPass(float alpha) {
 // Swap the desktop vertex inputs for the attributes filled by the GLES draw path.
 std::string storylandAndroidShader(const char *source, bool vertex) {
   std::string body = source ? source : "";
+  const bool multipleOutputs = !vertex && body.find("gl_FragData[") != std::string::npos;
   replace(body, "#version 120", "");
   replace(body, "#define FSIN varying", "#define FSIN in");
   replace(body, "#define texture texture2D", "");
@@ -229,10 +237,16 @@ std::string storylandAndroidShader(const char *source, bool vertex) {
   replace(body, "gl_NormalMatrix", "storyNormal");
   replace(body, "gl_MultiTexCoord0", "vec4(storyUv,0.0,1.0)");
   replace(body, "gl_MultiTexCoord1", "vec4(storyUv1,0.0,1.0)");
+  replace(body, "gl_MultiTexCoord2", "vec4(storyAo,0.0,0.0,1.0)");
   replace(body, "gl_Vertex", "storyPosition");
   replace(body, "gl_Color", "storyColor");
   replace(body, "gl_Normal", "storyVertexNormal");
   replace(body, "gl_FragColor", "storyOutput");
+  if (multipleOutputs) {
+    replace(body, "gl_FragData[0]", "storyOutput");
+    replace(body, "gl_FragData[1]", "storyOutput1");
+    replace(body, "gl_FragData[2]", "storyOutput2");
+  }
   std::string header =
       "#version 300 es\nprecision highp float;\nprecision highp int;\n";
   if (vertex)
@@ -240,11 +254,13 @@ std::string storylandAndroidShader(const char *source, bool vertex) {
         "layout(location=0) in vec4 storyPosition;\nlayout(location=1) in vec4 "
         "storyColor;\nlayout(location=2) in vec2 storyUv;\nlayout(location=3) "
         "in vec2 storyUv1;\nlayout(location=4) in vec3 "
-        "storyVertexNormal;\nuniform mat4 storyMvp;\nuniform mat4 "
+        "storyVertexNormal;\nlayout(location=5) in float storyAo;\nuniform mat4 storyMvp;\nuniform mat4 "
         "storyProjection;\nuniform mat4 "
         "storyModelView;\nuniform mat3 storyNormal;\n";
   else {
-    header += "out vec4 storyOutput;\n";
+    header += multipleOutputs ? "layout(location=0) out vec4 storyOutput;\n"
+        "layout(location=1) out vec4 storyOutput1;\n"
+        "layout(location=2) out vec4 storyOutput2;\n" : "out vec4 storyOutput;\n";
     header += storylandAndroidAlphaSource;
     replace(body, "void main()", "void storyFragment()");
     replace(body, "main(void)", "storyFragment(void)");
@@ -286,7 +302,7 @@ bool storylandAndroidGlInitialize(std::string &error) {
   GLint okay = 0;
   glGetProgramiv(context.fixedProgram, GL_LINK_STATUS, &okay);
   if (!okay) {
-    error = "The OpenGL ES presentation shader could not link.";
+    error = "Could not prepare the graphics needed to display the scene.";
     storylandAndroidGlShutdown();
     return false;
   }
@@ -512,7 +528,7 @@ void glDisableClientState(GLenum state) {
     context.uv[context.textureUnit].enabled = false;
 }
 void glClientActiveTexture(GLenum unit) {
-  context.textureUnit = unit == GL_TEXTURE1 ? 1 : 0;
+  context.textureUnit = unit == GL_TEXTURE2 ? 2 : unit == GL_TEXTURE1 ? 1 : 0;
 }
 void storylandGlDrawArrays(GLenum mode, GLint first, GLsizei count) {
   if (first < 0 || count <= 0)
@@ -524,6 +540,7 @@ void storylandGlDrawArrays(GLenum mode, GLint first, GLsizei count) {
     copyAttribute(context.color, first + i, v.color, 4);
     copyAttribute(context.uv[0], first + i, v.uv, 2);
     copyAttribute(context.uv[1], first + i, v.uv1, 2);
+    copyAttribute(context.uv[2], first + i, &v.ao, 1);
     copyAttribute(context.normal, first + i, v.normal, 3);
   }
   draw(mode, vertices);
@@ -547,6 +564,7 @@ void storylandGlDrawElements(GLenum mode, GLsizei count, GLenum type, const void
     copyAttribute(context.color, sourceIndex, vertex.color, 4);
     copyAttribute(context.uv[0], sourceIndex, vertex.uv, 2);
     copyAttribute(context.uv[1], sourceIndex, vertex.uv1, 2);
+    copyAttribute(context.uv[2], sourceIndex, &vertex.ao, 1);
     copyAttribute(context.normal, sourceIndex, vertex.normal, 3);
   }
   for (auto& index : indices) index -= first;
@@ -601,6 +619,28 @@ void glPushAttrib(GLbitfield bits) {
   state.blend = glIsEnabled(GL_BLEND);
   state.cull = glIsEnabled(GL_CULL_FACE);
   state.scissor = glIsEnabled(GL_SCISSOR_TEST);
+  state.stencil = glIsEnabled(GL_STENCIL_TEST);
+  state.dither = glIsEnabled(GL_DITHER);
+  state.polygonOffsetFill = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+  if (bits & GL_STENCIL_BUFFER_BIT) {
+    glGetIntegerv(GL_STENCIL_CLEAR_VALUE, &state.stencilClear);
+    const GLenum function[] = {GL_STENCIL_FUNC, GL_STENCIL_BACK_FUNC};
+    const GLenum reference[] = {GL_STENCIL_REF, GL_STENCIL_BACK_REF};
+    const GLenum readMask[] = {GL_STENCIL_VALUE_MASK, GL_STENCIL_BACK_VALUE_MASK};
+    const GLenum writeMask[] = {GL_STENCIL_WRITEMASK, GL_STENCIL_BACK_WRITEMASK};
+    const GLenum fail[] = {GL_STENCIL_FAIL, GL_STENCIL_BACK_FAIL};
+    const GLenum depthFail[] = {GL_STENCIL_PASS_DEPTH_FAIL, GL_STENCIL_BACK_PASS_DEPTH_FAIL};
+    const GLenum depthPass[] = {GL_STENCIL_PASS_DEPTH_PASS, GL_STENCIL_BACK_PASS_DEPTH_PASS};
+    for (size_t index = 0; index < 2; ++index) {
+      glGetIntegerv(function[index], &state.stencilFunction[index]);
+      glGetIntegerv(reference[index], &state.stencilReference[index]);
+      glGetIntegerv(readMask[index], &state.stencilReadMask[index]);
+      glGetIntegerv(writeMask[index], &state.stencilWriteMask[index]);
+      glGetIntegerv(fail[index], &state.stencilFail[index]);
+      glGetIntegerv(depthFail[index], &state.stencilDepthFail[index]);
+      glGetIntegerv(depthPass[index], &state.stencilDepthPass[index]);
+    }
+  }
   glGetBooleanv(GL_DEPTH_WRITEMASK, &state.writeDepth);
   glGetBooleanv(GL_COLOR_WRITEMASK, state.writeColor.data());
   glGetIntegerv(GL_DEPTH_FUNC, &state.depthFunction);
@@ -618,6 +658,8 @@ void glPushAttrib(GLbitfield bits) {
   glGetFloatv(GL_COLOR_CLEAR_VALUE, state.clearColor.data());
   glGetFloatv(GL_DEPTH_CLEAR_VALUE, &state.clearDepth);
   glGetFloatv(GL_LINE_WIDTH, &state.line);
+  glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &state.polygonOffsetFactor);
+  glGetFloatv(GL_POLYGON_OFFSET_UNITS, &state.polygonOffsetUnits);
   if (bits & GL_TEXTURE_BIT) {
     for (unsigned unit = 0; unit < state.textures.size(); ++unit) {
       glActiveTexture(GL_TEXTURE0 + unit);
@@ -641,12 +683,25 @@ void glPopAttrib() {
     context.alpha = state.alpha;
     for (auto entry : {std::pair<GLenum, bool>{GL_DEPTH_TEST, state.depth},
                        {GL_BLEND, state.blend}, {GL_CULL_FACE, state.cull},
-                       {GL_SCISSOR_TEST, state.scissor}}) {
+                       {GL_SCISSOR_TEST, state.scissor}, {GL_STENCIL_TEST, state.stencil},
+                       {GL_DITHER, state.dither},
+                       {GL_POLYGON_OFFSET_FILL, state.polygonOffsetFill}}) {
       if (entry.second) glEnable(entry.first);
       else glDisable(entry.first);
     }
   }
   if (state.bits & GL_TRANSFORM_BIT) context.matrixMode = state.matrix;
+  if (state.bits & GL_STENCIL_BUFFER_BIT) {
+    glClearStencil(state.stencilClear);
+    for (size_t index = 0; index < 2; ++index) {
+      const GLenum face = index == 0 ? GL_FRONT : GL_BACK;
+      glStencilFuncSeparate(face, GLenum(state.stencilFunction[index]),
+          state.stencilReference[index], GLuint(state.stencilReadMask[index]));
+      glStencilMaskSeparate(face, GLuint(state.stencilWriteMask[index]));
+      glStencilOpSeparate(face, GLenum(state.stencilFail[index]),
+          GLenum(state.stencilDepthFail[index]), GLenum(state.stencilDepthPass[index]));
+    }
+  }
   if (state.bits & GL_DEPTH_BUFFER_BIT) {
     glDepthMask(state.writeDepth);
     glDepthFunc(GLenum(state.depthFunction));
@@ -664,6 +719,7 @@ void glPopAttrib() {
   if (state.bits & GL_POLYGON_BIT) {
     glCullFace(GLenum(state.cullFace));
     glFrontFace(GLenum(state.frontFace));
+    glPolygonOffset(state.polygonOffsetFactor, state.polygonOffsetUnits);
   }
   if (state.bits & GL_VIEWPORT_BIT)
     glViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
@@ -688,7 +744,7 @@ void glPushClientAttrib(GLbitfield bits) {
   state.position = context.position;
   state.color = context.color;
   state.normal = context.normal;
-  std::copy_n(context.uv, 2, state.uv.begin());
+  std::copy_n(context.uv, 3, state.uv.begin());
   state.textureUnit = context.textureUnit;
   glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state.vertexArray);
   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &state.arrayBuffer);

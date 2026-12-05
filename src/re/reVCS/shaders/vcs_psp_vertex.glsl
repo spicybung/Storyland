@@ -14,6 +14,7 @@ uniform int uRenderMode;
 uniform int uPrelightMode;
 uniform int uPspPrelitModel;
 uniform float uPspDepthOffset;
+uniform int uDualTextureMode;
 uniform vec3 uPspEnvironmentS;
 uniform vec3 uPspEnvironmentT;
 
@@ -79,17 +80,21 @@ void main() {
         }
     }
 
-    vec3 environmentNormal = mat3(gl_ModelViewMatrix) * gl_Normal;
-    float environmentLengthSquared = dot(environmentNormal, environmentNormal);
-    if (environmentLengthSquared > 0.0)
-        environmentNormal *= inversesqrt(environmentLengthSquared);
-    vec2 environmentDots = vec2(dot(environmentNormal,uPspEnvironmentS),
-        dot(environmentNormal,uPspEnvironmentT));
-    vNativeEnvironmentUV = environmentDots * 0.5 + 0.5;
-    vec3 environmentColor = pspLightBytes(uAmbientColor)
-        + pspLightScale(vec3(255.0),environmentDots.x)
-        + pspLightScale(vec3(255.0),environmentDots.y);
-    vPspEnvironmentColor = clamp(environmentColor,0.0,255.0) * gl_Position.w;
+    vNativeEnvironmentUV = vec2(0.0);
+    vPspEnvironmentColor = vec3(0.0);
+    if (uDualTextureMode == 2 && uPrelightMode == 0 && (uRenderMode == 0 || uRenderMode == 2)) {
+        vec3 environmentNormal = mat3(gl_ModelViewMatrix) * gl_Normal;
+        float environmentLengthSquared = dot(environmentNormal, environmentNormal);
+        if (environmentLengthSquared > 0.0)
+            environmentNormal *= inversesqrt(environmentLengthSquared);
+        vec2 environmentDots = vec2(dot(environmentNormal,uPspEnvironmentS),
+            dot(environmentNormal,uPspEnvironmentT));
+        vNativeEnvironmentUV = environmentDots * 0.5 + 0.5;
+        vec3 environmentColor = pspLightBytes(uAmbientColor)
+            + pspLightScale(vec3(255.0),environmentDots.x)
+            + pspLightScale(vec3(255.0),environmentDots.y);
+        vPspEnvironmentColor = clamp(environmentColor,0.0,255.0) * gl_Position.w;
+    }
 
     float fogRange = max(uFarClip - uFogStart, 0.000001);
     float fogSlope = uPspFogSlope > 0.0 ? uPspFogSlope : 1.0 / fogRange;

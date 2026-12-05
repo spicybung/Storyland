@@ -10,6 +10,7 @@
 #include <vector>
 #include "vendors/nlohmann/json.hpp"
 #include "src/storyland/storyland_chat_translation_text.h"
+#include "src/platform/windows/storyland_winhttp_tls.h"
 
 class StorylandChatTranslation {
 public:
@@ -85,6 +86,31 @@ private:
         InternetHandle session(WinHttpOpen(L"Storyland/" STORYLAND_VERSION_WIDE, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
         if (!session.value) return failed("Cannot start translation connection.");
+        if (parts.nScheme == INTERNET_SCHEME_HTTPS) {
+            using GetVersion = LONG (WINAPI*)(OSVERSIONINFOW*);
+            const HMODULE nativeLibrary = GetModuleHandleW(L"ntdll.dll");
+            const auto getVersion = nativeLibrary ? reinterpret_cast<GetVersion>(
+                GetProcAddress(nativeLibrary, "RtlGetVersion")) : nullptr;
+            OSVERSIONINFOW version{};
+            version.dwOSVersionInfoSize = sizeof(version);
+            if (getVersion && getVersion(&version) >= 0 &&
+                version.dwMajorVersion == 6 && version.dwMinorVersion == 1) {
+                DWORD configured = 0, bytes = sizeof(configured);
+                const LONG status = RegGetValueW(HKEY_LOCAL_MACHINE,
+                    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\WinHttp",
+                    L"DefaultSecureProtocols", RRF_RT_REG_DWORD, nullptr, &configured, &bytes);
+                const auto setting = status == ERROR_SUCCESS ? StorylandWinHttpProtocolSetting::Found :
+                    (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) ?
+                    StorylandWinHttpProtocolSetting::Missing : StorylandWinHttpProtocolSetting::Unavailable;
+                std::uint32_t protocols = 0;
+                if (storylandWindows7TlsMask(true, version.dwMajorVersion, version.dwMinorVersion,
+                    setting, protocols)) {
+                    DWORD value = protocols;
+                    // A rejected option leaves the original session settings unchanged.
+                    WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS, &value, sizeof(value));
+                }
+            }
+        }
         WinHttpSetTimeouts(session.value, 2000, 2000, 2000, 2000);
         InternetHandle connection(WinHttpConnect(session.value, host.c_str(), parts.nPort, 0));
         if (!connection.value) return failed("Cannot connect to translation service.");

@@ -2,6 +2,7 @@
 
 #include "src/leeds/leeds_archive.h"
 #include "src/leeds/leeds_world_texture.h"
+#include "src/storyland/storyland_pumpkin_palette.h"
 
 #include <algorithm>
 #include <array>
@@ -133,6 +134,10 @@ struct StorylandWorldFrameResources {
         const size_t index = textureGroupIndex(material);
         if (index == SIZE_MAX) return nullptr;
         const auto& group = textureGroups[index];
+        if (mesh.textureScopeOffset == UINT32_MAX && group.end - group.begin == StorylandPumpkinPaletteCount &&
+            placement.nativePumpkinPalette < StorylandPumpkinPaletteCount && textures[group.begin]->source == "halloween/pump.xtx") {
+            return textures[group.begin + placement.nativePumpkinPalette];
+        }
         return storylandResolveWorldTexture(textures.begin() + group.begin,
             textures.begin() + group.end, mesh, placement);
     }

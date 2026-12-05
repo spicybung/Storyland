@@ -33,6 +33,7 @@ public:
         return a.storage == b.storage || a.read() == b.read();
     }
     friend bool operator!=(const StorylandSharedBuffer& a, const StorylandSharedBuffer& b) { return !(a == b); }
+    std::weak_ptr<const Storage> owner() const { return storage; }
     size_t size() const { return read().size(); }
     size_t capacity() const { return read().capacity(); }
     bool empty() const { return read().empty(); }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/storyland/storyland_scm.h"
+#include "src/re/reVCS/control/OpcodePlatform.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -69,15 +70,19 @@ struct StorylandScmChange {
 
 class StorylandScmWorkbench {
 public:
-    bool load(const std::filesystem::path& path, std::string& error);
-    bool load(const StorylandScmFile& source, std::string& error);
+    bool load(const std::filesystem::path& path, std::string& error,
+        StorylandVcsOpcodePlatform platform = StorylandVcsOpcodePlatform::Ps2);
+    bool load(const StorylandScmFile& source, std::string& error,
+        StorylandVcsOpcodePlatform platform = StorylandVcsOpcodePlatform::Ps2);
     bool loadFragment(const std::vector<uint8_t>& bytes, StorylandScmDialect dialect,
-        const std::string& name, std::string& error);
+        const std::string& name, std::string& error,
+        StorylandVcsOpcodePlatform platform = StorylandVcsOpcodePlatform::Ps2);
     void clear();
 
     bool loaded() const { return !original.empty(); }
     bool dirty() const;
     StorylandScmDialect dialect() const { return gameDialect; }
+    StorylandVcsOpcodePlatform vcsOpcodePlatform() const { return gameVcsOpcodePlatform; }
     const StorylandScmHeader& header() const { return nativeHeader; }
     const std::filesystem::path& sourcePath() const { return openedPath; }
     const std::string& originalSha256() const { return sourceFingerprint; }
@@ -121,6 +126,7 @@ private:
     std::filesystem::path openedPath;
     StorylandScmHeader nativeHeader;
     StorylandScmDialect gameDialect = StorylandScmDialect::Unknown;
+    StorylandVcsOpcodePlatform gameVcsOpcodePlatform = StorylandVcsOpcodePlatform::Ps2;
     std::string sourceFingerprint;
     std::vector<uint8_t> original, working;
     std::vector<StorylandScmScope> scriptScopes;

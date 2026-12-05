@@ -9,7 +9,7 @@ struct StorylandVcsSectorCell {
     bool valid = false;
 };
 
-inline StorylandVcsSectorCell storylandVcsCameraSector(float x, float y) {
+inline StorylandVcsSectorCell storylandVcsCameraSector(float x, float y, float worldMinX = -2400.0f) {
     StorylandVcsSectorCell result;
     if (!std::isfinite(x) || !std::isfinite(y)) return result;
     // SLUS_215.90 0x23C188 uses separate float32 operations and truncation.
@@ -18,7 +18,7 @@ inline StorylandVcsSectorCell storylandVcsCameraSector(float x, float y) {
     volatile float rowPosition = shiftedY * 0x1.2eb4eap-7f;
     if (rowPosition <= -2147483648.0f || rowPosition >= 2147483648.0f) return result;
     result.row = int32_t(rowPosition);
-    volatile float shiftedX = x + 2400.0f;
+    volatile float shiftedX = x - worldMinX;
     volatile float scaledX = shiftedX * 0x1.0624dep-7f;
     volatile float columnPosition = scaledX + float(result.row & 1) * 0.5f;
     if (columnPosition <= -2147483648.0f || columnPosition >= 2147483648.0f) return result;

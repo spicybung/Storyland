@@ -20,6 +20,7 @@ public:
         bool containsVehicleWheels=false;
     };
     void clear() {entries.clear();}
+    void erase(const StorylandModelFile& model) {entries.erase(model.previewPoints().data());}
     const Entry& get(const StorylandModelFile& model,const std::vector<uint32_t>& colors) {
         const auto& points=model.previewPoints();const auto& triangles=model.previewTriangles();
         auto& entry=entries[points.data()];

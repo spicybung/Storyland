@@ -1,4 +1,8 @@
 #include "src/storyland/storyland_player_restart.h"
+#include "src/re/shared/control/RestartScmOperand.h"
+#include "src/re/reLCS2/control/RestartProfile.h"
+#include "src/re/reLCS2/control/RestartBranches.h"
+#include "src/re/reVCS/control/RestartProfile.h"
 #include "src/storyland/storyland_mission_vm.h"
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_play_test_weapons.h"
@@ -6,15 +10,22 @@
 #include "src/storyland/storyland_mission_radar.h"
 #include "src/storyland/storyland_service_population.h"
 #include "src/storyland/storyland_vehicle_entry.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include "src/leeds/leeds_scm_definitions.inc"
+#include "src/re/reVCS/control/OpcodeMaster.h"
 
 namespace {
+const StorylandRestartScmProfile& restartScmProfile(bool vcs) {
+    return vcs ? StorylandVcsRestartScmProfile : StorylandLcsRestartScmProfile;
+}
+
 bool finiteRestart(const StorylandMissionEnvironment::PoliceRestart& point) {
     return std::isfinite(point.x) && std::isfinite(point.y) &&
         std::isfinite(point.z) && std::isfinite(point.heading);
@@ -38,68 +49,18 @@ uint32_t restartMapLevelAt(const StorylandNativeZones& zones,
     return 0;
 }
 
-struct RestartScmOperand {
-    int32_t bits = 0;
-    bool immediate = false;
-};
+using RestartScmOperand = StorylandRestartScmOperand;
 
 bool readRestartScmOperand(const std::vector<uint8_t>& scm,size_t& cursor,size_t end,
-    bool vcs,RestartScmOperand& operand) {
-    operand = {};
-    if(cursor >= end) return false;
-    const uint8_t kind = scm[cursor++];
-    if(kind == 0) return false;
-    if(kind == 10) {
-        // The native text operand has a type byte. On LCS its text is limited
-        // to eight characters, while VCS uses a zero-terminated string.
-        const unsigned maximum=vcs?128u:8u;
-        unsigned consumed=0;
-        while(consumed<maximum && cursor<end) {
-            ++consumed;
-            if(scm[cursor++]==0)return true;
-        }
-        return !vcs&&consumed==maximum;
-    }
-    size_t count = 0;
-    if(kind <= 9) {
-        operand.immediate = true;
-        if(kind >= 3 && kind <= 5) count = kind - 2;
-        else if(kind == 6 || kind == 9) count = 4;
-        else if(kind == 7) count = 1;
-        else if(kind == 8) count = 2;
-        if(end - cursor < count) return false;
-        uint32_t bits = 0;
-        for(size_t index = 0; index < count; ++index)
-            bits |= uint32_t(scm[cursor++]) << (index * 8);
-        if(kind >= 3 && kind <= 5) bits <<= (4 - count) * 8;
-        operand.bits = kind == 7 ? int8_t(bits) : kind == 8 ? int16_t(bits) : int32_t(bits);
-        return true;
-    }
-    const unsigned local = vcs ? 13 : 12;
-    const unsigned localArray = vcs ? 109 : 108;
-    const unsigned global = vcs ? 205 : 204;
-    if(kind < local) return kind >= (vcs ? 11 : 10);
-    count = kind >= 230 ? 3 : kind >= global ? 1 : kind >= localArray ? 2 : 0;
-    if(end - cursor < count) return false;
-    cursor += count;
-    return true;
+    bool vcs,RestartScmOperand& operand,bool textOperand=false) {
+    return storylandReadRestartScmOperand(scm,cursor,end,restartScmProfile(vcs),operand,textOperand);
 }
 
-bool restartScmTextArgument(const char* description,unsigned argument) {
-    for(const char* cursor = description; *cursor; ++cursor) {
-        if(*cursor != '%') continue;
-        unsigned number = 0;
-        const char* position = cursor + 1;
-        while(*position >= '0' && *position <= '9')
-            number = number * 10 + unsigned(*position++ - '0');
-        if(number == argument && (*position == 's' || *position == 'g')) return true;
-    }
-    return false;
-}
 
 bool restartInitializerRange(const std::vector<uint8_t>& scm,int32_t mission,
     uint32_t mainOffset,uint32_t mainEnd,bool vcs,size_t& begin,size_t& end) {
     if(mission < 0) return false;
+    const auto& profile = restartScmProfile(vcs);
     const auto word = [&](size_t offset) {
         return uint32_t(scm[offset]) | (uint32_t(scm[offset+1]) << 8) |
             (uint32_t(scm[offset+2]) << 16) | (uint32_t(scm[offset+3]) << 24);
@@ -131,8 +92,8 @@ bool restartInitializerRange(const std::vector<uint8_t>& scm,int32_t mission,
     for(unsigned instruction = 0; instruction < 4 && cursor < end && end - cursor >= 2; ++instruction) {
         const uint16_t opcode = uint16_t(scm[cursor]) | (uint16_t(scm[cursor+1]) << 8);
         cursor += 2;
-        if(opcode == 0 || opcode == (vcs ? 0x01EA : 0x031C)) continue;
-        if(opcode != (vcs ? 0x0238 : 0x03A9)) return false;
+        if(opcode == 0 || opcode == profile.yieldOpcode) continue;
+        if(opcode != profile.threadNameOpcode) return false;
         if(vcs) {
             if(cursor >= end || scm[cursor++] != 10) return false;
         } else if(end - cursor < 8) return false;
@@ -145,32 +106,52 @@ bool restartInitializerRange(const std::vector<uint8_t>& scm,int32_t mission,
 
 static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment& world,
     const std::vector<uint8_t>& scm,uint32_t mainOffset,uint32_t mainEnd,bool vcs,
-    bool typedVcs03f0,bool& visitedVcs03f0,std::string& error) {
+    bool typedVcs03f0,bool typedVcsDebug,bool typedLcs065b,
+    bool& visitedVcs03f0,bool& visitedVcsDebug,bool& visitedLcs065b,std::string& error,
+    StorylandVcsOpcodePlatform platform) {
     error.clear();
+    const auto& profile = restartScmProfile(vcs);
     if(mainOffset >= mainEnd || mainEnd > scm.size()) {
         error = "Native MAIN restart bootstrap has invalid script bounds.";
         return false;
     }
     std::map<uint16_t,const StorylandScmDefinition*> definitions;
-    if(vcs) for(const auto& definition : vcsDefinitions) definitions.emplace(definition.opcode,&definition);
-    else for(const auto& definition : lcsDefinitions) definitions.emplace(definition.opcode,&definition);
+    if (vcs) {
+        const auto& master = storylandVcsOpcodeMaster(platform);
+        for (const auto& definition : storylandVcsOpcodeDefinitions) {
+            if (master.accepts(definition.opcode)) {
+                definitions.emplace(definition.opcode, &definition);
+            }
+        }
+    } else {
+        for (const auto& definition : lcsDefinitions) {
+            definitions.emplace(definition.opcode, &definition);
+        }
+    }
     struct Definition { uint16_t opcode = 0; StorylandMissionEnvironment::PoliceRestart point; };
     std::map<size_t,Definition> restarts;
-    struct Location { size_t offset = 0,base = 0,begin = 0,end = 0; };
+    struct Location {
+        size_t offset = 0,base = 0,begin = 0,end = 0;
+        bool afterConditionalBranch = false;
+        bool possibleConditionGroup = false;
+        StorylandRestartCondition knownCondition = StorylandRestartCondition::Unknown;
+    };
     std::vector<Location> pending{{mainOffset,mainOffset,mainOffset,mainEnd}};
-    std::set<std::pair<size_t,size_t>> visited;
-    const uint16_t hospital = vcs ? 0x00CB : 0x0171;
-    const uint16_t police = vcs ? 0x00CC : 0x0172;
+    std::set<std::tuple<size_t,size_t,bool,bool,StorylandRestartCondition>> visited;
+    const uint16_t hospital = profile.hospitalOpcode;
+    const uint16_t police = profile.policeOpcode;
     while(!pending.empty()) {
         const Location location = pending.back();
         const size_t offset = location.offset,scriptEnd = location.end;
         pending.pop_back();
-        if(offset < location.begin || offset >= scriptEnd || visited.count({offset,location.base})) continue;
+        const auto visit = std::make_tuple(offset,location.base,location.afterConditionalBranch,
+            location.possibleConditionGroup,location.knownCondition);
+        if(offset < location.begin || offset >= scriptEnd || visited.count(visit)) continue;
         if(visited.size() >= 100000) {
             error = "Native MAIN restart bootstrap exceeded its control-flow budget.";
             return false;
         }
-        visited.insert({offset,location.base});
+        visited.insert(visit);
         auto fail = [&](const char* reason) {
             std::ostringstream message;
             message << "Native MAIN restart bootstrap " << reason << " at 0x" << std::hex << offset << '.';
@@ -178,7 +159,8 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
             return false;
         };
         if(scriptEnd - offset < 2) return fail("has a truncated opcode");
-        const uint16_t opcode = (uint16_t(scm[offset]) | (uint16_t(scm[offset+1]) << 8)) & 0x7FFF;
+        const uint16_t rawOpcode = uint16_t(scm[offset]) | (uint16_t(scm[offset+1]) << 8);
+        const uint16_t opcode = rawOpcode & 0x7FFF;
         const auto found = definitions.find(opcode);
         if(found == definitions.end()) {
             std::ostringstream message;
@@ -188,10 +170,14 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
             return false;
         }
         if(vcs && opcode == 0x03F0) visitedVcs03f0=true;
+        const unsigned vcsDebugOperands = !vcs ? 0u : opcode == 0x039F ? 1u :
+            opcode >= 0x0374 && opcode <= 0x0376 ? unsigned(opcode - 0x0374) + 3u : 0u;
+        if(vcsDebugOperands) visitedVcsDebug=true;
+        if(!vcs && opcode == 0x065B) visitedLcs065b=true;
         const auto& specification = *found->second;
         size_t cursor = offset + 2;
         std::vector<RestartScmOperand> arguments;
-        const bool function = opcode == (vcs ? 0x037A : 0x05AE) || opcode == (vcs ? 0x037B : 0x05AF);
+        const bool function = opcode == profile.functionOpcodes[0] || opcode == profile.functionOpcodes[1];
         if(function) {
             if(scriptEnd - cursor < 3) return fail("has a truncated function header");
             const unsigned inputs = scm[cursor++], outputs = scm[cursor++], localBase = scm[cursor++];
@@ -218,10 +204,10 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
             if(specification.parameters > 64) return fail("has an invalid argument count");
             for(int index = 0; index < specification.parameters; ++index) {
                 RestartScmOperand value;
-                if(!vcs && restartScmTextArgument(specification.text,unsigned(index + 1))) {
+                if(!vcs && storylandRestartScmTextArgument(specification.text,unsigned(index + 1))) {
                     if(cursor >= scriptEnd)return fail("has a truncated text argument");
                     if(scm[cursor] == 10) {
-                        if(!readRestartScmOperand(scm,cursor,scriptEnd,vcs,value))
+                        if(!readRestartScmOperand(scm,cursor,scriptEnd,vcs,value,true))
                             return fail("has a truncated typed text argument");
                     } else {
                         if(scriptEnd - cursor < 8)return fail("has a truncated inline text argument");
@@ -241,7 +227,29 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
             if(!readRestartScmOperand(scm,cursor,scriptEnd,true,unused))
                 return fail("has a truncated 03F0 compatibility operand");
         }
-        if(opcode == hospital || opcode == police || (vcs && opcode == 0x0363)) {
+        if(typedVcsDebug && vcsDebugOperands) {
+            // Original MAIN development branches retain these typed values.
+            // The static scan may reach them when a call's condition state is
+            // unknown. This fallback does not change retail VM consumption.
+            for(unsigned index=0; index<vcsDebugOperands; ++index) {
+                RestartScmOperand unused;
+                if(!readRestartScmOperand(scm,cursor,scriptEnd,true,unused))
+                    return fail("has a truncated VCS debug operand");
+            }
+        }
+        if(!vcs && typedLcs065b &&
+            (opcode == 0x065B || (opcode >= 0x05A8 && opcode <= 0x05AA))) {
+            // PS2 handlers consume no operands. The reLCS PC implementation
+            // consumes one for 065B and 3/4/5 for debug-print 05A8..05AA.
+            // This bounded catalog-only fallback is tried after native failure.
+            const unsigned count = opcode == 0x065B ? 1u : unsigned(opcode - 0x05A8) + 3u;
+            for(unsigned index=0; index<count; ++index) {
+                RestartScmOperand unused;
+                if(!readRestartScmOperand(scm,cursor,scriptEnd,false,unused))
+                    return fail("has a truncated LCS compatibility operand");
+            }
+        }
+        if(opcode == hospital || opcode == police || (opcode == profile.taxiOpcode)) {
             if(arguments.size() != 4) return fail("has an invalid restart argument count");
             std::array<float,4> values{};
             for(size_t index = 0; index < values.size(); ++index) {
@@ -249,33 +257,59 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
                 std::memcpy(&values[index],&arguments[index].bits,sizeof(float));
                 if(!std::isfinite(values[index])) return fail("has non-finite restart coordinates");
             }
-            if(opcode != 0x0363 && !storylandNormalizeRestartHeight(world.groundHeightAt,
+            if(opcode != profile.taxiOpcode && !storylandNormalizeRestartHeight(world.groundHeightAt,
                 values[0],values[1],values[2],vcs,error)) return false;
             restarts.emplace(offset,Definition{opcode,{values[0],values[1],values[2],values[3]}});
         }
-        const bool branch = opcode == 0x0002 || opcode == (vcs ? 0x0021 : 0x004C) ||
-            opcode == (vcs ? 0x0022 : 0x004D) || opcode == (vcs ? 0x0024 : 0x004F) ||
-            opcode == (vcs ? 0x0079 : 0x00DC) || opcode == (vcs ? 0x0025 : 0x0050) ||
-            opcode == (vcs ? 0x01BA : 0x02D2) || function;
+        const bool conditionalJump = vcs ? (opcode == 0x0021 || opcode == 0x0022) :
+            (opcode == 0x004C || opcode == 0x004D);
+        auto branchPaths = storylandLcsRestartBranchPaths(vcs,opcode,location.knownCondition);
+        bool possibleConditionGroup = location.possibleConditionGroup || (!vcs && opcode == 0x00DB);
+        if(vcs && opcode == 0x0078) {
+            possibleConditionGroup = arguments.empty() || !arguments.front().immediate ||
+                uint16_t(arguments.front().bits) != 0;
+        } else if(vcs && (function || opcode == 0x0025 || opcode == 0x01BA)) {
+            possibleConditionGroup = true;
+        }
+        auto nextCondition = storylandLcsRestartCondition(vcs,rawOpcode,
+            location.afterConditionalBranch,location.possibleConditionGroup);
+        // Both original VCS executables return true for 03FD/04DC. MAIN uses
+        // inverted 03FD to skip its development menu and stale debug operands.
+        if(vcs && !possibleConditionGroup && (opcode == 0x03FD || opcode == 0x04DC)) {
+            nextCondition = (rawOpcode & 0x8000u) ? StorylandRestartCondition::False :
+                StorylandRestartCondition::True;
+        }
+        if(vcs && conditionalJump && location.knownCondition != StorylandRestartCondition::Unknown) {
+            const bool value = location.knownCondition == StorylandRestartCondition::True;
+            const bool takeTarget = (opcode == 0x0021) == value;
+            branchPaths = {takeTarget,!takeTarget};
+        }
+        const bool branch = opcode == profile.unconditionalJumpOpcode || function ||
+            std::find(profile.conditionalBranchOpcodes.begin(), profile.conditionalBranchOpcodes.end(),
+                opcode) != profile.conditionalBranchOpcodes.end();
         if(branch) {
             if(arguments.empty() || !arguments.front().immediate) return fail("has a dynamic branch target");
             const int32_t label = arguments.front().bits;
             const int64_t target = label < 0 ? int64_t(location.base) - label : int64_t(label) + 8;
-            if(target >= int64_t(location.begin) && target < int64_t(scriptEnd))
-                pending.push_back({size_t(target),location.base,location.begin,scriptEnd});
-            else if(target >= mainOffset && target < mainEnd)
-                pending.push_back({size_t(target),location.base,mainOffset,mainEnd});
-            else return fail("branches outside its native script range");
+            if(target >= int64_t(location.begin) && target < int64_t(scriptEnd)) {
+                if(branchPaths.target) pending.push_back({size_t(target),location.base,location.begin,scriptEnd,
+                    conditionalJump,possibleConditionGroup});
+            } else if(target >= mainOffset && target < mainEnd) {
+                if(branchPaths.target) pending.push_back({size_t(target),location.base,mainOffset,mainEnd,
+                    conditionalJump,possibleConditionGroup});
+            } else return fail("branches outside its native script range");
         }
-        if(opcode == (vcs ? 0x0289 : 0x041C) && !arguments.empty() && arguments.front().immediate) {
+        if(opcode == profile.startMissionOpcode && !arguments.empty() && arguments.front().immediate) {
             size_t begin = 0,end = 0;
             if(restartInitializerRange(scm,arguments.front().bits,mainOffset,mainEnd,vcs,begin,end))
                 pending.push_back({begin,begin,begin,end});
         }
-        const bool returns = opcode == (vcs ? 0x0026 : 0x0051) ||
-            opcode == (vcs ? 0x005E : 0x00C5) || opcode == (vcs ? 0x005F : 0x00C6);
-        if(opcode != 0x0002 && opcode != (vcs ? 0x0023 : 0x004E) && !returns)
-            pending.push_back({cursor,location.base,location.begin,scriptEnd});
+        const bool returns = std::find(profile.returnOpcodes.begin(), profile.returnOpcodes.end(),
+            opcode) != profile.returnOpcodes.end();
+        if(opcode != profile.unconditionalJumpOpcode && opcode != profile.terminateOpcode && !returns &&
+            branchPaths.fallthrough)
+            pending.push_back({cursor,location.base,location.begin,scriptEnd,conditionalJump,
+                possibleConditionGroup,nextCondition});
     }
     std::vector<StorylandMissionEnvironment::PoliceRestart> hospitals,policeStations,taxiStarts;
     for(const auto& definition : restarts) {
@@ -296,14 +330,19 @@ static bool loadPlayerRestartDefinitionsWithProfile(StorylandMissionEnvironment&
 
 bool storylandLoadPlayerRestartDefinitions(StorylandMissionEnvironment& world,
     const std::vector<uint8_t>& scm,uint32_t mainOffset,uint32_t mainEnd,bool vcs,
-    std::string& error) {
-    bool visitedVcs03f0=false;
-    if(loadPlayerRestartDefinitionsWithProfile(world,scm,mainOffset,mainEnd,vcs,
-        false,visitedVcs03f0,error))return true;
-    if(!visitedVcs03f0)return false;
+    std::string& error, StorylandVcsOpcodePlatform platform) {
+    bool visitedVcs03f0=false,visitedVcsDebug=false,visitedLcs065b=false;
+    const auto scan = [&](bool typedVcs03f0,bool typedVcsDebug,bool typedLcs065b) {
+        return loadPlayerRestartDefinitionsWithProfile(world,scm,mainOffset,mainEnd,vcs,
+            typedVcs03f0,typedVcsDebug,typedLcs065b,visitedVcs03f0,visitedVcsDebug,
+            visitedLcs065b,error,platform);
+    };
+    if(scan(false,false,false))return true;
     const std::string nativeError=error;
-    if(loadPlayerRestartDefinitionsWithProfile(world,scm,mainOffset,mainEnd,vcs,
-        true,visitedVcs03f0,error))return true;
+    if(visitedVcsDebug && scan(false,true,false))return true;
+    if(visitedVcs03f0 && scan(true,false,false))return true;
+    if(visitedVcs03f0 && visitedVcsDebug && scan(true,true,false))return true;
+    if(visitedLcs065b && scan(false,false,true))return true;
     error=nativeError;
     return false;
 }
@@ -462,6 +501,12 @@ void storylandResetPlayerRestartBody(StorylandPlayTestRuntime& runtime,
     runtime.playerReaction.reset();
     runtime.playerDeath = {};
     runtime.playerCorpseBlood = {};
+    runtime.playerDismemberment = {};
+    runtime.remoteDismemberment = {};
+    storylandReleasePsychicTarget(runtime);
+    runtime.psychicInput={};runtime.psychicState={};
+    runtime.playerRagdoll={};runtime.remoteRagdoll={};
+    runtime.detachedLimbs.clear();
     runtime.playerBulletReaction={};
     runtime.playerVehicleContact={};
     world.playerWalkTask.clear();

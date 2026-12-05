@@ -1,5 +1,6 @@
 #include "src/storyland/storyland_movie_player.h"
 #include "src/storyland/storyland_pss_audio.h"
+#include "src/storyland/storyland_pmf_audio.h"
 #if defined(__ANDROID__)
 #include <GLES3/gl3.h>
 #else
@@ -7,6 +8,7 @@
 #endif
 #include <SDL.h>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cerrno>
 #include <limits>
@@ -112,7 +114,12 @@ struct StorylandMoviePlayer::State {
       decoder.cancelled = &cancel;
       if (!decoder.packet || !decoder.frame)
         throw std::bad_alloc();
-      StorylandPssAudio audio;
+      StorylandPssAudio pss;
+      StorylandPmfAudio pmf;
+      auto extension = path.extension().u8string();
+      std::transform(extension.begin(), extension.end(), extension.begin(),
+          [](unsigned char c) { return char(std::tolower(c)); });
+      const bool isPmf = extension == ".pmf";
       std::string audioError;
       const auto filename = path.u8string();
       decoder.audioInput = SDL_RWFromFile(filename.c_str(), "rb");
@@ -120,20 +127,24 @@ struct StorylandMoviePlayer::State {
         throw std::runtime_error(std::string("Movie audio source: ") + SDL_GetError());
       const Sint64 audioSize = SDL_RWsize(decoder.audioInput);
       if (audioSize < 0)
-        throw std::runtime_error("Could not determine PSS audio source size.");
-      if (!audio.openStreaming(uint64_t(audioSize),
-          [&](uint64_t offset, uint8_t* bytes, size_t count) {
-            if (cancel || offset > uint64_t(std::numeric_limits<Sint64>::max()))
-              return false;
-            return SDL_RWseek(decoder.audioInput, Sint64(offset), RW_SEEK_SET) >= 0 &&
-                SDL_RWread(decoder.audioInput, bytes, 1, count) == count;
-          }, audioError, &cancel))
+        throw std::runtime_error("Could not determine movie audio source size.");
+      const auto readAudio = [&](uint64_t offset, uint8_t* bytes, size_t count) {
+        if (cancel || offset > uint64_t(std::numeric_limits<Sint64>::max()))
+          return false;
+        return SDL_RWseek(decoder.audioInput, Sint64(offset), RW_SEEK_SET) >= 0 &&
+               SDL_RWread(decoder.audioInput, bytes, 1, count) == count;
+      };
+      const bool audioReady = isPmf
+          ? pmf.openStreaming(uint64_t(audioSize), readAudio, audioError, &cancel)
+          : pss.openStreaming(uint64_t(audioSize), readAudio, audioError, &cancel);
+      if (!audioReady)
         throw std::runtime_error(audioError);
       if (cancel)
         return;
       SDL_AudioSpec desired{}, obtained{};
-      desired.freq = int(audio.rate());
-      desired.channels = Uint8(audio.channelCount());
+      desired.freq = int(isPmf ? pmf.rate() : pss.rate());
+      desired.channels = Uint8(isPmf ? pmf.channelCount() : pss.channelCount());
+      const double audioStart = isPmf ? pmf.startSeconds() : pss.startSeconds();
       desired.format = AUDIO_S16SYS;
       desired.samples = 1024;
       decoder.device = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
@@ -152,7 +163,7 @@ struct StorylandMoviePlayer::State {
       if (!decoder.format) throw std::bad_alloc();
       decoder.format->pb = decoder.io;
       decoder.format->flags |= AVFMT_FLAG_CUSTOM_IO;
-      decoder.format->video_codec_id = AV_CODEC_ID_MPEG2VIDEO;
+      decoder.format->video_codec_id = isPmf ? AV_CODEC_ID_H264 : AV_CODEC_ID_MPEG2VIDEO;
       decoder.format->skip_estimate_duration_from_pts = 1;
       decoder.format->interrupt_callback = {&Decoder::interrupt, &decoder};
       int result = avformat_open_input(&decoder.format, filename.c_str(),
@@ -165,11 +176,11 @@ struct StorylandMoviePlayer::State {
       const int streamIndex = av_find_best_stream(
           decoder.format, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
       if (streamIndex < 0)
-        throw std::runtime_error("No MPEG video stream in this PSS.");
+        throw std::runtime_error("No video stream in the movie.");
       auto *stream = decoder.format->streams[streamIndex];
       const auto *codec = avcodec_find_decoder(stream->codecpar->codec_id);
       if (!codec)
-        throw std::runtime_error("Unsupported PSS video codec.");
+        throw std::runtime_error("Unsupported movie video codec.");
       decoder.codec = avcodec_alloc_context3(codec);
       if (!decoder.codec)
         throw std::bad_alloc();
@@ -190,14 +201,16 @@ struct StorylandMoviePlayer::State {
       bool devicePaused = true;
       uint64_t submitted = 0;
       const double bytesPerSecond =
-          double(audio.rate()) * audio.channelCount() * sizeof(int16_t);
+          double(desired.freq) * desired.channels * sizeof(int16_t);
       const Uint32 queueLimit = Uint32(bytesPerSecond * .4);
       uint64_t lastTick = SDL_GetTicks64();
       std::vector<int16_t> samples;
       const auto service = [&]() {
         while (decoder.device && !audioEnd && !cancel &&
                SDL_GetQueuedAudioSize(decoder.device) < queueLimit) {
-          if (!audio.read(samples, audioEnd, audioError))
+          const bool read = isPmf ? pmf.read(samples, audioEnd, audioError)
+                                  : pss.read(samples, audioEnd, audioError);
+          if (!read)
             throw std::runtime_error(audioError);
           if (!samples.empty()) {
             const float volume = gain.load(std::memory_order_relaxed);
@@ -279,12 +292,12 @@ struct StorylandMoviePlayer::State {
         auto *source = decoder.frame;
         if (source->width < 1 || source->height < 1 || source->width > 2048 ||
             source->height > 2048)
-          throw std::runtime_error("PSS movie dimensions exceed 2048 pixels.");
+          throw std::runtime_error("Movie dimensions exceed 2048 pixels.");
         if (decodedWidth &&
             (decodedWidth != source->width || decodedHeight != source->height ||
              decodedFormat != source->format))
           throw std::runtime_error(
-              "The PSS changes video format during playback.");
+              "The movie changes video format during playback.");
         decodedWidth = source->width;
         decodedHeight = source->height;
         decodedFormat = source->format;
@@ -300,7 +313,7 @@ struct StorylandMoviePlayer::State {
               source->best_effort_timestamp * av_q2d(stream->time_base);
           if (!haveTimestamp) {
             firstTimestamp =
-                audio.startSeconds() >= 0 ? audio.startSeconds() : timestamp;
+                audioStart >= 0 ? audioStart : timestamp;
             haveTimestamp = true;
           }
           output.time = std::max(0.0, timestamp - firstTimestamp);

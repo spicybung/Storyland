@@ -1,6 +1,6 @@
 #pragma once
 #include "src/leeds/leeds_native_world.h"
-#include "src/re/reVCS/modloader/storyland_vcs_modloader.h"
+#include "src/re/reVCS/modloader/Modloader.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -182,7 +182,8 @@ public:
     bool loadFromFile(const std::wstring& filePath, std::string& errorMessage, bool loadCompanion = true);
     bool loadCompanionDir(const std::wstring& filePath, std::string& errorMessage);
     bool loadCompanionImg(const std::wstring& filePath, std::string& errorMessage);
-    bool saveToFile(const std::wstring& filePath, bool compressOutput, std::string& errorMessage) const;
+    bool saveToFile(const std::wstring& filePath, bool compressOutput, std::string& errorMessage,
+        const std::wstring& companionOutputPath = {}) const;
     bool saveCompanionImgToFile(const std::wstring& filePath, std::string& errorMessage) const;
 
     bool patchSectorRecord(size_t recordIndex, uint32_t newSectorCount, bool shiftLaterStarts, std::string& report, std::string& errorMessage);
@@ -191,10 +192,14 @@ public:
     bool patchDataField(size_t fieldIndex, const std::string& newValueText, std::string& report, std::string& errorMessage);
     bool patchRawBytes(uint32_t absoluteOffset, const std::vector<uint8_t>& bytes, std::string& report, std::string& errorMessage);
     bool replaceDirEntryBytes(size_t dirEntryIndex, const std::vector<uint8_t>& replacementBytes, bool shiftLaterStarts, std::string& report, std::string& errorMessage);
+    bool replaceModelDirEntryBytes(size_t dirEntryIndex, const std::vector<uint8_t>& replacementBytes,
+        std::string& report, std::string& errorMessage);
+    bool canRenameDirEntry(size_t dirEntryIndex) const;
     bool renameDirEntry(size_t dirEntryIndex, const std::string& requestedName, std::string& report, std::string& errorMessage);
     bool extractDirEntryBytes(size_t dirEntryIndex, std::vector<uint8_t>& bytes, std::string& errorMessage) const;
     bool findModelDirEntryByModelId(uint32_t modelId, size_t& outIndex, std::string& outName) const;
     bool findModelIdByName(const std::string& name, uint32_t& modelId) const;
+    std::vector<int32_t> findModelIdsByNames(const std::vector<std::string>& names) const;
     bool findDirEntryByStemAndExtension(const std::wstring& stem, const std::vector<std::wstring>& extensions, size_t& outIndex) const;
 
     const std::vector<StorylandDtzHeaderField>& headerFields() const;
@@ -227,6 +232,7 @@ public:
     const std::wstring& companionImgPath() const;
     uint64_t companionImgSize() const;
     const std::string& companionStatus() const { return companionImageStatus; }
+    bool companionMatches() const { return hasCompanionImg() && !companionImageMismatch; }
     uint64_t contentRevision() const {return contentGeneration;}
     const StorylandVcsModloader* modloader() const { return mountedMods.get(); }
     std::filesystem::path resolveGameFile(const std::string& retailName,
@@ -246,6 +252,7 @@ private:
     std::vector<OriginalUnbackedRange> originalUnbackedRanges;
     void rememberOriginalUnbackedRanges();
     StorylandNativeWorld nativeWorldData;
+    bool preserveNativeWorldDuringModelEdit = false;
     std::shared_ptr<StorylandVcsModloader> mountedMods;
     void rebuildNativeWorld();
     std::wstring path;
@@ -265,6 +272,7 @@ private:
     std::vector<uint8_t> imgRawData;
     std::string companionImageStatus;
     bool companionImageMismatch = false;
+    bool companionDirStale = false;
     bool compressedInput = false;
     StorylandDtzGameVariant detectedGameVariant = StorylandDtzGameVariant::Unknown;
     bool nativePsp = false;

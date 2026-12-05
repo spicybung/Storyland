@@ -9,13 +9,17 @@
 #include <sstream>
 #include <string>
 
-enum class StorylandControllerMode { Current, Pcsx2, Gamepad };
+enum class StorylandControllerMode { Current, Pcsx2, Gamepad, Ppsspp };
 
 struct StorylandControllerState {
     std::array<int,20> pad{};
+    bool directionalForMovement=true;
+    bool suppressAnalogMovement=false;
     bool down(size_t button) const { return pad[button]!=0; }
     int movementAxis(bool vertical) const {
         const int stick=pad[vertical?1:0];
+        if(suppressAnalogMovement)return 0;
+        if(!directionalForMovement)return stick;
         const int directional=(int(down(vertical?9:11))-int(down(vertical?8:10)))*127;
         return std::abs(stick)>std::abs(directional)?stick:directional;
     }
@@ -28,6 +32,8 @@ struct StorylandControllerState {
     }
     template<class Key> void keyboard(const Key& key) {
         pad={};
+        directionalForMovement=true;
+        suppressAnalogMovement=false;
         pad[0]=(key('D')?128:0)-(key('A')?128:0);
         pad[1]=(key('S')?128:0)-(key('W')?128:0);
         pad[2]=(key('H')?128:0)-(key('F')?128:0);
@@ -35,7 +41,48 @@ struct StorylandControllerState {
         const std::array<int,16> keys={'Q','1','E','3',0x26,0x28,0x25,0x27,0x0D,0x08,'J','I','K','L','2','4'};
         for(size_t index=0;index<keys.size();++index)pad[index+4]=key(keys[index])?255:0;
     }
+    template<class Key> void keyboardPpsspp(const Key& key) {
+        pad={};
+        directionalForMovement=false;
+        suppressAnalogMovement=false;
+        pad[0]=(key('L')?128:0)-(key('J')?128:0);
+        pad[1]=(key('K')?128:0)-(key('I')?128:0);
+        const std::array<int,16> keys={'Q',0,'W',0,0x26,0x28,0x25,0x27,
+            0x20,'V','A','S','Z','X',0,0};
+        for(size_t index=0;index<keys.size();++index)
+            if(keys[index])pad[index+4]=key(keys[index])?255:0;
+    }
 };
+
+struct StorylandPspCameraInput {
+    bool freeAim=false,lookBehind=false,lookAround=false;
+    bool vehicleLeft=false,vehicleRight=false,vehicleBehind=false;
+    bool suppressMovement=false;
+};
+
+inline StorylandPspCameraInput storylandPspCameraInput(const StorylandControllerState& pad,
+    bool driving,bool aircraft,bool separateShoulderLook=false) {
+    StorylandPspCameraInput result;
+    const bool left=pad.down(4),right=pad.down(6);
+    result.freeAim=!driving&&right&&pad.down(9);
+    result.lookBehind=!driving&&left&&right&&!result.freeAim;
+    if(driving) {
+        if(separateShoulderLook&&!aircraft) {
+            result.vehicleLeft=left&&!right;
+            result.vehicleRight=right&&!left;
+            result.vehicleBehind=left&&right;
+        } else if(left&&!aircraft) {
+            result.vehicleBehind=std::abs(pad.pad[0])<30&&pad.pad[1]>10;
+            result.vehicleLeft=!result.vehicleBehind&&pad.pad[0]<-10;
+            result.vehicleRight=!result.vehicleBehind&&pad.pad[0]>10;
+            result.suppressMovement=true;
+        }
+    } else {
+        result.lookAround=(left&&!right)||result.freeAim;
+        result.suppressMovement=result.lookAround||result.lookBehind;
+    }
+    return result;
+}
 
 class StorylandController {
     SDL_GameController* controller=nullptr;
@@ -76,6 +123,7 @@ class StorylandController {
     }
 public:
     std::array<int,256> pcKeys{};
+    std::array<int,256> ppssppKeys{};
     std::array<int,16> controllerButtons=defaultButtons;
     std::array<int,4> controllerAxes{{SDL_CONTROLLER_AXIS_LEFTX,SDL_CONTROLLER_AXIS_LEFTY,
         SDL_CONTROLLER_AXIS_RIGHTX,SDL_CONTROLLER_AXIS_RIGHTY}};
@@ -85,8 +133,17 @@ public:
     std::string status="No controller connected";
     bool startHeld=false;
     bool vibrationEnabled=true;
-    StorylandController() {resetPcBindings();}
-    void resetPcBindings() {for(size_t index=0;index<pcKeys.size();++index)pcKeys[index]=int(index);}
+    StorylandController() {resetAllPcBindings();}
+    void resetAllPcBindings() {
+        for(size_t index=0;index<pcKeys.size();++index) {
+            pcKeys[index]=int(index);
+            ppssppKeys[index]=int(index);
+        }
+    }
+    void resetPcBindings() {
+        auto& bindings=mode==StorylandControllerMode::Ppsspp?ppssppKeys:pcKeys;
+        for(size_t index=0;index<bindings.size();++index)bindings[index]=int(index);
+    }
     void resetControllerBindings() {
         controllerButtons=defaultButtons;
         controllerAxes={{SDL_CONTROLLER_AXIS_LEFTX,SDL_CONTROLLER_AXIS_LEFTY,
@@ -94,14 +151,16 @@ public:
         invertedAxes={};
     }
     int pcKey(int logicalKey) const {
-        return logicalKey>=0&&logicalKey<int(pcKeys.size())?pcKeys[size_t(logicalKey)]:logicalKey;
+        const auto& bindings=mode==StorylandControllerMode::Ppsspp?ppssppKeys:pcKeys;
+        return logicalKey>=0&&logicalKey<int(bindings.size())?bindings[size_t(logicalKey)]:logicalKey;
     }
     void bindPcKey(int logicalKey,int physicalKey) {
         if(logicalKey<=0||logicalKey>=int(pcKeys.size())||physicalKey<=0||physicalKey>=256)return;
-        const int previous=pcKeys[size_t(logicalKey)];
-        for(size_t index=0;index<pcKeys.size();++index)
-            if(int(index)!=logicalKey&&pcKeys[index]==physicalKey)pcKeys[index]=previous;
-        pcKeys[size_t(logicalKey)]=physicalKey;
+        auto& bindings=mode==StorylandControllerMode::Ppsspp?ppssppKeys:pcKeys;
+        const int previous=bindings[size_t(logicalKey)];
+        for(size_t index=0;index<bindings.size();++index)
+            if(int(index)!=logicalKey&&bindings[index]==physicalKey)bindings[index]=previous;
+        bindings[size_t(logicalKey)]=physicalKey;
     }
     void bindControllerButton(size_t logicalButton,int physicalButton) {
         if(logicalButton>=controllerButtons.size()||physicalButton<0||
@@ -149,7 +208,7 @@ public:
     int pressedPhysicalInput() const {return newlyPressedPhysical;}
     int movedPhysicalAxis() const {return newlyMovedAxis;}
     bool loadBindings(const std::filesystem::path& directory,std::string& error) {
-        resetPcBindings();resetControllerBindings();
+        resetAllPcBindings();resetControllerBindings();
         if(directory.empty()){error="Controls directory is unavailable";return false;}
         std::ifstream input(directory/"controls.cfg");
         if(!input) {error.clear();return true;}
@@ -160,6 +219,8 @@ public:
             if(!(fields>>kind>>logical>>physical))continue;
             if(kind=="pc"&&logical>0&&logical<256&&physical>0&&physical<256)
                 pcKeys[size_t(logical)]=physical;
+            if(kind=="ppsspp"&&logical>0&&logical<256&&physical>0&&physical<256)
+                ppssppKeys[size_t(logical)]=physical;
             if(kind=="controller"&&logical>=0&&logical<int(controllerButtons.size())&&
                 physical>=0&&physical<int(previousPhysical.size())&&physical!=SDL_CONTROLLER_BUTTON_GUIDE)
                 controllerButtons[size_t(logical)]=physical;
@@ -181,6 +242,8 @@ public:
         output<<"version 1\n";
         for(size_t index=1;index<pcKeys.size();++index)
             if(pcKeys[index]!=int(index))output<<"pc "<<index<<' '<<pcKeys[index]<<'\n';
+        for(size_t index=1;index<ppssppKeys.size();++index)
+            if(ppssppKeys[index]!=int(index))output<<"ppsspp "<<index<<' '<<ppssppKeys[index]<<'\n';
         for(size_t index=0;index<controllerButtons.size();++index)
             if(controllerButtons[index]!=defaultButtons[index])
                 output<<"controller "<<index<<' '<<controllerButtons[index]<<'\n';
@@ -205,7 +268,7 @@ public:
         if(controller){SDL_GameControllerRumble(controller,0,0,0);SDL_GameControllerClose(controller);}
         if(initialized)SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
     }
-    void select(StorylandControllerMode value) {if(controller)SDL_GameControllerRumble(controller,0,0,0);mode=value;state.pad={};startHeld=true;initializationAttempted=false;newlyPressedPhysical=-1;}
+    void select(StorylandControllerMode value) {if(controller)SDL_GameControllerRumble(controller,0,0,0);mode=value;state.pad={};state.directionalForMovement=true;state.suppressAnalogMovement=false;startHeld=true;initializationAttempted=false;newlyPressedPhysical=-1;}
     void update(bool focused,bool allowCapture=false,bool suppressEvents=true) {
         state.pad={};
         newlyPressedPhysical=-1;

@@ -3,6 +3,7 @@
 #include "src/storyland/storyland_multiplayer.h"
 #include "src/storyland/storyland_play_test_camera.h"
 #include "src/storyland/storyland_play_test_hud.h"
+#include "src/storyland/storyland_chat_effects_draw.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -38,7 +39,8 @@ public:
             bubble.text = message.text;
             bubble.ticket = message.ticket;
             bubble.startedAt = now;
-            bubble.expiresAt = now + std::clamp(5.0 + message.text.size() * .035, 6.0, 14.0);
+            const std::string body = storylandChatMessageBody(message.text);
+            bubble.expiresAt = now + std::clamp(5.0 + storylandChatCharacterCount(body) * .035, 6.0, 14.0);
         }
         if (!history.empty()) lastTicket = history.back().ticket;
     }
@@ -58,14 +60,7 @@ private:
 };
 
 inline std::string storylandCoopOverheadText(const std::string& text) {
-    size_t position = 0;
-    unsigned characters = 0;
-    while (position < text.size() && characters < 180) {
-        ++position;
-        while (position < text.size() && (uint8_t(text[position]) & 0xC0) == 0x80) ++position;
-        ++characters;
-    }
-    return position == text.size() ? text : text.substr(0, position) + "...";
+    return storylandChatTruncateBody(text);
 }
 
 inline bool storylandCoopHeadScreen(const StorylandStoriesCamera& camera,
@@ -151,17 +146,19 @@ inline void storylandDrawCoopOverhead(ImDrawList* draw, const StorylandRetailHud
             {width, height}, armour, maximumArmour, true, runtime.crime.vcs, alpha, textureFor);
         const float speechAlpha = presentation.opacity(local, now);
         if (speechAlpha <= 0) continue;
-        const std::string text = storylandCoopOverheadText(presentation.message(local).text);
+        const auto& bubble = presentation.message(local);
+        const StorylandChatEffects effects = storylandParseChatEffects(bubble.text);
+        const std::string text = storylandCoopOverheadText(effects.body);
         const float fontSize = 16.f * scale;
-        const float wrap = std::min(260.f * scale, viewport.x - 16.f);
-        const auto extent = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, wrap, text.c_str());
+        const float wrap = std::max(1.f, std::min(260.f * scale, viewport.x - 16.f));
+        ImFont* font = ImGui::GetFont();
+        const auto layout = storylandLayoutChatEffectText(font, fontSize, text, effects.motion, wrap, scale);
+        const auto extent = layout.size;
         const float textX = std::clamp(point.x - extent.x * .5f, 4.f, std::max(4.f, viewport.x - extent.x - 4));
         const float textY = std::max(2.f, top - extent.y - 6 * scale);
         const int textAlpha = int(alpha * speechAlpha);
-        draw->AddText(ImGui::GetFont(), fontSize, {textX + scale, textY + scale},
-            IM_COL32(0, 0, 0, textAlpha), text.c_str(), nullptr, wrap);
-        draw->AddText(ImGui::GetFont(), fontSize, {textX, textY},
-            local ? IM_COL32(210, 235, 255, textAlpha) : IM_COL32(255, 245, 210, textAlpha),
-            text.c_str(), nullptr, wrap);
+        storylandDrawChatEffectText(draw, font, fontSize, {textX, textY}, text, effects, layout,
+            now - bubble.startedAt, bubble.expiresAt - bubble.startedAt,
+            local ? IM_COL32(210, 235, 255, textAlpha) : IM_COL32(255, 245, 210, textAlpha), scale);
     }
 }

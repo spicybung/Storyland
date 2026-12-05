@@ -31,7 +31,7 @@ static void updateStorylandPlayTestScriptMusic() {
     voice.gain=audible?selection.gain*storylandPlayTestMusicFadeGain():0;
     if(!voice.attempted) {
         voice.attempted=true;
-        const char* stem=gPlayTestMissionVm.vcs?storylandVcsMusicStreamStem(selection.stream):
+        const char* stem=gPlayTestMissionVm.vcs?storylandVcsMusicStreamStem(selection.stream,gDtzArchive.isPsp()):
             storylandLcsMusicStreamStem(selection.stream);
         if(stem)for(const auto& asset:gPlayTestRetailAssets.files) {
             auto name=std::filesystem::path(asset.path).stem().string();
@@ -49,7 +49,8 @@ static void updateStorylandPlayTestScriptMusic() {
             const int32_t position=gPlayTestMissionVm.vcs&&selection.stream>=0&&
                 size_t(selection.stream)<gPlayTestMissionEnvironment.scriptMusicStartPositions.size()?
                 gPlayTestMissionEnvironment.scriptMusicStartPositions[size_t(selection.stream)]:0;
-            const double startSeconds=storylandRadioScriptPositionSeconds(position,gPlayTestMissionVm.vcs);
+            const double startSeconds=storylandRadioScriptPositionSeconds(position,gPlayTestMissionVm.vcs,
+                gDtzArchive.isPsp());
             std::thread([job,path,startSeconds]() {
                 const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
                 std::unique_ptr<StorylandMediaFile> player;std::string error;bool loaded=false;
@@ -83,8 +84,12 @@ static void updateStorylandPlayTestScriptMusic() {
     if(!error.empty())gPlayTestSoundStatus="Script music: "+error;
 }
 
+#include "src/storyland/storyland_exterior_ambience.h"
+
 static void updateStorylandPlayTestAmbience(float seconds) {
     if (!gPlayTestActive) {
+        if(gPlayTestRainAmbience)gPlayTestRainAmbience->cancelled=true;
+        gPlayTestRainAmbience.reset();
         for (auto& voice : gPlayTestAmbience) {
             voice.load.reset();
             voice.player->close();
@@ -96,30 +101,18 @@ static void updateStorylandPlayTestAmbience(float seconds) {
     gPlayTestAmbientProbe -= seconds;
     if (gPlayTestAmbientProbe <= 0) {
         gPlayTestAmbientProbe = 0.5f;
-        gPlayTestWaterMix = 0;
-        const auto& world = gDtzArchive.nativeWorld();
-        const StorylandNativePoint listener{gPlayerWorldX, gPlayerWorldY, gPlayerWorldZ + 1};
-        const StorylandNativePoint ceiling{listener.x, listener.y, listener.z + 10};
-        gPlayTestExteriorMix = storylandTraceNativeSegment(world, listener, ceiling) < 0.999f ? 0.15f : 1.0f;
-        for (float radius : {0.0f, 16.0f, 48.0f, 96.0f}) {
-            for (int direction = 0; direction < 4; ++direction) {
-                const float x = gPlayerWorldX + (direction == 0 ? radius : direction == 1 ? -radius : 0);
-                const float y = gPlayerWorldY + (direction == 2 ? radius : direction == 3 ? -radius : 0);
-                float height = 0;
-                if (!storylandNativeWaterHeight(world, x, y, height)) continue;
-                const StorylandNativePoint top{x, y, std::max(gPlayerWorldZ + 3, height + 3)};
-                const StorylandNativePoint bottom{x, y, height + 0.15f};
-                if (storylandTraceNativeSegment(world, top, bottom) < 0.999f) continue;
-                gPlayTestWaterMix = std::max(gPlayTestWaterMix, 1.0f - radius / 120.0f);
-            }
-        }
+        const auto ambience=storylandProbeExteriorAmbience(gDtzArchive.nativeWorld(),
+            {gPlayerWorldX,gPlayerWorldY,gPlayerWorldZ});
+        gPlayTestWaterMix=ambience.water;
+        gPlayTestExteriorMix=ambience.exterior;
     }
     const bool audible = gPlayTestRuntime.sounds && !gPlayTestRuntime.paused &&
         !gPlayTestMissionEnvironment.cutscene.playing && gPlayTestRuntime.visibleArea == 0;
-    const float exterior = audible ? gPlayTestExteriorMix * (gPlayTestRuntime.occupiedVehicle >= 0 ? 0.45f : 1.0f) : 0;
+    const auto gains=storylandExteriorAmbienceGains({gPlayTestWaterMix,gPlayTestExteriorMix},audible,
+        gPlayTestRuntime.occupiedVehicle>=0);
     for (size_t index = 0; index < gPlayTestAmbience.size(); ++index) {
         auto& voice = gPlayTestAmbience[index];
-        const float target = exterior * (index == 0 ? 0.32f * (1 - gPlayTestWaterMix) : 0.55f * gPlayTestWaterMix);
+        const float target = gains[index];
         voice.gain += (target - voice.gain) * std::clamp(seconds * 2.0f, 0.0f, 1.0f);
         if (!voice.attempted && !voice.path.empty()) {
             voice.attempted = true;
@@ -165,6 +158,20 @@ static void updateStorylandPlayTestAmbience(float seconds) {
         const auto error = voice.player->radioPlaybackError();
         if (!error.empty()) gPlayTestSoundStatus = "Ambience: " + error;
     }
+    const bool rainAudible=gPlayTestRuntime.sounds&&gPlayTestMissionVm.vcs&&
+        gPlayTestMissionEnvironment.audioSubsystemEnabled&&!gPlayTestMissionEnvironment.vcsAudioServiceSuppressed&&
+        !gPlayTestMissionEnvironment.cutscene.playing&&gPlayTestRuntime.visibleArea==0;
+    const float rainGain=storylandVcsRainAmbienceGain(gPlayTestMissionEnvironment.weatherState.rain,
+        rainAudible,gPlayTestExteriorMix<0.5f)*gStorylandSfxVolume;
+    if(rainGain>0&&!gPlayTestRainAmbience)
+        if(const auto* sample=gPlayTestNativeAudio.vcsSharedSample(0,239,gDtzArchive.isPsp()))
+            gPlayTestRainAmbience=gPlayTestGameAudio.submit(sample->bankPath,sample->slot,true,rainGain,false,true);
+    if(gPlayTestRainAmbience) {
+        gPlayTestRainAmbience->gain=rainGain;
+        gPlayTestRainAmbience->paused=gPlayTestRuntime.paused||gPlayTestRuntime.pauseMenu||
+            gPlayTestDebugMenuOpen||rainGain<=0;
+        gPlayTestRainAmbience->requested=rainGain>0;
+    }
 }
 
 static void updateStorylandPlayTestEngines(float seconds) {
@@ -187,11 +194,12 @@ static void updateStorylandPlayTestEngines(float seconds) {
         const auto& vehicle = gPlayTestRuntime.vehicles[index];
         if (vehicle.model < gPlayTestRuntime.modelDefinitions.size() &&
             gPlayTestRuntime.modelDefinitions[vehicle.model].bicycle()) continue;
-        if (vehicle.health <= 0 || (!vehicle.engineOn && !vehicle.siren)) continue;
-        if (gPlayTestMissionVm.vcs) {
+        const bool flatTyre=storylandVehicleHasRollingFlatTyre(vehicle)&&std::fabs(vehicle.speed)>.001f;
+        if (!flatTyre&&(vehicle.health <= 0 || (!vehicle.engineOn && !vehicle.siren))) continue;
+        if (!flatTyre&&gPlayTestMissionVm.vcs) {
             if (!vehicle.hasDriver && !vehicle.missionDriver && !vehicle.siren &&
                 int(index) != gPlayTestRuntime.occupiedVehicle && int(index)!=remoteVehicle) continue;
-        } else if (!vehicle.siren&&(!vehicle.engineOn || (!vehicle.hasDriver && !vehicle.missionDriver &&
+        } else if (!flatTyre&&!vehicle.siren&&(!vehicle.engineOn || (!vehicle.hasDriver && !vehicle.missionDriver &&
             vehicle.autoPilotMission != 14 && int(index) != gPlayTestRuntime.occupiedVehicle))) continue;
         const auto& point = gNativeVehicles[index].position;
         const float distance = storylandPlayTestAudioDistance(point);
@@ -200,7 +208,7 @@ static void updateStorylandPlayTestEngines(float seconds) {
         // Keep a playing voice across small distance changes and the audible
         // boundary. A noticeably closer car can still take its place.
         const float range=vehicle.siren?(gPlayTestMissionVm.vcs?75.0f:110.0f):
-            std::max(StorylandRetailSkidRange,StorylandRetailEngineRange);
+            std::max({60.0f,StorylandRetailSkidRange,StorylandRetailEngineRange});
         if (int(index)==gPlayTestRuntime.occupiedVehicle||distance<range+(retained?5.0f:0.0f))
             candidates.emplace_back(int(index)==gPlayTestRuntime.occupiedVehicle?-1000.0f:
                 distance-(retained?8.0f:0.0f),int(index));
@@ -242,10 +250,11 @@ static void updateStorylandPlayTestEngines(float seconds) {
         const auto* nativeAudio=vehicle.model<gPlayTestRuntime.modelDefinitions.size()?
             &gPlayTestRuntime.modelDefinitions[vehicle.model]:nullptr;
         const bool vcsAudio=nativeAudio&&nativeAudio->vcsModelLayout&&nativeAudio->hasNativeAudio;
+        const bool engineAudible=vehicle.engineOn&&vehicle.health>0;
         const bool bobo=vcsAudio&&nativeAudio->modelId==208&&!voice.playerVehicle;
         // A full decode queue or a temporary device failure must not leave a
         // retained vehicle permanently silent. Keep healthy voices playing.
-        if(!bobo&&gPlayTestRuntime.elapsed>=voice.retryAt&&
+        if(engineAudible&&!bobo&&gPlayTestRuntime.elapsed>=voice.retryAt&&
             (!voice.players[0]||voice.players[0]->finished||
              !voice.players[1]||voice.players[1]->finished)) {
             voice.retryAt=gPlayTestRuntime.elapsed+1.0f;
@@ -254,8 +263,9 @@ static void updateStorylandPlayTestEngines(float seconds) {
             const bool hasDefinition=vehicle.model<gPlayTestRuntime.modelDefinitions.size();
             const auto pair=hasDefinition?
                 gPlayTestNativeAudio.enginePair(gPlayTestRuntime.modelDefinitions[vehicle.model],
-                    gNativeVehicles[size_t(candidate.second)].water,voice.playerVehicle):
-                gPlayTestNativeAudio.enginePair(gNativeVehicles[size_t(candidate.second)].water,motorcycle);
+                    gNativeVehicles[size_t(candidate.second)].water,voice.playerVehicle,gDtzArchive.isPsp()):
+                gPlayTestNativeAudio.enginePair(gNativeVehicles[size_t(candidate.second)].water,motorcycle,
+                    gDtzArchive.gameVariant()==StorylandDtzGameVariant::Vcs?int(gDtzArchive.isPsp()):-1);
             for (size_t layer = 0; layer < 2; ++layer) {
                 const auto* sample = pair[layer];
                 if (!sample) continue;
@@ -272,7 +282,8 @@ static void updateStorylandPlayTestEngines(float seconds) {
         const auto& position=gNativeVehicles[size_t(candidate.second)].position;
         const float distance=candidate.second==gPlayTestRuntime.occupiedVehicle?0.0f:
             storylandPlayTestAudioDistance(position);
-        const float targetGain=.32f*storylandRetailSoundVolume(127,StorylandRetailEngineRange,distance)/127.0f;
+        const float targetGain=engineAudible?
+            .32f*storylandRetailSoundVolume(127,StorylandRetailEngineRange,distance)/127.0f:0;
         const float effectGain=.32f*std::clamp(1-distance/75.0f,0.0f,1.0f);
         const float step=std::isfinite(seconds)?std::clamp(seconds,0.0f,.1f):0.0f;
         voice.rev+=(targetRev-voice.rev)*(1-std::exp(-step*12));
@@ -293,7 +304,7 @@ static void updateStorylandPlayTestEngines(float seconds) {
             if(!sound.volume) {
                 if(motor)motor->cancelled=true;
                 motor.reset();
-            } else if(const auto* sample=gPlayTestNativeAudio.vcsSample(0,74)) {
+            } else if(const auto* sample=gPlayTestNativeAudio.vcsSharedSample(0,74,gDtzArchive.isPsp())) {
                 if(motor&&(motor->finished||motor->failed))motor.reset();
                 if(!motor)motor=gPlayTestGameAudio.submit(sample->bankPath,sample->slot,true,0,true,true);
                 if(motor) {
@@ -341,7 +352,7 @@ static void updateStorylandPlayTestEngines(float seconds) {
             if(acceleration)acceleration->cancelled=true;
             acceleration.reset();voice.accelerationGear=vehicle.transmission.gear;
             // 0x1BA0F4 selects the first sample of the model's dedicated bank.
-            if(const auto* sample=gPlayTestNativeAudio.vcsSample(nativeAudio->audioBank,0))
+            if(const auto* sample=gPlayTestNativeAudio.vcsSample(nativeAudio->audioBank,0,gDtzArchive.isPsp()))
                 acceleration=gPlayTestGameAudio.submit(sample->bankPath,sample->slot,true,0,true,false);
         }
         if(acceleration&&!acceleration->failed&&!acceleration->finished) {
@@ -362,8 +373,8 @@ static void updateStorylandPlayTestEngines(float seconds) {
             if(ticket&&(ticket->failed||ticket->finished))ticket.reset();
             const auto* sample=vcsAudio?(layer==2?
                 gPlayTestNativeAudio.vcsVehicleSample(nativeAudio->hornSample,gDtzArchive.isPsp()):
-                gPlayTestNativeAudio.vcsSample(0,260)):layer==2&&audioProfile?
-                gPlayTestNativeAudio.namedVehicleSample(audioProfile->horn):gPlayTestNativeAudio.vehicleNoise(layer==2);
+                gPlayTestNativeAudio.vcsSharedSample(0,260,gDtzArchive.isPsp())):layer==2&&audioProfile?
+                gPlayTestNativeAudio.namedVehicleSample(audioProfile->horn):gPlayTestNativeAudio.vehicleNoise(layer==2,gDtzArchive.gameVariant()==StorylandDtzGameVariant::Vcs?int(gDtzArchive.isPsp()):-1);
             if(!ticket) {
                 if(sample) {
                     ticket=gPlayTestGameAudio.submit(sample->bankPath,sample->slot,true,0,true,true);
@@ -381,6 +392,23 @@ static void updateStorylandPlayTestEngines(float seconds) {
             if(ticket) {
                 ticket->gain=level;
                 if(layer==3&&sample&&sample->frequency)ticket->pitch=storylandRetailSkidFrequency(slip)/sample->frequency;
+            }
+        }
+        const auto flat=storylandVehicleFlatTyreLoop(gPlayTestNativeAudio,vehicle,gDtzArchive.isPsp());
+        const bool flatAdmitted=gPlayTestMissionEnvironment.audioSubsystemEnabled&&
+            (!gPlayTestMissionVm.vcs||!gPlayTestMissionEnvironment.vcsAudioServiceSuppressed);
+        const float flatGain=flatAdmitted?storylandVehicleTyreSoundGain(flat,distance):0;
+        auto& flatTicket=voice.players[6];
+        if(!flat.sample||flatGain<=0) {
+            if(flatTicket)flatTicket->cancelled=true;
+            flatTicket.reset();
+        } else {
+            if(flatTicket&&(flatTicket->failed||flatTicket->finished))flatTicket.reset();
+            if(!flatTicket)flatTicket=gPlayTestGameAudio.submit(flat.sample->bankPath,
+                flat.sample->slot,true,0,true,true);
+            if(flatTicket) {
+                flatTicket->gain=flatGain*gStorylandSfxVolume;
+                flatTicket->pitch=flat.pitch;flatTicket->paused=paused;
             }
         }
     }

@@ -41,6 +41,7 @@ uniform int uNeoVehicle;
 uniform int uPrelightMode;
 uniform int uSkyGfxGame;
 uniform int uRenderMode;
+uniform float uChristmasNeutralAmount;
 varying vec4 vMaterialColor;
 varying vec2 vBaseUv;
 varying vec2 vDetailUv;
@@ -111,6 +112,11 @@ void main() {
         vec4 secondary = texture2D(tex1, uv);
         colour = mix(colour, secondary.rgb, secondary.a * clamp(uDualTextureStrength, 0.0, 1.0));
     }
-    gl_FragColor = vec4(mix(uFogColor, clamp(colour, 0.0, 1.0), vFogFactor),
-        base.a * vMaterialColor.a);
+    vec3 finalColor = mix(uFogColor, clamp(colour, 0.0, 1.0), vFogFactor);
+    if (uChristmasNeutralAmount > 0.0 && uPrelightMode == 0 &&
+            (uRenderMode == 0 || uRenderMode == 2)) {
+        float luminance = dot(finalColor, vec3(0.2126, 0.7152, 0.0722));
+        finalColor = mix(finalColor, vec3(luminance), clamp(uChristmasNeutralAmount, 0.0, 1.0));
+    }
+    gl_FragColor = vec4(finalColor, base.a * vMaterialColor.a);
 }

@@ -199,7 +199,7 @@ inline bool storylandSetupVehicleSuspension(StorylandVehicleDefinition& definiti
     }
     if(!std::isfinite(definition.nativeRideHeight)) {definition.wheels.clear();return false;}
     for(auto& wheel:definition.wheels)
-        wheel.restZ=wheel.radius-definition.nativeRideHeight;
+        wheel.restZ=(bike?definition.wheelScale*.5f:wheel.radius)-definition.nativeRideHeight;
     for(auto& wheel:definition.suspensionLines)wheel.restZ=wheel.radius-definition.nativeRideHeight;
     for(auto& wheel:definition.auxiliaryWheels)wheel.restZ=wheel.radius-definition.nativeRideHeight;
     if(hovercraft&&definition.collision) {

@@ -36,7 +36,7 @@ void drawFxaa() {
         ID3DBlob* binary = nullptr;
         ID3DBlob* messages = nullptr;
         const char* source = storylandFxaaDxShader();
-        record(D3DCompile(source, std::strlen(source), "StorylandFXAA", nullptr, nullptr,
+        record(storylandD3DCompile(source, std::strlen(source), "StorylandFXAA", nullptr, nullptr,
             "main", "ps_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &binary, &messages));
         if (SUCCEEDED(result)) record(device->CreatePixelShader(
             reinterpret_cast<const DWORD*>(binary->GetBufferPointer()), &fxaaPixelShader));

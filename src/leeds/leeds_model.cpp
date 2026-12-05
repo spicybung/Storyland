@@ -5,6 +5,7 @@
 #include "src/storyland/storyland_manhunt.h"
 #include "src/storyland/storyland_atomic_io.h"
 #include "src/validation/storyland_dma_validator.h"
+#include "src/validation/storyland_psp_validator.h"
 
 #include <algorithm>
 #include <array>
@@ -236,6 +237,39 @@ static bool looksLikeAtomicAt(const std::vector<uint8_t>& data, uint32_t offset)
     return modelIsNativeAtomicTag(value);
 }
 
+static bool modelIsNativeVehicleAtomicTag(uint32_t value) {
+    return modelIsNativeAtomicTag(value) ||
+        ((value & 0xFFFF00FFu) == 0x00000001u && (value & 0x0000FF00u) != 0u);
+}
+
+// Vehicle atomics are either linked to the clump or stored in its separate
+// extra-component table. Restrict scanning to those records: atomic type flags
+// overlap ordinary packed data elsewhere in the model.
+static std::set<uint32_t> nativeVehicleAtomics(const std::vector<uint8_t>& data) {
+    std::set<uint32_t> atomics;
+    if (data.size() < 0x2cu || modelReadU32(data, 0u) != 0x006d646cu) return atomics;
+    const uint32_t clump = modelReadU32(data, 0x20u);
+    if (!looksLikeClumpAt(data, clump) || uint64_t(clump) + 16u > data.size()) return atomics;
+    const uint32_t head = clump + 8u;
+    uint32_t link = modelReadU32(data, head);
+    while (link != head) {
+        if (link < 0x1cu || uint64_t(link) + 8u > data.size() || atomics.size() >= 4096u) return {};
+        const uint32_t atomic = link - 0x1cu;
+        if (!modelIsNativeVehicleAtomicTag(modelReadU32(data, atomic)) || modelReadU32(data, atomic + 0x18u) != clump ||
+            !atomics.insert(atomic).second) return {};
+        link = modelReadU32(data, link);
+    }
+    const uint32_t count = modelReadU32(data, 0x24u);
+    const uint32_t table = modelReadU32(data, 0x28u);
+    if (count > 8u || (count && (!table || uint64_t(table) + uint64_t(count) * 4u > data.size()))) return {};
+    for (uint32_t index = 0; index < count; ++index) {
+        const uint32_t atomic = modelReadU32(data, size_t(table) + size_t(index) * 4u);
+        if (uint64_t(atomic) + 0x38u > data.size() || !modelIsNativeVehicleAtomicTag(modelReadU32(data, atomic))) return {};
+        atomics.insert(atomic);
+    }
+    return atomics;
+}
+
 static void addField(std::vector<StorylandModelField>& fields, const std::string& group, const std::string& name, uint32_t offset, uint32_t value, const std::string& note) {
     fields.push_back({group, name, offset, value, note});
 }
@@ -283,6 +317,17 @@ void StorylandModelFile::detectModelKind() {
 
     uint32_t collisionPointer = modelReadU32(data, 0x20);
     uint32_t clumpPointer = modelReadU32(data, 0x24);
+
+    // CUT files store the clump itself at +0x20, not a pointer to it.
+    // Check its first linked atomic so a filename cannot change the family.
+    if (modelReadU32(data, 0) == 0x006d646cu && looksLikeClumpAt(data, 0x20u)) {
+        const uint32_t link = modelReadU32(data, 0x28u);
+        if (link >= 0x1cu && looksLikeAtomicAt(data, link - 0x1cu) &&
+            modelReadU32(data, link - 4u) == 0x20u) {
+            kind = StorylandModelKind::CutsceneModel;
+            return;
+        }
+    }
 
     // Vehicle headers own a clump at +20 and an extra-component count/table
     // at +24/+28. Boats need this structural identity: their frame names
@@ -379,7 +424,8 @@ bool StorylandModelFile::loadFromMemory(const std::vector<uint8_t>& bytes, const
     std::vector<uint8_t> candidateBytes = bytes;
     bool candidateCompressed = false;
     if (!storylandUnpackManhunt(candidateBytes, candidateCompressed, errorMessage)) return false;
-    if (candidateBytes.size() >= 4u && modelReadU32(candidateBytes, 0u) == 0x006D646Cu) {
+    if (candidateBytes.size() >= 4u && modelReadU32(candidateBytes, 0u) == 0x006D646Cu &&
+        !storylandModelUsesPspMdl(candidateBytes)) {
         const auto packets = storylandValidatePs2DmaTlb(candidateBytes,
             std::filesystem::path(displayPath).u8string());
         if (!packets.safe()) {
@@ -393,7 +439,7 @@ bool StorylandModelFile::loadFromMemory(const std::vector<uint8_t>& bytes, const
     emptyDraft = false;
     parse();
     if (data.size() >= 4 && (std::memcmp(data.data(), "PMLC", 4) == 0 || std::memcmp(data.data(), "DLRW", 4) == 0) && !manhuntPsp && !manhuntPc && !pmlcMdl) {
-        errorMessage = "Manhunt resource has an invalid or unsupported geometry layout.";
+        errorMessage = "The Manhunt model has damaged mesh data or uses a format Storyland cannot read.";
         return false;
     }
     errorMessage.clear();
@@ -432,7 +478,7 @@ bool StorylandModelFile::loadNativeVehicleFromMemory(const std::vector<uint8_t>&
     if (bytes.size() < 0x2Cu || modelReadU32(bytes, 0) != 0x006D646Cu ||
         !looksLikeClumpAt(bytes, modelReadU32(bytes, 0x20u)) ||
         storylandNativeVehicleExtraCount(bytes) < 0) {
-        errorMessage = "Native vehicle MDL requires its clump and valid component table.";
+        errorMessage = "The vehicle MDL is missing its model or has an invalid list of parts.";
         return false;
     }
     if (!loadFromMemory(bytes, displayPath, errorMessage)) return false;
@@ -507,10 +553,18 @@ static bool modelPointLooksReasonable(const StorylandModelPoint& point, float li
 }
 
 static std::string readLeedsFrameName(const std::vector<uint8_t>& bytes,uint32_t frame) {
-    if(uint64_t(frame)+0xACu>bytes.size())return {};
-    auto name=readModelCStringAt(bytes,modelReadU32(bytes,size_t(frame)+0xA8u));
-    if(name.empty())name=readModelCStringAt(bytes,modelReadU32(bytes,size_t(frame)+0xA4u));
-    return name;
+    if(frame<0x20u||uint64_t(frame)+0xA8u>bytes.size())return {};
+    // The VCS name field is the LCS component ID. IDs 1 and 2 point
+    // into the "ldm" header if interpreted as string offsets.
+    if(uint64_t(frame)+0xACu<=bytes.size()) {
+        const uint32_t vcsName=modelReadU32(bytes,size_t(frame)+0xA8u);
+        if(vcsName>=0x20u) {
+            auto name=readModelCStringAt(bytes,vcsName);
+            if(!name.empty())return name;
+        }
+    }
+    const uint32_t lcsName=modelReadU32(bytes,size_t(frame)+0xA4u);
+    return lcsName>=0x20u?readModelCStringAt(bytes,lcsName):std::string{};
 }
 
 static StorylandModelPoint readModelMatrixPosition(const std::vector<uint8_t>& data, uint32_t matrixOffset) {
@@ -539,11 +593,17 @@ static StorylandModelMatrix identityModelMatrix() {
 static StorylandModelMatrix readModelMatrix(const std::vector<uint8_t>& data, uint32_t matrixOffset) {
     StorylandModelMatrix matrix;
     if (size_t(matrixOffset) + 0x40 > data.size()) return matrix;
-    for (size_t index = 0; index < 16; ++index) {
-        float value = modelReadF32(data, size_t(matrixOffset) + index * 4u);
-        if (!std::isfinite(value) || value < -10000.0f || value > 10000.0f) return StorylandModelMatrix{};
-        matrix.m[index] = value;
+    // RSL stores four padded three-component vectors. The padding can contain
+    // arbitrary flags, including 0x4B100400 in Toni's retail inverse binds.
+    for (size_t column = 0; column < 4; ++column) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+            const size_t index = column * 4u + axis;
+            const float value = modelReadF32(data, size_t(matrixOffset) + index * 4u);
+            if (!std::isfinite(value) || std::fabs(value) > 10000.0f) return {};
+            matrix.m[index] = value;
+        }
     }
+    matrix.m[15] = 1.0f;
     matrix.valid = true;
     return matrix;
 }
@@ -564,6 +624,79 @@ static StorylandModelMatrix multiplyModelMatrix(const StorylandModelMatrix& pare
         }
     }
     return result;
+}
+
+// Native RSL matrices store flags in the fourth component of each vector.
+static StorylandModelMatrix affineModelMatrix(StorylandModelMatrix matrix) {
+    matrix.m[3] = matrix.m[7] = matrix.m[11] = 0.0f;
+    matrix.m[15] = 1.0f;
+    return matrix;
+}
+
+static StorylandModelMatrix inverseModelAffine(const StorylandModelMatrix& input) {
+    if (!input.valid) return {};
+    const auto& m = input.m;
+    const double a=m[0], b=m[4], c=m[8], d=m[1], e=m[5], f=m[9],
+                 g=m[2], h=m[6], i=m[10];
+    const double determinant=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
+    if (!std::isfinite(determinant) || std::abs(determinant)<1e-12) return {};
+    auto r=identityModelMatrix();
+    r.m[0]=float((e*i-f*h)/determinant); r.m[4]=float((c*h-b*i)/determinant); r.m[8]=float((b*f-c*e)/determinant);
+    r.m[1]=float((f*g-d*i)/determinant); r.m[5]=float((a*i-c*g)/determinant); r.m[9]=float((c*d-a*f)/determinant);
+    r.m[2]=float((d*h-e*g)/determinant); r.m[6]=float((b*g-a*h)/determinant); r.m[10]=float((a*e-b*d)/determinant);
+    for (size_t row=0; row<3; ++row)
+        r.m[12+row]=-(r.m[row]*m[12]+r.m[4+row]*m[13]+r.m[8+row]*m[14]);
+    for (float value:r.m) if (!std::isfinite(value)) return {};
+    return r;
+}
+
+bool storylandNativeFrameMatrixRelativeToParent(const std::vector<uint8_t>& bytes,
+    uint32_t frame, uint32_t referenceParent, std::array<float, 16>& output) {
+    output = {};
+    const auto validFrame = [&](uint32_t offset) {
+        if (!offset || uint64_t(offset) + 0x90u > bytes.size()) return false;
+        const auto kind = classifySectionId(modelReadU32(bytes, offset));
+        return kind == "RslNode1" || kind == "RslNode2" || kind == "RslNode3";
+    };
+    if (!validFrame(frame) || (referenceParent && !validFrame(referenceParent))) return false;
+    const auto ascend = [&](uint32_t& current, StorylandModelMatrix& composed) {
+        if (!validFrame(current)) return false;
+        const auto local = affineModelMatrix(readModelMatrix(bytes, current + 0x10u));
+        if (!local.valid || !inverseModelAffine(local).valid) return false;
+        composed = multiplyModelMatrix(local, composed);
+        current = modelReadU32(bytes, current + 4u);
+        return std::all_of(composed.m.begin(), composed.m.end(), [](float value) { return std::isfinite(value); });
+    };
+    auto mesh = identityModelMatrix();
+    std::map<uint32_t, StorylandModelMatrix> meshAncestors;
+    while (frame != referenceParent) {
+        if (!frame) break;
+        if (meshAncestors.size() >= 4096u || !meshAncestors.emplace(frame, mesh).second ||
+            !ascend(frame, mesh)) return false;
+    }
+    if (frame == referenceParent) {
+        output = mesh.m;
+        return true;
+    }
+
+    // Some cutscene meshes are on a separate branch beside the skeleton's
+    // reference frame. Express both transforms in their common frame.
+    auto reference = identityModelMatrix();
+    std::set<uint32_t> visited;
+    while (referenceParent) {
+        const auto common = meshAncestors.find(referenceParent);
+        if (common != meshAncestors.end()) {
+            const auto inverse = inverseModelAffine(reference);
+            if (!inverse.valid) return false;
+            const auto relative = multiplyModelMatrix(inverse, common->second);
+            if (!inverseModelAffine(relative).valid) return false;
+            output = relative.m;
+            return true;
+        }
+        if (visited.size() >= 4096u || !visited.insert(referenceParent).second ||
+            !ascend(referenceParent, reference)) return false;
+    }
+    return false;
 }
 
 static StorylandModelPoint matrixModelPosition(const StorylandModelMatrix& matrix) {
@@ -1034,14 +1167,15 @@ static void appendTriangleStripPreview(
     size_t vertexCount,
     uint32_t materialIndex,
     const std::vector<StorylandModelPoint>& allPoints,
-    std::vector<StorylandModelTriangle>& triangles
+    std::vector<StorylandModelTriangle>& triangles, bool nativePsp = false
 ) {
     std::vector<uint32_t> indices(vertexCount);
     for (size_t index = 0; index < vertexCount; ++index) indices[index] = baseVertex + uint32_t(index);
     storylandVisitNativeTriangles(indices, StorylandNativePrimitive::TriangleStrip,
         [&](uint32_t a, uint32_t b, uint32_t c) {
             if (a >= allPoints.size() || b >= allPoints.size() || c >= allPoints.size()) return;
-            if (triangleAreaSquared(allPoints[a], allPoints[b], allPoints[c]) < 0.0000000001f) return;
+            const float area = triangleAreaSquared(allPoints[a], allPoints[b], allPoints[c]);
+            if (!std::isfinite(area) || (nativePsp ? area <= 0.0f : area < 0.0000000001f)) return;
             StorylandModelTriangle triangle;
             triangle.a = a;
             triangle.b = b;
@@ -1945,7 +2079,6 @@ static bool buildPspNativeVertexLayout(uint32_t flags, PspNativeVertexLayout& la
 
     size_t cursor = 0u;
     if (weightFormat == 1u) {
-        cursor = alignModelOffset(cursor, 2u);
         layout.weightOffset = cursor;
         cursor += numberOfWeights;
     }
@@ -1960,20 +2093,21 @@ static bool buildPspNativeVertexLayout(uint32_t flags, PspNativeVertexLayout& la
         cursor += colorFormat == 7u ? 4u : 2u;
     }
     if (normalFormat == 1u) {
-        cursor = alignModelOffset(cursor, 2u);
         layout.normalOffset = cursor;
         cursor += 3u;
     }
 
-    cursor = alignModelOffset(cursor, 2u);
+    const size_t positionAlignment = positionFormat == 1u ? 1u : 2u;
+    cursor = alignModelOffset(cursor, positionAlignment);
     layout.positionOffset = cursor;
     cursor += positionFormat == 1u ? 3u : 6u;
-    layout.stride = alignModelOffset(cursor, 2u);
+    const size_t colorAlignment = colorFormat == 7u ? 4u : colorFormat == 5u ? 2u : 1u;
+    const size_t recordAlignment = std::max({positionAlignment, colorAlignment, size_t(uvFormat == 3u ? 4u : 1u)});
+    layout.stride = alignModelOffset(cursor, recordAlignment);
     layout.numberOfWeights = numberOfWeights;
     layout.positionFormat = positionFormat;
     layout.uvFormat = uvFormat;
     layout.colorFormat = colorFormat;
-    if (uvFormat == 3u || colorFormat == 7u)layout.stride = alignModelOffset(cursor,4u);
     return layout.stride > 0u;
 }
 
@@ -2058,11 +2192,14 @@ static bool appendPspNativeGeometry(
         }
     }
     bool decodedAnyGeometry = false;
+    const auto vehicleAtomics = vehicleComponents ? nativeVehicleAtomics(data) : std::set<uint32_t>{};
     const size_t firstAtomic = selectedAtomic == UINT32_MAX ? 0u : selectedAtomic;
     for (size_t atomicOffset = firstAtomic; atomicOffset + 0x38u <= data.size(); atomicOffset += 4u) {
         if (selectedAtomic != UINT32_MAX && atomicOffset != selectedAtomic) break;
+        if (vehicleComponents && !vehicleAtomics.empty() && !vehicleAtomics.count(uint32_t(atomicOffset))) continue;
         uint32_t sectionId = modelReadU32(data, atomicOffset);
-        if (!modelIsNativeAtomicTag(sectionId)) {
+        if (!modelIsNativeAtomicTag(sectionId) &&
+            !(vehicleComponents && vehicleAtomics.count(uint32_t(atomicOffset)))) {
             continue;
         }
 
@@ -2117,6 +2254,17 @@ static bool appendPspNativeGeometry(
                 local.m[15] = 1;
                 frameMatrix = multiplyModelMatrix(local, frameMatrix);
                 frame = modelReadU32(data, size_t(frame) + 4u);
+            }
+            // Extra-component frames are serialized detached from the clump.
+            // The vehicle loader attaches them beneath the clump root.
+            if (vehicleComponents && extraAtomics.count(uint32_t(atomicOffset)) &&
+                stopFrame == 0u && frame == 0u) {
+                const uint32_t clump = modelReadU32(data, 0x20u);
+                const uint32_t root = modelReadU32(data, size_t(clump) + 4u);
+                if (root && !visited.count(root) && uint64_t(root) + 0x50u <= data.size()) {
+                    auto rootMatrix = readModelMatrix(data, root + 0x10u);
+                    if (rootMatrix.valid) frameMatrix = multiplyModelMatrix(rootMatrix, frameMatrix);
+                }
             }
         }
         const size_t firstPoint = points.size();
@@ -2180,8 +2328,8 @@ static bool appendPspNativeGeometry(
             uint32_t baseVertex = uint32_t(points.size());
             bool stripOk = true;
             const uint32_t weightCount = std::min(layout.numberOfWeights, 8u);
-            const float safeUvScaleX = std::isfinite(uvScaleX) && std::fabs(uvScaleX) > 0.000001f ? uvScaleX : 1.0f;
-            const float safeUvScaleY = std::isfinite(uvScaleY) && std::fabs(uvScaleY) > 0.000001f ? uvScaleY : 1.0f;
+            const float safeUvScaleX = std::isfinite(uvScaleX) ? uvScaleX : 1.0f;
+            const float safeUvScaleY = std::isfinite(uvScaleY) ? uvScaleY : 1.0f;
 
             for (uint32_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
                 size_t vertexOffset = streamOffset + size_t(vertexIndex) * layout.stride;
@@ -2273,7 +2421,7 @@ static bool appendPspNativeGeometry(
                     });
 
                     float totalWeight = 0.0f;
-                    for (uint32_t orderIndex = 0; orderIndex < weightCount && weights.influenceCount < 4u; ++orderIndex) {
+                    for (uint32_t orderIndex = 0; orderIndex < weightCount && weights.influenceCount < StorylandModelSkinWeights::MaxInfluences; ++orderIndex) {
                         uint32_t weightIndex = order[orderIndex];
                         if (rawWeights[weightIndex] == 0u) continue;
 
@@ -2306,7 +2454,7 @@ static bool appendPspNativeGeometry(
 
             const size_t firstTriangle = triangles.size();
             appendTriangleStripPreview(baseVertex, points.size() - baseVertex,
-                materialBase + materialIndex, points, triangles);
+                materialBase + materialIndex, points, triangles, true);
             for (size_t index = firstTriangle; index < triangles.size(); ++index)
                 triangles[index].pspTextureLodSlope = textureLodSlope;
             if (nativePointFrames) nativePointFrames->resize(points.size(), frameOffset);
@@ -2571,6 +2719,23 @@ static bool appendLeedsVehicleAtomicGeometry(
     return decodedAny && points.size() >= 3u && !triangles.empty();
 }
 
+static std::set<uint32_t> ps2CutsceneRigidAtomics(const std::vector<uint8_t>& data) {
+    constexpr uint32_t clump=0x20u,head=clump+8u;
+    if(data.size()<0x30u||modelReadU32(data,0)!=0x006d646cu||modelReadU32(data,clump)!=2u)return {};
+    std::set<uint32_t> atomics;
+    for(uint32_t link=modelReadU32(data,head);link!=head;link=modelReadU32(data,link)) {
+        if(link<0x1cu||uint64_t(link)+8u>data.size()||atomics.size()>=4096u)return {};
+        const uint32_t atomic=link-0x1cu;
+        if(!looksLikeAtomicAt(data,atomic)||modelReadU32(data,atomic+0x18u)!=clump||
+            !atomics.insert(atomic).second)return {};
+        const uint32_t geometry=modelReadU32(data,atomic+0x14u);
+        uint32_t pspHeader=0;
+        if(!geometry||uint64_t(geometry)+0x60u>data.size()||modelReadU32(data,geometry+0x18u)||
+            pspNativeGeometryHeaderLooksValid(data,geometry,pspHeader))return {};
+    }
+    return atomics;
+}
+
 static bool appendExactLeedsStripGeometry(
     const std::vector<uint8_t>& data,
     std::vector<StorylandModelPoint>& points,
@@ -2583,7 +2748,7 @@ static bool appendExactLeedsStripGeometry(
     uint32_t& partCount,
     bool& usedHeaderTransform,
     bool& usedPspNativeSkinPalette,
-    bool preferVehicleAtomicLayout,
+    StorylandModelKind modelKind,
     std::vector<StorylandModelPrelight>& prelights,
     std::vector<uint32_t>& nativePointFrames,
     bool& nativePointFramesApplied
@@ -2606,6 +2771,21 @@ static bool appendExactLeedsStripGeometry(
         return appendMgVehicleRawPreviewGeometry(data, points, triangles, texcoords, skinWeights, materialTextureNames, stripCount, rejectedMarkerCount, partCount, usedHeaderTransform);
     }
 
+    // PS2 cutscene vehicles and props store each moving part in its own rigid atomic.
+    // Keep both its material slots and owning frame when composing the complete clump.
+    if(modelKind==StorylandModelKind::CutsceneModel) {
+        const auto atomics=ps2CutsceneRigidAtomics(data);
+        if(atomics.size()>1u) {
+            for(uint32_t atomic:atomics) {
+                if(!appendLeedsVehicleAtomicGeometry(data,points,triangles,texcoords,skinWeights,
+                    materialTextureNames,stripCount,rejectedMarkerCount,partCount,usedHeaderTransform,
+                    atomic,&prelights,0,false,&nativePointFrames))return false;
+            }
+            nativePointFramesApplied=true;
+            return true;
+        }
+    }
+    const bool preferVehicleAtomicLayout=modelKind==StorylandModelKind::VehicleModel;
     if (preferVehicleAtomicLayout &&
         appendLeedsVehicleAtomicGeometry(
             data, points, triangles, texcoords, skinWeights, materialTextureNames,
@@ -2699,7 +2879,7 @@ void StorylandModelFile::collectPreviewPoints() {
     if (appendExactLeedsStripGeometry(
             data, points, triangles, texcoords, skinWeights, materialTextureNames,
             stripCount, rejectedMarkerCount, partCount, usedHeaderTransform,
-            previewUsesPspNativeSkinPalette, kind == StorylandModelKind::VehicleModel, prelights,
+            previewUsesPspNativeSkinPalette, kind, prelights,
             nativePointFrames, nativePointFramesApplied)) {
         std::ostringstream line;
         line << "Preview: " << points.size() << " vertices, " << triangles.size()
@@ -2842,6 +3022,7 @@ void StorylandModelFile::collectArmatureBones() {
 
     struct HierarchyEntry {
         uint32_t packed = 0;
+        uint32_t ordinal = 0;
         uint32_t boneId = 0;
         uint32_t nodeIndex = 0;
         uint32_t boneType = 0;
@@ -2964,6 +3145,12 @@ void StorylandModelFile::collectArmatureBones() {
         hierarchy.entriesPtr = entriesPtr;
         hierarchy.anchorFrame = anchorFrame;
         break;
+    }
+
+    if(kind==StorylandModelKind::PedModel && !hierarchy.valid) {
+        nativePspBindPoseError="Native pedestrian hierarchy missing or invalid; frame guessing disabled.";
+        outputLines.push_back({nativePspBindPoseError});
+        return;
     }
 
     auto replaceAllAscii = [](std::string& value, const std::string& oldText, const std::string& newText) -> void {
@@ -3238,7 +3425,11 @@ void StorylandModelFile::collectArmatureBones() {
         if(valid&&linkedOrder.size()==hierarchy.count) {
             traversalOrder=std::move(linkedOrder);
             linkedHierarchy=true;
-        } else if(kind==StorylandModelKind::CutsceneModel)return;
+        } else if(kind==StorylandModelKind::CutsceneModel) {
+            if (previewUsesPspNativeSkinPalette)
+                nativePspBindPoseError="The cutscene model's bone hierarchy is incomplete or invalid.";
+            return;
+        }
     }
 
     std::vector<HierarchyEntry> hierarchyEntries;
@@ -3260,6 +3451,7 @@ void StorylandModelFile::collectArmatureBones() {
 
             HierarchyEntry entry;
             entry.packed = packed;
+            entry.ordinal = index;
             entry.boneId = candidateBoneId;
             entry.nodeIndex = candidateNodeIndex;
             entry.boneType = (packed >> 16) & 0xFFu;
@@ -3271,7 +3463,10 @@ void StorylandModelFile::collectArmatureBones() {
             const uint32_t namedId = bleedsDirectIdForHierarchyName(
                 hierarchyNameForNodeIndex(entry.nodeIndex, entry.boneId));
             auto namedFrameIt = namedDirectBoneIdToNodeOffset.find(namedId);
-            if(kind==StorylandModelKind::CutsceneModel&&entry.nodeIndex<traversalOrder.size()) {
+            if(kind==StorylandModelKind::PedModel && linkedHierarchy && index<traversalOrder.size()) {
+                entry.frameOffset=traversalOrder[index];
+                entry.useFrameName=true;
+            } else if(kind==StorylandModelKind::CutsceneModel&&entry.nodeIndex<traversalOrder.size()) {
                 entry.frameOffset=traversalOrder[entry.nodeIndex];
             } else if (namedId == 0u && entry.nodeIndex == 0u) {
                 entry.frameOffset = hierarchy.anchorFrame;
@@ -3288,7 +3483,7 @@ void StorylandModelFile::collectArmatureBones() {
                     entry.frameOffset = traversalOrder[entry.nodeIndex];
                 }
             }
-            if(linkedHierarchy&&entry.nodeIndex<traversalOrder.size()&&
+            if(!previewUsesPspNativeSkinPalette&&linkedHierarchy&&entry.nodeIndex<traversalOrder.size()&&
                 (entry.boneId==0xFFu||hierarchyFrames.count(entry.frameOffset))) {
                 entry.frameOffset=traversalOrder[entry.nodeIndex];
                 entry.useFrameName=true;
@@ -3318,6 +3513,8 @@ void StorylandModelFile::collectArmatureBones() {
                 const std::string nativeName=readLeedsFrameName(data,node.offset);
                 if(!nativeName.empty())bone.name=nativeName;
             }
+            bone.retailHierarchyId = entry.boneId;
+            bone.retailHierarchyOrdinal = entry.ordinal;
             bone.boneId = bleedsDirectIdForHierarchyName(bone.name);
             if(kind==StorylandModelKind::CutsceneModel) {
                 const std::string nativeName=readLeedsFrameName(data,node.offset);
@@ -3419,6 +3616,9 @@ void StorylandModelFile::collectArmatureBones() {
                 continue;
             }
 
+            if (hierarchy.valid && (kind == StorylandModelKind::PedModel ||
+                (kind == StorylandModelKind::CutsceneModel && previewUsesPspNativeSkinPalette))) continue;
+
             // Once a normal PED bone has a recognized semantic name/direct id,
             // use the canonical Leeds PED parent relationship.  This mirrors
             // BLeeds' commonBoneParentsVCS fallback and prevents frame-allocation
@@ -3487,6 +3687,116 @@ void StorylandModelFile::collectArmatureBones() {
         for (auto& bone : bones) {
             bone.hasPreviewPosition = bone.hasWorldPosition || bone.hasLocalPosition;
             if (bone.hasPreviewPosition) bone.previewPosition = bone.hasWorldPosition ? bone.worldPosition : bone.localPosition;
+        }
+        return;
+    }
+
+    // Native PED vertices are stored in the skinned atomic's local space.
+    // The inverse-bind palette already defines the joint basis in that space.
+    // Never fit a world-space skeleton to a mesh bounding box.
+    const bool nativePspCut = kind == StorylandModelKind::CutsceneModel && previewUsesPspNativeSkinPalette &&
+        std::any_of(skinWeights.begin(), skinWeights.end(), [](const auto& weight){return weight.valid;});
+    if ((kind == StorylandModelKind::PedModel && hierarchy.valid) || nativePspCut) {
+        const size_t count = bones.size();
+        uint32_t palette = 0;
+        uint32_t atomicFrame = 0;
+        for (size_t atomic = 0; atomic + 0x34u <= data.size(); atomic += 4u) {
+            if (!modelIsNativeAtomicTag(modelReadU32(data, atomic)) ||
+                modelReadU32(data, atomic + 0x2Cu) != hierarchy.offset) continue;
+            const uint32_t geometry = modelReadU32(data, atomic + 0x14u);
+            uint32_t nativeHeader = 0;
+            if (!geometry || uint64_t(geometry)+0x1Cu>data.size() ||
+                (previewUsesPspNativeSkinPalette && !pspNativeGeometryHeaderLooksValid(data, geometry, nativeHeader))) continue;
+            const uint32_t skin = modelReadU32(data, size_t(geometry) + 0x18u);
+            if (!skin || uint64_t(skin) + 16u > data.size() || modelReadU32(data, skin) != count) continue;
+            const uint32_t candidate = modelReadU32(data, size_t(skin) + 12u);
+            if (!candidate || uint64_t(candidate) + uint64_t(count)*64u > data.size()) continue;
+            if (palette && palette != candidate) { palette = 0; break; }
+            palette = candidate;
+            atomicFrame = modelReadU32(data, atomic + 4u);
+        }
+        // Retail VCS PEDs have a separate mesh frame and skeleton root,
+        // both under the same scene root. Older custom exports use one frame.
+        const bool commonParent = atomicFrame && hierarchy.anchorFrame &&
+            uint64_t(atomicFrame)+0x50u<=data.size() &&
+            modelReadU32(data, atomicFrame+4u)==modelReadU32(data, hierarchy.anchorFrame+4u);
+        StorylandModelMatrix atomicBind;
+        const bool sharedBasis = (commonParent || nativePspCut) &&
+            storylandNativeFrameMatrixRelativeToParent(data, atomicFrame,
+                modelReadU32(data, hierarchy.anchorFrame + 4u), atomicBind.m);
+        atomicBind.valid = sharedBasis;
+        const bool attachmentInHierarchy = nativePspCut &&
+            std::any_of(bones.begin(), bones.end(), [&](const StorylandModelBone& bone) {
+                return bone.offset == atomicFrame;
+            });
+        bool valid = hierarchy.valid && linkedHierarchy && count == hierarchy.count &&
+            palette && sharedBasis && count != 0;
+        std::vector<StorylandModelMatrix> bind(count), composed(count);
+        float maxResidual = 0.0f;
+        if (valid) {
+            const auto rootInverse = inverseModelAffine(atomicBind);
+            valid = rootInverse.valid;
+            std::vector<uint32_t> stack;
+            uint32_t parent=UINT32_MAX;
+            for (size_t index=0; valid && index<count; ++index) {
+                const auto& bone=bones[index];
+                if(bone.retailHierarchyOrdinal!=index || bone.parentIndex!=parent){valid=false;break;}
+                const unsigned flags=data[hierarchy.entriesPtr+index*8+2]&3u;
+                if(flags==2u)stack.push_back(parent);
+                if(flags==0u||flags==2u)parent=uint32_t(index);
+                else if(flags==1u){if(stack.empty()){if(index+1!=count){valid=false;break;}parent=UINT32_MAX;}else{parent=stack.back();stack.pop_back();}}
+                if (bone.retailHierarchyOrdinal >= count ||
+                    (index == 0 && bone.parentIndex != UINT32_MAX) ||
+                    (index != 0 && bone.parentIndex >= index)) { valid=false; break; }
+                const auto local=affineModelMatrix(readModelMatrix(data, bone.offset+0x10u));
+                const auto inverseBind=affineModelMatrix(readModelMatrix(data, palette+bone.retailHierarchyOrdinal*64u));
+                bind[index]=inverseModelAffine(inverseBind);
+                if (!local.valid || !bind[index].valid) { valid=false; break; }
+                composed[index]=index == 0 ? local : multiplyModelMatrix(composed[bone.parentIndex],local);
+                const auto residual=multiplyModelMatrix(rootInverse,multiplyModelMatrix(composed[index],inverseBind));
+                for (size_t cell=0;cell<16;++cell)
+                    maxResidual=std::max(maxResidual,std::fabs(residual.m[cell]-(cell%5u==0u?1.0f:0.0f)));
+            }
+            if(!stack.empty())valid=false;
+        }
+        for (size_t index=0; index<count; ++index) {
+            auto& bone=bones[index];
+            bone.hasPreviewPosition=valid;
+            bone.hasComposedPosition=valid;
+            if (valid) {
+                // Show the actual bind pivot; retain raw serialized world and local fields for inspection.
+                bone.previewPosition=matrixModelPosition(bind[index]);
+                bone.composedPosition=bone.previewPosition;
+                bone.previewPositionSource="native inverse-bind palette (atomic-local model coordinates)";
+            } else {
+                bone.previewPositionSource="native bind palette unavailable; not drawn";
+            }
+        }
+        nativePspBindPoseError.clear();
+        if (!valid) nativePspBindPoseError="The model's rest-pose bone matrices or hierarchy could not be read.";
+        else if (maxResidual > 0.002f) {
+            std::ostringstream message;
+            message << "The model's frame hierarchy and rest-pose bone matrices disagree (maximum difference " << maxResidual << ").";
+            nativePspBindPoseError=message.str();
+        }
+        if (!nativePspBindPoseError.empty()) outputLines.push_back({nativePspBindPoseError});
+        const uint32_t sceneFrame=modelReadU32(data,hierarchy.anchorFrame+4u);
+        const auto sceneName=sceneFrame?readLeedsFrameName(data,sceneFrame):std::string{};
+        const auto attachmentName=atomicFrame?readLeedsFrameName(data,atomicFrame):std::string{};
+        outputLines.push_back({"Scene parent frame: "+(sceneFrame?(sceneName.empty()?std::string("unnamed"):sceneName):std::string("absent"))});
+        outputLines.push_back({"Skinned atomic attachment: "+(atomicFrame?(attachmentName.empty()?std::string("unnamed"):attachmentName):std::string("absent"))+
+            (atomicFrame==hierarchy.anchorFrame?" (shared with skeleton root)":
+                attachmentInHierarchy?" (inside skeleton)":" (separate non-skin frame)")});
+        if(!nativePspCut && count==25u && !sceneFrame && atomicFrame==hierarchy.anchorFrame)
+            outputLines.push_back({"Native PED warning: player-style 25-node hierarchy has no separate scene/mesh attachment frames; verify against the intended retail model."});
+        if(linkedHierarchy && !nativePspCut) for(const auto& bone:bones) {
+            const auto name=readLeedsFrameName(data,bone.offset);
+            const uint32_t expected=bleedsDirectIdForHierarchyName(name);
+            const uint32_t actual=bone.retailHierarchyId;
+            if(expected==UINT32_MAX || expected==actual || (expected==8u&&actual==6u) ||
+                ((expected==54u||expected==55u||expected==25u||expected==35u)&&actual==255u))continue;
+            outputLines.push_back({"Native PED warning: "+name+" has serialized ID "+std::to_string(actual)+
+                ", expected anatomical ID "+std::to_string(expected)+"; playback retains the serialized ID."});
         }
         return;
     }
@@ -3656,7 +3966,7 @@ void StorylandModelFile::collectArmatureBones() {
                 const StorylandModelSkinWeights& weights = skinWeights[vertexIndex];
                 if (!weights.valid) continue;
 
-                for (uint32_t influenceIndex = 0; influenceIndex < weights.influenceCount && influenceIndex < 4u; ++influenceIndex) {
+                for (uint32_t influenceIndex = 0; influenceIndex < weights.influenceCount && influenceIndex < StorylandModelSkinWeights::MaxInfluences; ++influenceIndex) {
                     const StorylandModelSkinInfluence& influence = weights.influences[influenceIndex];
                     if (influence.weight <= 0.00001f || !std::isfinite(influence.weight)) continue;
 
@@ -4774,9 +5084,12 @@ bool StorylandModelFile::parsePmlcMdl() {
     if (data.size() < 0x28u || std::memcmp(data.data(), "PMLC", 4u) != 0) return false;
 
     const uint32_t declaredFileSize = modelReadU32(data, 0x08u);
+    const size_t payloadEnd = modelReadU32(data, 0x10u);
+    if (payloadEnd < 0x30u || payloadEnd > data.size()) return false;
     const uint32_t firstEntryOffset = modelReadU32(data, 0x20u);
     if (declaredFileSize != 0u && declaredFileSize > data.size()) return false;
     struct Mh2ClumpEntry {
+        uint32_t sentinel = 0;
         uint32_t rootBoneOffset = 0;
         uint32_t firstObjectInfoOffset = 0;
         uint32_t lastObjectInfoOffset = 0;
@@ -4784,13 +5097,13 @@ bool StorylandModelFile::parsePmlcMdl() {
     std::vector<Mh2ClumpEntry> clumpEntries;
     std::set<uint32_t> visitedClumpEntries;
     uint32_t entryOffset = firstEntryOffset;
-    while (entryOffset >= 0x30u && modelRangeFits(entryOffset, 16u, data.size()) &&
+    while (entryOffset >= 0x30u && modelRangeFits(entryOffset, 16u, payloadEnd) &&
            visitedClumpEntries.insert(entryOffset).second && clumpEntries.size() < 65536u) {
         const uint32_t entryDataOffset = modelReadU32(data, size_t(entryOffset) + 0x08u);
-        if (!modelRangeFits(entryDataOffset, 0x1Cu, data.size())) return false;
-        clumpEntries.push_back({modelReadU32(data, size_t(entryDataOffset)),
-                                modelReadU32(data, size_t(entryDataOffset) + 0x10u),
-                                modelReadU32(data, size_t(entryDataOffset) + 0x14u)});
+        if (!modelRangeFits(entryDataOffset, 0x1Cu, payloadEnd)) return false;
+        clumpEntries.push_back({entryDataOffset + 0x14u, modelReadU32(data, size_t(entryDataOffset)),
+                                modelReadU32(data, size_t(entryDataOffset) + 0x14u),
+                                modelReadU32(data, size_t(entryDataOffset) + 0x18u)});
         const uint32_t next = modelReadU32(data, entryOffset);
         if (next == entryOffset || next == 0x20u || next == 0u) break;
         entryOffset = next;
@@ -4801,6 +5114,8 @@ bool StorylandModelFile::parsePmlcMdl() {
     triangles.clear();
     texcoords.clear();
     skinWeights.clear();
+    prelights.clear();
+    pointFrameIndices.clear();
     bones.clear();
     materialTextureNames.clear();
     fieldRows.clear();
@@ -4818,7 +5133,7 @@ bool StorylandModelFile::parsePmlcMdl() {
         const uint32_t boneOffset = pendingBones.back();
         pendingBones.pop_back();
         if (boneOffset == 0u || !visitedBones.insert(boneOffset).second) continue;
-        if (!modelRangeFits(boneOffset, 192u, data.size())) continue;
+        if (!modelRangeFits(boneOffset, 192u, payloadEnd)) continue;
 
         const uint32_t siblingOffset = modelReadU32(data, size_t(boneOffset) + 0x04u);
         const uint32_t parentOffset = modelReadU32(data, size_t(boneOffset) + 0x08u);
@@ -4871,19 +5186,20 @@ bool StorylandModelFile::parsePmlcMdl() {
     for (const Mh2ClumpEntry& entry : clumpEntries) {
         uint32_t objectInfoOffset = entry.firstObjectInfoOffset != 0u
             ? entry.firstObjectInfoOffset : entry.lastObjectInfoOffset;
-        while (objectInfoOffset != 0u && objectInfos.size() < 65536u &&
+        while (objectInfoOffset != 0u && objectInfoOffset != entry.sentinel && objectInfos.size() < 65536u &&
                visitedObjectInfos.insert(objectInfoOffset).second) {
-            if (!modelRangeFits(objectInfoOffset, 28u, data.size())) break;
+            if (!modelRangeFits(objectInfoOffset, 28u, payloadEnd)) break;
             const uint32_t nextOffset = modelReadU32(data, size_t(objectInfoOffset));
             const uint32_t parentBoneOffset = modelReadU32(data, size_t(objectInfoOffset) + 0x08u);
             const uint32_t objectDataOffset = modelReadU32(data, size_t(objectInfoOffset) + 0x0Cu);
-            if (modelRangeFits(objectDataOffset, 180u, data.size()))
+            if (modelRangeFits(objectDataOffset, 180u, payloadEnd))
                 objectInfos.push_back({parentBoneOffset, objectDataOffset});
-            if (nextOffset == objectInfoOffset || !modelRangeFits(nextOffset, 28u, data.size())) break;
+            if (nextOffset == objectInfoOffset || !modelRangeFits(nextOffset, 28u, payloadEnd)) break;
             objectInfoOffset = nextOffset;
         }
     }
 
+    bool hasSkinnedGeometry = false;
     uint32_t rejectedObjects = 0u;
     for (const Mh2ObjectInfo& info : objectInfos) {
         const size_t objectOffset = info.objectDataOffset;
@@ -4904,29 +5220,29 @@ bool StorylandModelFile::parsePmlcMdl() {
         size_t uvOffset = SIZE_MAX;
         switch (vertexType) {
         case 0x52u: canonicalStride = 24u; break;
-        case 0x152u: canonicalStride = 32u; uvOffset = 22u; break;
-        case 0x115Eu: canonicalStride = 52u; uvOffset = 42u; break;
-        case 0x125Eu: canonicalStride = 60u; uvOffset = 42u; break;
-        case 0x252u: canonicalStride = 40u; uvOffset = 22u; break;
+        case 0x152u: canonicalStride = 32u; uvOffset = 24u; break;
+        case 0x115Eu: canonicalStride = 52u; uvOffset = 44u; break;
+        case 0x125Eu: canonicalStride = 60u; uvOffset = 44u; break;
+        case 0x252u: canonicalStride = 40u; uvOffset = 24u; break;
         default:
             ++rejectedObjects;
             continue;
         }
         uint32_t stride = canonicalStride;
-        if (declaredStride >= canonicalStride && declaredStride <= 256u) stride = declaredStride;
+        if (declaredStride != canonicalStride) { ++rejectedObjects; continue; }
 
         const uint64_t faceStart64 = uint64_t(objectOffset) + 180ull + uint64_t(materialIdCount) * 44ull;
         const uint64_t vertexStart64 = faceStart64 + uint64_t(faceIndexCount) * 2ull;
         const uint64_t vertexEnd64 = vertexStart64 + uint64_t(vertexCount) * uint64_t(stride);
-        if (faceStart64 > data.size() || vertexStart64 > data.size() || vertexEnd64 > data.size()) {
+        if (faceStart64 > payloadEnd || vertexStart64 > payloadEnd || vertexEnd64 > payloadEnd) {
             ++rejectedObjects;
             continue;
         }
 
         const uint32_t materialBase = uint32_t(materialTextureNames.size());
-        if (materialOffset != 0u && materialCount <= 4096u && modelRangeFits(materialOffset, size_t(materialCount) * 16u, data.size())) {
+        if (materialOffset != 0u && materialCount <= 4096u && modelRangeFits(materialOffset, size_t(materialCount) * 12u, payloadEnd)) {
             for (uint32_t materialIndex = 0; materialIndex < materialCount; ++materialIndex) {
-                const size_t row = size_t(materialOffset) + size_t(materialIndex) * 16u;
+                const size_t row = size_t(materialOffset) + size_t(materialIndex) * 12u;
                 const uint32_t textureNameOffset = modelReadU32(data, row);
                 std::string textureName = modelLowerAscii(modelReadBoundedAscii(data, textureNameOffset, 128u));
                 materialTextureNames.push_back(textureName.empty() ? "<material>" : textureName);
@@ -4934,6 +5250,7 @@ bool StorylandModelFile::parsePmlcMdl() {
         }
         if (materialTextureNames.size() == materialBase) materialTextureNames.push_back("<material>");
 
+        hasSkinnedGeometry |= vertexType == 0x115Eu || vertexType == 0x125Eu;
         const uint32_t baseVertex = uint32_t(points.size());
         const auto matrixIt = boneMatrices.find(info.parentBoneOffset);
         for (uint32_t vertexIndex = 0u; vertexIndex < vertexCount; ++vertexIndex) {
@@ -4952,7 +5269,23 @@ bool StorylandModelFile::parsePmlcMdl() {
                 if (!std::isfinite(uv.u)) uv.u = 0.0f;
                 if (!std::isfinite(uv.v)) uv.v = 0.0f;
             }
+            if ((vertexType == 0x252u || vertexType == 0x125Eu) && uvOffset + 16u <= stride) {
+                uv.secondaryU = modelReadF32(data, vertexOffset + uvOffset + 8u);
+                uv.secondaryV = modelReadF32(data, vertexOffset + uvOffset + 12u);
+                uv.hasSecondary = std::isfinite(uv.secondaryU) && std::isfinite(uv.secondaryV);
+            }
             texcoords.push_back(uv);
+            const size_t colorOffset = vertexOffset + ((vertexType == 0x115Eu || vertexType == 0x125Eu) ? 40u : 20u);
+            StorylandModelPrelight color;
+            color.blue = data[colorOffset];
+            color.green = data[colorOffset + 1u];
+            color.red = data[colorOffset + 2u];
+            color.alpha = data[colorOffset + 3u];
+            color.valid = true;
+            // Native PC colors are BGRA. Do not advertise an RGBA edit offset.
+            prelights.push_back(color);
+            const auto frameIndex = boneIndexByOffset.find(info.parentBoneOffset);
+            pointFrameIndices.push_back(frameIndex == boneIndexByOffset.end() ? 0xFFFFFFFFu : frameIndex->second);
             skinWeights.push_back({});
         }
 
@@ -4999,7 +5332,7 @@ bool StorylandModelFile::parsePmlcMdl() {
 
     if (points.empty() || triangles.empty()) return false;
     kind = clumpEntries.size() > 1 ? StorylandModelKind::WorldModel
-                                  : bones.empty() ? StorylandModelKind::SimpleModel : StorylandModelKind::PedModel;
+                                  : hasSkinnedGeometry ? StorylandModelKind::PedModel : StorylandModelKind::SimpleModel;
     collectTextureNameHints();
     outputLines.push_back({"Format: Manhunt 2 PC PMLC model."});
     outputLines.push_back({"Clump entries: " + std::to_string(clumpEntries.size()) + "."});
@@ -5220,7 +5553,7 @@ static bool storylandDecodePspNativeVertices(
                     std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right) { return left.first > right.first; });
                     float total = 0.0f;
                     for (const auto& item : ordered) {
-                        if (item.first == 0u || weights.influenceCount >= 4u) continue;
+                        if (item.first == 0u || weights.influenceCount >= StorylandModelSkinWeights::MaxInfluences) continue;
                         StorylandModelSkinInfluence& influence = weights.influences[weights.influenceCount++];
                         influence.rawMatrixIndex = item.second;
                         influence.rawPackedWord = item.first;
@@ -5344,9 +5677,11 @@ static bool storylandDecodeRwFrameHierarchy(
     uint32_t& hanimFrameCountOut,
     uint32_t& namedFrameCountOut,
     uint32_t& hierarchyNodeCountOut,
-    std::vector<StorylandModelMatrix>* worldMatricesOut = nullptr
+    std::vector<StorylandModelMatrix>* worldMatricesOut = nullptr,
+    std::map<uint32_t, uint32_t>* skinPaletteFramesOut = nullptr
 ) {
     bonesOut.clear();
+    if (skinPaletteFramesOut) skinPaletteFramesOut->clear();
     hanimFrameCountOut = 0u;
     namedFrameCountOut = 0u;
     hierarchyNodeCountOut = 0u;
@@ -5458,6 +5793,7 @@ static bool storylandDecodeRwFrameHierarchy(
             bone.worldRotationW);
     }
 
+    std::map<uint32_t, uint32_t> paletteBoneIds;
     uint32_t extensionIndex = 0u;
     for (size_t childIndex = 1u;
          childIndex < frameChildren.size() && extensionIndex < frameCount;
@@ -5478,6 +5814,15 @@ static bool storylandDecodeRwFrameHierarchy(
                 if (hierarchyNodes > hierarchyNodeCountOut && hierarchyNodes <= 4096u) {
                     hierarchyNodeCountOut = hierarchyNodes;
                 }
+                if (skinPaletteFramesOut && hierarchyNodes != 0u && hierarchyNodes <= 4096u &&
+                    uint64_t(plugin.size) >= 20ull + uint64_t(hierarchyNodes) * 12ull) {
+                    for (uint32_t entry = 0u; entry < hierarchyNodes; ++entry) {
+                        const size_t offset = plugin.payload + 20u + size_t(entry) * 12u;
+                        const uint32_t paletteIndex = modelReadU32(bytes, offset + 4u);
+                        if (paletteIndex < hierarchyNodes)
+                            paletteBoneIds.emplace(paletteIndex, modelReadU32(bytes, offset));
+                    }
+                }
             } else if (plugin.type == 0x0253F2FEu && plugin.size != 0u) {
                 const std::string name =
                     modelReadBoundedAscii(bytes, plugin.payload, plugin.size);
@@ -5491,6 +5836,16 @@ static bool storylandDecodeRwFrameHierarchy(
         ++extensionIndex;
     }
 
+    if (skinPaletteFramesOut) {
+        std::map<uint32_t, uint32_t> frameByBoneId;
+        for (uint32_t index = 0u; index < bonesOut.size(); ++index)
+            if (bonesOut[index].boneId != 0xFFFFFFFFu)
+                frameByBoneId.emplace(bonesOut[index].boneId, index);
+        for (const auto& entry : paletteBoneIds) {
+            const auto frame = frameByBoneId.find(entry.second);
+            if (frame != frameByBoneId.end()) skinPaletteFramesOut->emplace(entry.first, frame->second);
+        }
+    }
     if (worldMatricesOut) *worldMatricesOut = std::move(worldMatrices);
     return !bonesOut.empty();
 }
@@ -5530,10 +5885,12 @@ static bool storylandDecodeRwSkinWeights(
     const uint32_t boneCount = bytes[payload + 0u];
     const uint32_t usedBoneCount = bytes[payload + 1u];
     const uint32_t maxWeights = bytes[payload + 2u];
+    const bool legacySkin = storylandRwVersion(skinPlugin.version) < 0x34000u;
 
     if (boneCount == 0u || boneCount > 255u ||
         usedBoneCount > boneCount ||
-        maxWeights == 0u || maxWeights > 4u) {
+        (legacySkin ? (usedBoneCount != 0u || maxWeights != 0u) :
+            (usedBoneCount == 0u || maxWeights == 0u || maxWeights > 4u))) {
         return false;
     }
 
@@ -5544,9 +5901,15 @@ static bool storylandDecodeRwSkinWeights(
     const uint64_t matricesOffset64 =
         weightsOffset64 + uint64_t(vertexCount) * 16ull;
     const uint64_t matricesEnd64 =
-        matricesOffset64 + uint64_t(boneCount) * 64ull;
+        matricesOffset64 + uint64_t(boneCount) * (legacySkin ? 68ull : 64ull);
 
     if (matricesEnd64 > skinPlugin.end) return false;
+    if (legacySkin) {
+        for (uint32_t bone = 0u; bone < boneCount; ++bone) {
+            if (modelReadU32(bytes, size_t(matricesOffset64 + uint64_t(bone) * 68ull)) != 0xDEADDEADu)
+                return false;
+        }
+    }
     if (baseVertex > skinWeights.size() ||
         vertexCount > skinWeights.size() - baseVertex) {
         return false;
@@ -5556,6 +5919,7 @@ static bool storylandDecodeRwSkinWeights(
     const size_t weightsOffset = size_t(weightsOffset64);
 
     uint32_t weightedVertices = 0u;
+    uint32_t decodedMaxWeights = 0u;
     for (uint32_t vertex = 0u; vertex < vertexCount; ++vertex) {
         StorylandModelSkinWeights& out = skinWeights[size_t(baseVertex) + vertex];
         out = {};
@@ -5584,19 +5948,21 @@ static bool storylandDecodeRwSkinWeights(
         }
         out.valid = true;
         out.influenceCount = influenceCount;
+        decodedMaxWeights = std::max(decodedMaxWeights, influenceCount);
         ++weightedVertices;
     }
 
     skinBoneCountOut = boneCount;
     usedBoneCountOut = usedBoneCount;
-    maxWeightsOut = maxWeights;
+    maxWeightsOut = legacySkin ? decodedMaxWeights : maxWeights;
     weightedVerticesOut = weightedVertices;
     return true;
 }
 
 static void storylandResolveRwSkinBoneIndices(
     std::vector<StorylandModelSkinWeights>& skinWeights,
-    const std::vector<StorylandModelBone>& bones
+    const std::vector<StorylandModelBone>& bones,
+    const std::map<uint32_t, uint32_t>* skinPaletteFrames = nullptr
 ) {
     if (skinWeights.empty() || bones.empty()) return;
 
@@ -5610,9 +5976,14 @@ static void storylandResolveRwSkinBoneIndices(
 
     for (StorylandModelSkinWeights& weights : skinWeights) {
         if (!weights.valid) continue;
-        const uint32_t count = std::min<uint32_t>(weights.influenceCount, 4u);
+        const uint32_t count = std::min<uint32_t>(weights.influenceCount, StorylandModelSkinWeights::MaxInfluences);
         for (uint32_t slot = 0u; slot < count; ++slot) {
             StorylandModelSkinInfluence& influence = weights.influences[slot];
+            if (skinPaletteFrames && !skinPaletteFrames->empty()) {
+                const auto frame = skinPaletteFrames->find(influence.rawMatrixIndex);
+                influence.boneIndex = frame != skinPaletteFrames->end() ? frame->second : 0xFFFFFFFFu;
+                continue;
+            }
             const auto found = byHAnimId.find(influence.rawMatrixIndex);
             if (found != byHAnimId.end()) {
                 influence.boneIndex = found->second;
@@ -5790,10 +6161,15 @@ bool StorylandModelFile::parsePspStandardDff() {
     StorylandRwChunkView root;
     if (!readStorylandRwChunk(data, 0u, data.size(), root) || root.type != 0x10u) return false;
 
-    // PSP/LCS retail DFFs supplied for this pipeline use Rockstar's 0x1003FFFF
-    // RenderWare build stamp and ordinary non-native Geometry Struct payloads.
+    // This standard-geometry beta format shares its library ID with Vice City.
+    // The stamp alone cannot establish PSP/LCS provenance.
     if (root.version != 0x1003FFFFu) return false;
     if (storylandRwPathGame(path) != StorylandRwGame::Unknown) return false;
+    std::wstring provenance = path;
+    std::transform(provenance.begin(), provenance.end(), provenance.begin(),
+        [](wchar_t character) { return wchar_t(std::towlower(character)); });
+    if (provenance.find(L"lcs") == std::wstring::npos &&
+        provenance.find(L"liberty city stories") == std::wstring::npos) return false;
 
     std::vector<StorylandModelPoint> decodedPoints;
     std::vector<StorylandModelTriangle> decodedTriangles;
@@ -5876,9 +6252,10 @@ bool StorylandModelFile::parsePspStandardDff() {
     uint32_t hanimFrames = 0u;
     uint32_t namedFrames = 0u;
     uint32_t hierarchyNodes = 0u;
+    std::map<uint32_t, uint32_t> skinPaletteFrames;
     storylandDecodeRwFrameHierarchy(
-        data, root, bones, hanimFrames, namedFrames, hierarchyNodes);
-    storylandResolveRwSkinBoneIndices(skinWeights, bones);
+        data, root, bones, hanimFrames, namedFrames, hierarchyNodes, nullptr, &skinPaletteFrames);
+    storylandResolveRwSkinBoneIndices(skinWeights, bones, &skinPaletteFrames);
 
     previewUsesPspNativeSkinPalette = false;
     kind = hasSkinPlugin ? StorylandModelKind::PedModel : StorylandModelKind::SimpleModel;
@@ -6054,8 +6431,10 @@ bool StorylandModelFile::parseDesktopRwDff() {
     bool hasSkinPlugin = false;
 
     std::vector<StorylandModelMatrix> frameMatrices;
+    std::map<uint32_t, uint32_t> skinPaletteFrames;
     uint32_t frameHanim = 0, frameNames = 0, frameNodes = 0;
-    storylandDecodeRwFrameHierarchy(data, root, bones, frameHanim, frameNames, frameNodes, &frameMatrices);
+    storylandDecodeRwFrameHierarchy(data, root, bones, frameHanim, frameNames, frameNodes,
+        &frameMatrices, &skinPaletteFrames);
     std::map<uint32_t, std::vector<uint32_t>> atomicFrames;
     for (const auto& atomic : storylandRwChildren(data, root)) {
         if (atomic.type != 0x14u) continue;
@@ -6214,7 +6593,7 @@ bool StorylandModelFile::parseDesktopRwDff() {
         hanimFrames,
         namedFrames,
         hierarchyNodes);
-    storylandResolveRwSkinBoneIndices(skinWeights, bones);
+    storylandResolveRwSkinBoneIndices(skinWeights, bones, &skinPaletteFrames);
 
     previewUsesPspNativeSkinPalette = false;
     kind = hasSkinPlugin
@@ -6398,22 +6777,23 @@ void StorylandModelFile::collectPreviewPrelights() {
 }
 
 bool StorylandModelFile::setPreviewPrelightColor(size_t vertexIndex, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, std::string& errorMessage) {
-    if (vertexIndex >= prelights.size()) { errorMessage = "Prelight vertex index is out of range."; return false; }
+    if (vertexIndex >= prelights.size()) { errorMessage = "The selected vertex color does not exist."; return false; }
     StorylandModelPrelight& c = prelights[vertexIndex];
-    if (!c.valid || c.fileOffset == 0xFFFFFFFFu) { errorMessage = "This vertex has no editable source prelight."; return false; }
+    if (!c.valid || c.fileOffset == 0xFFFFFFFFu) { errorMessage = "This vertex has no saved color to edit."; return false; }
     const size_t off = c.fileOffset;
     if (c.encoding == StorylandPrelightEncoding::Rgba8888 || c.encoding == StorylandPrelightEncoding::Ps2VifRgba8888) {
-        if (!modelRangeFits(off, 4u, data.size())) { errorMessage = "Prelight source offset is outside the model."; return false; }
+        if (!modelRangeFits(off, 4u, data.size())) { errorMessage = "The saved vertex color points outside the model file."; return false; }
         data[off+0u]=red; data[off+1u]=green; data[off+2u]=blue; data[off+3u]=alpha;
     } else if ((c.encoding == StorylandPrelightEncoding::Psp5551 || c.encoding == StorylandPrelightEncoding::Ps2Vif5551)) {
-        if (!modelRangeFits(off, 2u, data.size())) { errorMessage = "PSP prelight source offset is outside the model."; return false; }
+        if (!modelRangeFits(off, 2u, data.size())) { errorMessage = "The saved PSP vertex color points outside the model file."; return false; }
         uint16_t packed = uint16_t((red >> 3u) | ((green >> 3u) << 5u) | ((blue >> 3u) << 10u) | (alpha >= 128u ? 0x8000u : 0u));
         data[off+0u]=uint8_t(packed & 0xFFu); data[off+1u]=uint8_t(packed >> 8u);
-    } else { errorMessage = "Unsupported prelight encoding."; return false; }
+    } else { errorMessage = "Storyland cannot edit colors stored in this format."; return false; }
     c.red=red; c.green=green; c.blue=blue; c.alpha=alpha; errorMessage.clear(); return true;
 }
 
 void StorylandModelFile::parseContents(StorylandModelKind nativeKind) {
+    nativePspBindPoseError.clear();
     nativePointFrames.clear();
     nativePointFramesApplied=false;
     residentMaterialColors.clear();
@@ -6430,35 +6810,44 @@ void StorylandModelFile::parseContents(StorylandModelKind nativeKind) {
     manhuntPs2 = false;
     manhuntPc = false;
     if (parseManhuntPsp()) return;
+    manhuntPsp = manhuntPs2 = manhuntPc = false;
     if (parsePmlcMdl()) { collectPreviewPrelights(); return; }
     if (parseMobileLcsDff()) { collectPreviewPrelights(); return; }
-    if (parsePspStandardDff()) { collectPreviewPrelights(); return; }
     if (parsePspNativeDff()) { collectPreviewPrelights(); return; }
     if (parseDesktopRwDff()) { collectPreviewPrelights(); return; }
+    if (parsePspStandardDff()) { collectPreviewPrelights(); return; }
     collectRenderWare2dfxLights();
     detectModelKind();
     if (nativeKind != StorylandModelKind::Unknown) kind = nativeKind;
-    collectTextureNameHints();
     collectPreviewPoints();
+    textureHints.clear();
+    if (data.size() >= 4u && modelReadU32(data, 0u) == 0x006D646Cu) {
+        std::set<std::string> names;
+        for (const auto& name : materialTextureNames) {
+            if (!name.empty() && name.front() != '<' && names.insert(name).second)
+                textureHints.push_back(name);
+        }
+    } else {
+        collectTextureNameHints();
+    }
     collectPreviewPrelights();
     collectArmatureBones();
 
-    // PSP strip palettes address RslTAnim hierarchy node indices. Resolve those
+    // PSP strip palettes address RslTAnim matrix array ordinals. Resolve those
     // indices to our bone vector before animation. Direct bone IDs have a separate
     // meaning: cutscene node 45 is a thigh, while direct ID 45 is a facial joint.
     if (previewUsesPspNativeSkinPalette && !bones.empty()) {
-        std::map<uint32_t, uint32_t> byDirectBoneId;
         std::map<uint32_t, uint32_t> byHierarchyNodeId;
         for (uint32_t boneIndex = 0; boneIndex < bones.size(); ++boneIndex) {
             const StorylandModelBone& bone = bones[boneIndex];
-            if (bone.boneId != 0xFFFFFFFFu && bone.boneId != 0xFFu)
-                byDirectBoneId.emplace(bone.boneId, boneIndex);
-            if (bone.nodeId != 0xFFFFFFFFu && bone.nodeId != 0xFFu)
-                byHierarchyNodeId.emplace(bone.nodeId, boneIndex);
+            if (bone.retailHierarchyOrdinal <= 255u) {
+                const auto result = byHierarchyNodeId.emplace(bone.retailHierarchyOrdinal, boneIndex);
+                if (!result.second) result.first->second = 0xFFFFFFFFu;
+            }
         }
 
         for (StorylandModelSkinWeights& weights : skinWeights) {
-            const uint32_t count = std::min<uint32_t>(weights.influenceCount, 4u);
+            const uint32_t count = std::min<uint32_t>(weights.influenceCount, StorylandModelSkinWeights::MaxInfluences);
             for (uint32_t influenceIndex = 0; influenceIndex < count; ++influenceIndex) {
                 StorylandModelSkinInfluence& influence = weights.influences[influenceIndex];
                 const uint32_t paletteNode = influence.rawMatrixIndex;
@@ -6467,13 +6856,7 @@ void StorylandModelFile::parseContents(StorylandModelKind nativeKind) {
                     influence.boneIndex = node->second;
                     continue;
                 }
-                auto direct = byDirectBoneId.find(paletteNode);
-                if (direct != byDirectBoneId.end()) {
-                    influence.boneIndex = direct->second;
-                    continue;
-                }
-                influence.boneIndex = paletteNode < bones.size()
-                    ? paletteNode : 0xFFFFFFFFu;
+                influence.boneIndex = 0xFFFFFFFFu;
             }
         }
     }
@@ -7092,7 +7475,7 @@ bool StorylandModelFile::importMdlDataFromFile(const std::wstring& filePath, std
     emptyDraft = false;
     parse();
     if (kind == StorylandModelKind::Unknown && points.empty() && fieldRows.empty()) {
-        errorMessage = "The selected MDL did not contain a model structure Storyland can classify safely.";
+        errorMessage = "Storyland could not recognize the model in this MDL file.";
         createEmptyDraft(targetPath);
         return false;
     }
@@ -7101,6 +7484,36 @@ bool StorylandModelFile::importMdlDataFromFile(const std::wstring& filePath, std
 }
 
 bool StorylandModelFile::isEmptyDraft() const { return emptyDraft; }
+
+bool StorylandModelFile::splitPreviewTextureChart(float u, float v, float width, float height, const std::string& name) {
+    if (materialTextureNames.size() != 1 || name.empty() || !(width > 0 && height > 0)) return false;
+    auto colors = previewMaterialColors();
+    if (colors.size() != 1 || triangles.empty()) return false;
+    std::vector<bool> inside(texcoords.size());
+    for (size_t index = 0; index < texcoords.size(); ++index) {
+        const auto& uv = texcoords[index];
+        inside[index] = uv.u >= u && uv.u <= u + width && uv.v >= v && uv.v <= v + height;
+    }
+    size_t selected = 0;
+    for (const auto& triangle : triangles) {
+        if (triangle.materialIndex != 0 || triangle.a >= inside.size() || triangle.b >= inside.size() ||
+            triangle.c >= inside.size() || inside[triangle.a] != inside[triangle.b] ||
+            inside[triangle.a] != inside[triangle.c]) return false;
+        if (inside[triangle.a]) ++selected;
+    }
+    if (!selected || selected == triangles.size()) return false;
+    for (auto& triangle : triangles)
+        if (inside[triangle.a]) triangle.materialIndex = 1;
+    for (size_t index = 0; index < texcoords.size(); ++index) {
+        if (!inside[index]) continue;
+        texcoords[index].u = (texcoords[index].u - u) / width;
+        texcoords[index].v = (texcoords[index].v - v) / height;
+    }
+    colors.push_back(colors.front());
+    residentMaterialColors = std::move(colors);
+    materialTextureNames.push_back(name);
+    return true;
+}
 
 const std::vector<StorylandModelTriangle>& StorylandModelFile::previewTriangles() const { return triangles; }
 const std::vector<StorylandModelTexcoord>& StorylandModelFile::previewTexcoords() const { return texcoords; }
@@ -7116,15 +7529,15 @@ const std::vector<StorylandRslUV::Material>& StorylandModelFile::previewRslUVAni
 bool StorylandModelFile::bindRslUVAnimation(size_t materialIndex,size_t channel,
                                           const StorylandRslUV::Track& animation,std::string& error) {
     if(channel>1u||materialIndex>=materialTextureNames.size()) {
-        error="RSL UV animation channel or material index is out of range.";
+        error="The selected material or texture animation setting does not exist.";
         return false;
     }
     if(!animation.valid()) {
-        error="RSL UV animation has invalid keyframes, times or duration.";
+        error="The texture animation has invalid frames, times or duration.";
         return false;
     }
     if(mobileLcsDff||desktopRwDff||pspNativeDff) {
-        error="This model is a DFF. Only native Leeds MDL material slots accept RSL UV animation tracks.";
+        error="This is a DFF model. RSL texture animations can only be added to Leeds MDL models.";
         return false;
     }
     rslMaterialUVAnimations.resize(materialTextureNames.size());
@@ -7184,8 +7597,11 @@ static std::vector<uint32_t> storylandPreviewMaterialOffsets(const std::vector<u
     const std::vector<std::string>& materialTextureNames, bool vehicleComponents = false) {
     std::vector<std::string> pspNames;
     std::vector<uint32_t> pspOffsets;
+    const auto vehicleAtomics = vehicleComponents ? nativeVehicleAtomics(data) : std::set<uint32_t>{};
     for (size_t atomic = 0; atomic + 0x38u <= data.size(); atomic += 4u) {
-        if (!modelIsNativeAtomicTag(modelReadU32(data, atomic))) continue;
+        if (vehicleComponents && !vehicleAtomics.empty() && !vehicleAtomics.count(uint32_t(atomic))) continue;
+        if (!modelIsNativeAtomicTag(modelReadU32(data, atomic)) &&
+            !(vehicleComponents && vehicleAtomics.count(uint32_t(atomic)))) continue;
         const uint32_t geometry = modelReadU32(data, atomic + 0x14u);
         uint32_t header = 0;
         if (!modelPointerLooksValid(data, geometry) ||
@@ -7329,7 +7745,22 @@ bool StorylandModelFile::vehicleComponentFrame(uint32_t componentId,
     const uint32_t clump = modelReadU32(data, 0x20u);
     if (!clump || uint64_t(clump) + 8u > data.size() ||
         classifySectionId(modelReadU32(data, clump)) != "Clump") return false;
-    std::vector<uint32_t> pending{modelReadU32(data, size_t(clump) + 4u)};
+    const uint32_t rootFrame = modelReadU32(data, size_t(clump) + 4u);
+    const auto isVehicleFrame = [&](uint32_t frame) {
+        if (!frame || uint64_t(frame) + 4u > data.size()) return false;
+        const uint32_t tag = modelReadU32(data, frame);
+        const auto type = classifySectionId(tag);
+        if (type == "RslNode1" || type == "RslNode2" || type == "RslNode3") return true;
+        // PSP vehicle clumps can have an unnamed-class root such as 0080BA00.
+        // Only accept that tag pattern for the clump's actual parentless root;
+        // it has the same matrix, child/sibling and name fields as other nodes.
+        if (frame != rootFrame || uint64_t(frame) + 0xACu > data.size() ||
+            modelReadU32(data, size_t(frame) + 4u) != 0 ||
+            (tag & 0xFF8000FFu) != 0x00800000u) return false;
+        return !readLeedsFrameName(data,frame).empty() &&
+            readModelMatrix(data, size_t(frame) + 0x10u).valid;
+    };
+    std::vector<uint32_t> pending{rootFrame};
     std::set<uint32_t> visited;
     const size_t identifierOffset=vcs?0xACu:0xA8u;
     const size_t nameOffset=vcs?0xA8u:0xA4u;
@@ -7337,8 +7768,7 @@ bool StorylandModelFile::vehicleComponentFrame(uint32_t componentId,
         const uint32_t frame = pending.back();
         pending.pop_back();
         if (!frame || uint64_t(frame) + identifierOffset + 4u > data.size() || !visited.insert(frame).second) continue;
-        const auto kindName = classifySectionId(modelReadU32(data, frame));
-        if (kindName != "RslNode1" && kindName != "RslNode2" && kindName != "RslNode3") continue;
+        if (!isVehicleFrame(frame)) continue;
         pending.push_back(modelReadU32(data, size_t(frame) + 0x94u));
         pending.push_back(modelReadU32(data, size_t(frame) + 0x90u));
         // Native getters: VCS36ED38 reads+AC; LCS2D7A08 reads+A8.
@@ -7361,9 +7791,7 @@ bool StorylandModelFile::vehicleComponentFrame(uint32_t componentId,
             while (parent) {
                 if (uint64_t(parent) + 0x50u > data.size() || ancestors.size() >= 128u ||
                     !ancestors.insert(parent).second) return false;
-                const auto type = classifySectionId(modelReadU32(data, parent));
-                if (type != "RslNode1" && type != "RslNode2" && type != "RslNode3")
-                    return false;
+                if (!isVehicleFrame(parent)) return false;
                 auto local = readModelMatrix(data, size_t(parent) + 0x10u);
                 if (!local.valid) return false;
                 local.m[3] = local.m[7] = local.m[11] = 0; local.m[15] = 1;
@@ -7383,9 +7811,7 @@ bool StorylandModelFile::vehicleComponentFrame(uint32_t componentId,
                 while (owner) {
                     if (uint64_t(owner) + 8u > data.size() || ancestors.size() >= 128u ||
                         !ancestors.insert(owner).second) return false;
-                    const auto type = classifySectionId(modelReadU32(data, owner));
-                    if (type != "RslNode1" && type != "RslNode2" && type != "RslNode3")
-                        return false;
+                    if (!isVehicleFrame(owner)) return false;
                     if (owner == frame) { selectedPoints[index] = 1; break; }
                     owner = modelReadU32(data, size_t(owner) + 4u);
                 }
@@ -7477,16 +7903,16 @@ bool StorylandModelFile::loadNativeSimpleModel(const std::vector<uint8_t>& sourc
     *this=StorylandModelFile{};
     const auto word=[&](size_t o){return o+4<=source.size()?modelReadU32(source,o):0u;};
     const uint32_t count=word(0x38),table=word(0x3C);
-    if(!table||modelId>=count||uint64_t(table)+uint64_t(modelId)*4+4>source.size()) {error="Invalid native model table.";return false;}
+    if(!table||modelId>=count||uint64_t(table)+uint64_t(modelId)*4+4>source.size()) {error="The GAME.DTZ model list is invalid.";return false;}
     const uint32_t info=word(size_t(table)+modelId*4);
-    if(!info||uint64_t(info)+0x40>source.size()||source[info+0x10]!=1) {error="Model is not a resident simple model.";return false;}
+    if(!info||uint64_t(info)+0x40>source.size()||source[info+0x10]!=1) {error="This is not a simple model stored in GAME.DTZ.";return false;}
     const uint32_t objects=word(info+(vcs?0x28u:0x24u));
     if(!objects||uint64_t(objects)+4u>source.size()) {
-        error="Native simple model has no resident object array.";
+        error="The model stored in GAME.DTZ has no readable list of parts.";
         return false;
     }
     const uint32_t atomic=word(objects);
-    if(!objects||!atomic||uint64_t(atomic)+0x38>source.size()) {error="Native simple model has no resident atomic.";return false;}
+    if(!objects||!atomic||uint64_t(atomic)+0x38>source.size()) {error="The model stored in GAME.DTZ has no readable part.";return false;}
     const uint32_t nativeGeometry = word(atomic + 0x14u);
     uint32_t pspHeader = 0;
     if (!pspNativeGeometryHeaderLooksValid(source, nativeGeometry, pspHeader)) {
@@ -7506,12 +7932,12 @@ bool StorylandModelFile::loadNativeSimpleModel(const std::vector<uint8_t>& sourc
     }
     uint32_t strips=0,rejected=0,parts=0;bool transformed=false;
     if(!appendLeedsVehicleAtomicGeometry(source,points,triangles,texcoords,skinWeights,
-        materialTextureNames,strips,rejected,parts,transformed,atomic)) {error="Unsupported resident atomic geometry.";return false;}
+        materialTextureNames,strips,rejected,parts,transformed,atomic)) {error="Storyland cannot read the mesh for this model part in GAME.DTZ.";return false;}
     const uint32_t geometry=word(atomic+0x14),materials=word(geometry+0x0C),materialCount=word(geometry+0x10);
-    if(materialCount!=materialTextureNames.size()||materialCount>512) {error="Resident material layout mismatch.";return false;}
+    if(materialCount!=materialTextureNames.size()||materialCount>512) {error="The material list does not match the model stored in GAME.DTZ.";return false;}
     for(uint32_t i=0;i<materialCount;++i) {
         const uint32_t material=word(size_t(materials)+i*4),texture=word(material);
-        if(!material||uint64_t(material)+8>source.size()) {error="Invalid resident material.";return false;}
+        if(!material||uint64_t(material)+8>source.size()) {error="A material stored in GAME.DTZ is invalid.";return false;}
         materialTextureNames[i]=texture?modelLowerAscii(readModelCStringAt(source,size_t(texture)+0x10)):"";
         residentMaterialColors.push_back(word(material+4));
         const auto environment=storylandReadNativeMaterialEnvironment(source,material,true);
@@ -7528,17 +7954,17 @@ bool StorylandModelFile::selectSimpleModelAtomic(size_t index,std::string& error
     // after the 0x20-byte MDL header. Select a preview without rewriting it.
     if(kind!=StorylandModelKind::SimpleModel||data.size()<0x24||
         modelReadU32(data,0)!=0x006D646Cu||index>=(data.size()-0x20)/4) {
-        errorMessage="Selected resource has no valid simple-model atomic entry.";return false;
+        errorMessage="The selected file has no readable simple model part.";return false;
     }
     const uint32_t atomic=modelReadU32(data,0x20+index*4);
     if(!modelPointerLooksValid(data,atomic)||uint64_t(atomic)+0x38>data.size()) {
-        errorMessage="Simple-model atomic pointer is outside the MDL.";return false;
+        errorMessage="The simple model part points outside the MDL file.";return false;
     }
     const uint32_t geometry = modelReadU32(data, size_t(atomic) + 0x14u);
     uint32_t pspHeader = 0;
     const bool psp = pspNativeGeometryHeaderLooksValid(data, geometry, pspHeader);
     if (!psp && collectLeedsGeometryLayouts(data, atomic).size() != 1u) {
-        errorMessage = "Simple-model entry does not reference a supported atomic.";
+        errorMessage = "Storyland cannot read this simple model part.";
         return false;
     }
     const uint32_t materialCount = modelReadU32(data, size_t(geometry) + 0x10u);
@@ -7551,11 +7977,11 @@ bool StorylandModelFile::selectSimpleModelAtomic(size_t index,std::string& error
     uint32_t strips=0,rejected=0,parts=0;bool transformed=false;
     if(!appendLeedsVehicleAtomicGeometry(data,selectedPoints,selectedTriangles,selectedTexcoords,
         selectedWeights,selectedMaterials,strips,rejected,parts,transformed,atomic,&selectedColors)) {
-        errorMessage="Simple-model atomic has no verified native strip geometry.";return false;
+        errorMessage="Storyland could not read a complete mesh for this simple model part.";return false;
     }
     const uint32_t materialList=modelReadU32(data,size_t(geometry)+0x0C);
     if(selectedMaterials.size()!=materialCount||selectedColors.size()!=selectedPoints.size()) {
-        errorMessage="Selected atomic geometry and material streams disagree.";return false;
+        errorMessage="The selected model part has a mesh and material list that do not match.";return false;
     }
     std::vector<uint32_t> rgba;rgba.reserve(materialCount);
     std::vector<float> effects;effects.reserve(materialCount);
@@ -7563,7 +7989,7 @@ bool StorylandModelFile::selectSimpleModelAtomic(size_t index,std::string& error
     for(uint32_t materialIndex=0;materialIndex<materialCount;++materialIndex) {
         const uint32_t material=modelReadU32(data,size_t(materialList)+size_t(materialIndex)*4);
         if(!modelPointerLooksValid(data,material)||uint64_t(material)+8>data.size()) {
-            errorMessage="Selected atomic has an invalid material pointer.";return false;
+            errorMessage="The selected model part points to an invalid material.";return false;
         }
         rgba.push_back(modelReadU32(data,size_t(material)+4));
         const auto environment=storylandReadNativeMaterialEnvironment(data,material);
@@ -7587,7 +8013,7 @@ bool StorylandModelFile::loadNativeClump(const std::vector<uint8_t>& source, uin
     bool vcs, std::string& errorMessage) {
     *this = StorylandModelFile{};
     if (uint64_t(clumpOffset) + 0x10u > source.size() || !looksLikeClumpAt(source, clumpOffset)) {
-        errorMessage = "Invalid resident native clump.";
+        errorMessage = "The stored model is invalid.";
         return false;
     }
     const uint32_t head = clumpOffset + 8u;
@@ -7597,14 +8023,14 @@ bool StorylandModelFile::loadNativeClump(const std::vector<uint8_t>& source, uin
     while (link != head) {
         if (link < 0x1cu || uint64_t(link) + 8u > source.size() ||
             !visited.insert(link).second || visited.size() > 4096u) {
-            errorMessage = "Invalid resident clump atomic chain.";
+            errorMessage = "The stored model has an invalid list of parts.";
             *this = StorylandModelFile{};
             return false;
         }
         const uint32_t atomic = link - 0x1cu;
         if (!looksLikeAtomicAt(source, atomic) || modelReadU32(source, atomic + 0x18u) != clumpOffset ||
             (vcs && modelReadU32(source, link + 4u) != previous)) {
-            errorMessage = "Resident clump contains an invalid atomic link.";
+            errorMessage = "The stored model has an invalid link between parts.";
             *this = StorylandModelFile{};
             return false;
         }
@@ -7614,7 +8040,7 @@ bool StorylandModelFile::loadNativeClump(const std::vector<uint8_t>& source, uin
         if (!appendLeedsVehicleAtomicGeometry(source, points, triangles, texcoords, skinWeights,
                 materialTextureNames, strips, rejected, parts, transformed, atomic, &prelights,
                 modelReadU32(source, clumpOffset + 4u)) || rejected) {
-            errorMessage = "Resident clump contains unsupported or malformed native geometry.";
+            errorMessage = "The stored model has damaged mesh data or uses a format Storyland cannot read.";
             *this = StorylandModelFile{};
             return false;
         }
@@ -7622,14 +8048,14 @@ bool StorylandModelFile::loadNativeClump(const std::vector<uint8_t>& source, uin
         const uint32_t materials = modelReadU32(source, geometry + 0x0cu);
         const uint32_t count = modelReadU32(source, geometry + 0x10u);
         if (count != materialTextureNames.size() - materialBase || uint64_t(materials) + count * 4u > source.size()) {
-            errorMessage = "Resident clump material table is inconsistent.";
+            errorMessage = "The stored model has an inconsistent material list.";
             *this = StorylandModelFile{};
             return false;
         }
         for (uint32_t index = 0; index < count; ++index) {
             const uint32_t material = modelReadU32(source, size_t(materials) + index * 4u);
             if (uint64_t(material) + 8u > source.size()) {
-                errorMessage = "Resident clump material is outside the source.";
+                errorMessage = "The stored model points to a material outside the source file.";
                 *this = StorylandModelFile{};
                 return false;
             }
@@ -7645,7 +8071,7 @@ bool StorylandModelFile::loadNativeClump(const std::vector<uint8_t>& source, uin
         link = modelReadU32(source, link);
     }
     if (visited.empty() || modelReadU32(source, head + 4u) != previous || triangles.empty()) {
-        errorMessage = "Resident clump has no valid drawable atomic chain.";
+        errorMessage = "The stored model has no readable parts to display.";
         *this = StorylandModelFile{};
         return false;
     }
@@ -7669,17 +8095,17 @@ bool StorylandModelFile::loadNativeMarker(const std::vector<uint8_t>& source, bo
     const size_t tableOffset = vcs ? 0xc8u : 0xc0u;
     if (source.size() < tableOffset + 4u || modelReadU32(source, 0) != 0x47544147u ||
         type > (vcs ? 8u : 5u)) {
-        errorMessage = "Invalid native marker source or type.";
+        errorMessage = "The marker data or marker type is invalid.";
         return false;
     }
     const uint32_t table = modelReadU32(source, tableOffset);
     if (!table || uint64_t(table) + (uint64_t(type) + 1u) * 4u > source.size()) {
-        errorMessage = "Native marker clump table is outside GAME.DTZ.";
+        errorMessage = "The marker model list points outside GAME.DTZ.";
         return false;
     }
     const uint32_t clump = modelReadU32(source, size_t(table) + size_t(type) * 4u);
     if (!clump || uint64_t(clump) + 0x10u > source.size() || !looksLikeClumpAt(source, clump)) {
-        errorMessage = "The requested marker type has no valid resident clump.";
+        errorMessage = "The selected marker type has no readable model.";
         return false;
     }
     const uint32_t head = clump + 8u;
@@ -7690,20 +8116,20 @@ bool StorylandModelFile::loadNativeMarker(const std::vector<uint8_t>& source, bo
     while (link != head) {
         if (link < 0x1cu || uint64_t(link) + 8u > source.size() ||
             !visited.insert(link).second || visited.size() > 4096u) {
-            errorMessage = "Invalid native marker atomic chain.";
+            errorMessage = "The marker model has an invalid list of parts.";
             return false;
         }
         atomic = link - 0x1cu;
         if (!looksLikeAtomicAt(source, atomic) || modelReadU32(source, atomic + 0x18u) != clump ||
             (vcs && modelReadU32(source, link + 4u) != previous)) {
-            errorMessage = "Native marker clump contains an invalid atomic link.";
+            errorMessage = "The marker model has an invalid link between parts.";
             return false;
         }
         previous = link;
         link = modelReadU32(source, link);
     }
     if (!atomic || modelReadU32(source, head + 4u) != previous) {
-        errorMessage = "Native marker clump has no valid atomic.";
+        errorMessage = "The marker model has no readable parts.";
         return false;
     }
     uint32_t strips = 0, rejected = 0, parts = 0;
@@ -7713,7 +8139,7 @@ bool StorylandModelFile::loadNativeMarker(const std::vector<uint8_t>& source, bo
     if (!appendLeedsVehicleAtomicGeometry(source, points, triangles, texcoords, skinWeights,
             materialTextureNames, strips, rejected, parts, transformed, atomic, &prelights,
             originalFrame) || rejected) {
-        errorMessage = "Native marker atomic contains unsupported or malformed geometry.";
+        errorMessage = "The marker model has damaged mesh data or uses a format Storyland cannot read.";
         *this = StorylandModelFile{};
         return false;
     }
@@ -7721,14 +8147,14 @@ bool StorylandModelFile::loadNativeMarker(const std::vector<uint8_t>& source, bo
     const uint32_t materials = modelReadU32(source, geometry + 0x0cu);
     const uint32_t count = modelReadU32(source, geometry + 0x10u);
     if (count != materialTextureNames.size() || uint64_t(materials) + count * 4u > source.size()) {
-        errorMessage = "Native marker material table is inconsistent.";
+        errorMessage = "The marker model has an inconsistent material list.";
         *this = StorylandModelFile{};
         return false;
     }
     for (uint32_t index = 0; index < count; ++index) {
         const uint32_t material = modelReadU32(source, size_t(materials) + index * 4u);
         if (!material || uint64_t(material) + 8u > source.size()) {
-            errorMessage = "Native marker material is outside the source.";
+            errorMessage = "The marker model points to a material outside the source file.";
             *this = StorylandModelFile{};
             return false;
         }

@@ -1,6 +1,8 @@
 #include "src/storyland/storyland_scm_workbench.h"
 #include "src/storyland/storyland_atomic_io.h"
 #include "vendors/nlohmann/json.hpp"
+#include "src/leeds/leeds_scm_definitions.inc"
+#include "src/re/reVCS/control/OpcodeMaster.h"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +17,6 @@
 #include <stdexcept>
 
 namespace {
-#include "src/leeds/leeds_scm_definitions.inc"
 
 constexpr size_t maximumScmBytes = 256u * 1024u * 1024u;
 constexpr size_t maximumPatchBytes = 16u * 1024u * 1024u;
@@ -117,9 +118,13 @@ std::string floatText(int32_t bits) {
     return output.str();
 }
 
-const StorylandScmDefinition* definitionFor(StorylandScmDialect dialect, uint16_t opcode) {
-    const auto* begin = dialect == StorylandScmDialect::Vcs ? std::begin(vcsDefinitions) : std::begin(lcsDefinitions);
-    const auto* end = dialect == StorylandScmDialect::Vcs ? std::end(vcsDefinitions) : std::end(lcsDefinitions);
+const StorylandScmDefinition* definitionFor(StorylandScmDialect dialect, uint16_t opcode,
+    StorylandVcsOpcodePlatform platform) {
+    if (dialect == StorylandScmDialect::Vcs) {
+        return storylandVcsOpcodeMaster(platform).definition(opcode);
+    }
+    const auto* begin = std::begin(lcsDefinitions);
+    const auto* end = std::end(lcsDefinitions);
     const auto* found = std::lower_bound(begin, end, opcode,
         [](const StorylandScmDefinition& item, uint16_t value) { return item.opcode < value; });
     return found != end && found->opcode == opcode ? found : nullptr;
@@ -221,7 +226,7 @@ bool decodeOperand(const std::vector<uint8_t>& bytes, size_t& cursor, size_t end
                 result.text.push_back(char(character));
             }
             if (!terminated) { error = "Unterminated VCS text operand or text exceeds 127 characters."; return false; }
-            result.description = "NUL-terminated VCS text; edits retain the exact character count.";
+            result.description = "VCS text ends with a zero byte. Keep the same number of characters when editing.";
         } else {
             const unsigned localStart = dialect == StorylandScmDialect::Vcs ? 13 : 12;
             const unsigned arrayStart = dialect == StorylandScmDialect::Vcs ? 109 : 108;
@@ -295,7 +300,7 @@ std::string instructionText(const StorylandScmInstructionView& instruction) {
 }
 
 std::vector<StorylandScmInstructionView> decodeScope(const std::vector<uint8_t>& bytes,
-    StorylandScmDialect dialect, const StorylandScmScope& scope) {
+    StorylandScmDialect dialect, const StorylandScmScope& scope, StorylandVcsOpcodePlatform platform) {
     std::vector<StorylandScmInstructionView> rows;
     size_t cursor = scope.begin;
     while (cursor < scope.end) {
@@ -309,12 +314,12 @@ std::vector<StorylandScmInstructionView> decodeScope(const std::vector<uint8_t>&
             row.hex = hexBytes(bytes, row.offset, std::min(scope.end, row.offset + 16), true);
             rows.push_back(std::move(row));
         };
-        if (scope.end - cursor < 2) { fail("Truncated instruction word."); break; }
+        if (scope.end - cursor < 2) { fail("The file ends in the middle of a script command."); break; }
         const uint16_t word = uint16_t(bytes[cursor]) | uint16_t(bytes[cursor + 1]) << 8;
         cursor += 2;
         row.opcode = word & 0x7FFF;
         row.inverted = (word & 0x8000) != 0;
-        const auto* definition = definitionFor(dialect, row.opcode);
+        const auto* definition = definitionFor(dialect, row.opcode, platform);
         if (!definition) { fail("Unknown opcode " + hexNumber(row.opcode,4) + "."); break; }
         row.definition = definition->text;
         const bool call = functionCommand(dialect, row.opcode);
@@ -342,7 +347,7 @@ std::vector<StorylandScmInstructionView> decodeScope(const std::vector<uint8_t>&
         bool failed = false;
         const bool variable = definition->parameters < 0 && !call;
         for (size_t index = 0; index < count || (variable && cursor < scope.end && bytes[cursor] != 0); ++index) {
-            if (index >= 97) { fail("Variable argument list exceeds the native local capacity."); failed = true; break; }
+            if (index >= 97) { fail("This command has more values than the script can hold."); failed = true; break; }
             const size_t number = row.operands.size();
             StorylandScmOperandView operand;
             std::string error;
@@ -362,10 +367,10 @@ std::vector<StorylandScmInstructionView> decodeScope(const std::vector<uint8_t>&
                     const int64_t target = operand.bits < 0 ? int64_t(scope.begin) - operand.bits : int64_t(operand.bits) + 8;
                     operand.hasTarget = target >= 0 && uint64_t(target) < bytes.size();
                     if (operand.hasTarget) operand.target = size_t(target);
-                    operand.description += " Native label: negative is relative to this script; nonnegative is file offset minus eight.";
+                    operand.description += " For a negative stored value, the jump destination is the script start minus that value. For zero or a positive value, the destination is that file position plus eight.";
                 } else {
                     operand.editable = false;
-                    operand.description += " Dynamic branch target; its runtime destination cannot be validated by this editor.";
+                    operand.description += " This jump destination is calculated while the game runs, so this editor cannot check it.";
                 }
             }
             row.operands.push_back(std::move(operand));
@@ -403,14 +408,14 @@ bool numericBytes(const StorylandScmOperandView& operand, int32_t bits,
     output[0] = operand.encoding;
     const unsigned kind = operand.encoding;
     if (kind == 1 || kind == 2) {
-        if (bits != 0) { error = "This compact zero has no payload. A nonzero value would move following instructions."; return false; }
+        if (bits != 0) { error = "This value is stored as a one-byte zero. Another number would need more space and move the following commands."; return false; }
         return true;
     }
     uint32_t value = uint32_t(bits);
     if (kind >= 3 && kind <= 5) {
         const unsigned shift = (6 - kind) * 8;
         const uint32_t mask = (uint32_t(1) << shift) - 1;
-        if ((value & mask) != 0) { error = "This float cannot be represented exactly at the existing compact width."; return false; }
+        if ((value & mask) != 0) { error = "This number needs more precision than the stored value allows."; return false; }
         value >>= shift;
     } else if ((kind == 7 && (bits < -128 || bits > 127)) ||
         (kind == 8 && (bits < -32768 || bits > 32767))) {
@@ -539,15 +544,17 @@ void requireKeys(const nlohmann::json& object, const std::set<std::string>& keys
 }
 }
 
-bool StorylandScmWorkbench::load(const std::filesystem::path& path, std::string& error) {
+bool StorylandScmWorkbench::load(const std::filesystem::path& path, std::string& error,
+    StorylandVcsOpcodePlatform platform) {
     StorylandScmFile source;
     if (!source.loadFromFile(path.wstring(),error)) return false;
-    return load(source,error);
+    return load(source,error,platform);
 }
 
-bool StorylandScmWorkbench::load(const StorylandScmFile& source, std::string& error) {
+bool StorylandScmWorkbench::load(const StorylandScmFile& source, std::string& error,
+    StorylandVcsOpcodePlatform platform) {
     if (!source.header().valid || source.header().dialect == StorylandScmDialect::Unknown) {
-        error = "This file has no recognized LCS/VCS native SCM header and dialect."; return false;
+        error = "This file is not a supported LCS or VCS MAIN.SCM."; return false;
     }
     if (source.rawBytes().empty() || source.rawBytes().size() > maximumScmBytes) {
         error = "SCM size is outside the supported range."; return false;
@@ -556,10 +563,11 @@ bool StorylandScmWorkbench::load(const StorylandScmFile& source, std::string& er
     if (!source.sourcePath().empty()) {
         std::error_code pathError;
         candidate.openedPath = std::filesystem::absolute(std::filesystem::path(source.sourcePath()),pathError);
-        if (pathError) { error = "Could not resolve the opened SCM's source path."; return false; }
+        if (pathError) { error = "Could not find the location of the opened SCM file."; return false; }
     }
     candidate.nativeHeader = source.header();
     candidate.gameDialect = source.header().dialect;
+    candidate.gameVcsOpcodePlatform = platform;
     candidate.original = source.rawBytes();
     candidate.working = candidate.original;
     candidate.sourceFingerprint = sha256(candidate.original);
@@ -582,12 +590,13 @@ bool StorylandScmWorkbench::load(const StorylandScmFile& source, std::string& er
 }
 
 bool StorylandScmWorkbench::loadFragment(const std::vector<uint8_t>& bytes, StorylandScmDialect dialect,
-    const std::string& name, std::string& error) {
+    const std::string& name, std::string& error, StorylandVcsOpcodePlatform platform) {
     if (bytes.empty() || bytes.size() > maximumScmBytes || dialect == StorylandScmDialect::Unknown) {
-        error = "A nonempty fragment and explicit LCS/VCS dialect are required."; return false;
+        error = "Select LCS or VCS and provide some script data to open."; return false;
     }
     StorylandScmWorkbench candidate;
     candidate.gameDialect = dialect;
+    candidate.gameVcsOpcodePlatform = platform;
     candidate.original = bytes;
     candidate.working = bytes;
     candidate.sourceFingerprint = sha256(bytes);
@@ -606,12 +615,12 @@ void StorylandScmWorkbench::decodeSelected() {
     decoded.clear();
     scopeDiagnostics.clear();
     if (currentScope >= scriptScopes.size()) return;
-    decoded = decodeScope(working,gameDialect,scriptScopes[currentScope]);
+    decoded = decodeScope(working,gameDialect,scriptScopes[currentScope],gameVcsOpcodePlatform);
     for (const auto& row : decoded) if (!row.valid) scopeDiagnostics.push_back(row.diagnostic);
 }
 
 bool StorylandScmWorkbench::selectScope(size_t index, std::string& error) {
-    if (index >= scriptScopes.size()) { error = "The selected script scope does not exist."; return false; }
+    if (index >= scriptScopes.size()) { error = "The selected script does not exist."; return false; }
     currentScope = index;
     decodeSelected();
     error.clear();
@@ -621,12 +630,12 @@ bool StorylandScmWorkbench::selectScope(size_t index, std::string& error) {
 bool StorylandScmWorkbench::selectOffset(size_t offset, std::string& error) {
     for (size_t index = 0; index < scriptScopes.size(); ++index) {
         if (offset < scriptScopes[index].begin || offset >= scriptScopes[index].end) continue;
-        const auto rows = decodeScope(working,gameDialect,scriptScopes[index]);
+        const auto rows = decodeScope(working,gameDialect,scriptScopes[index],gameVcsOpcodePlatform);
         if (std::any_of(rows.begin(),rows.end(),[&](const auto& row) { return row.valid && row.offset == offset; }))
             return selectScope(index,error);
-        error = "The address is not a verified instruction boundary."; return false;
+        error = "This file position is not the start of a known script command."; return false;
     }
-    error = "The address is outside all script scopes.";
+    error = "This file position is outside the loaded scripts.";
     return false;
 }
 
@@ -647,7 +656,7 @@ std::vector<size_t> StorylandScmWorkbench::find(const std::string& query) const 
 std::vector<StorylandScmReference> StorylandScmWorkbench::referencesTo(size_t target) const {
     std::vector<StorylandScmReference> result;
     for (size_t index = 0; index < scriptScopes.size(); ++index) {
-        for (const auto& row : decodeScope(working,gameDialect,scriptScopes[index])) {
+        for (const auto& row : decodeScope(working,gameDialect,scriptScopes[index],gameVcsOpcodePlatform)) {
             if (!row.valid) continue;
             for (size_t operand = 0; operand < row.operands.size(); ++operand)
                 if (row.operands[operand].branch && row.operands[operand].hasTarget && row.operands[operand].target == target)
@@ -662,7 +671,7 @@ std::vector<StorylandScmReference> StorylandScmWorkbench::variableReferences(boo
     std::vector<StorylandScmReference> result;
     for (size_t index = 0; index < scriptScopes.size(); ++index) {
         if (!allScopes && index != currentScope) continue;
-        for (const auto& row : decodeScope(working,gameDialect,scriptScopes[index])) {
+        for (const auto& row : decodeScope(working,gameDialect,scriptScopes[index],gameVcsOpcodePlatform)) {
             if (!row.valid) continue;
             for (size_t item = 0; item < row.operands.size(); ++item) {
                 const auto& operand = row.operands[item];
@@ -717,7 +726,7 @@ bool StorylandScmWorkbench::editOperand(size_t offset, size_t operandIndex, cons
             format = operand.kind == StorylandScmOperandKind::Float ? StorylandScmValueFormat::Float : StorylandScmValueFormat::Integer;
         int32_t bits = 0;
         if (format == StorylandScmValueFormat::Float) {
-            if (operand.branch) { error = "A branch target is an integer label, not a float."; return false; }
+            if (operand.branch) { error = "A jump destination must be a whole number."; return false; }
             try {
                 const std::string text = trim(value);
                 size_t consumed = 0;
@@ -735,7 +744,7 @@ bool StorylandScmWorkbench::editOperand(size_t offset, size_t operandIndex, cons
                 const auto& scope = scriptScopes[currentScope];
                 if (operand.bits < 0 && uint64_t(number) > scope.begin) number = int64_t(scope.begin) - number;
                 else {
-                    if (number < 8) { error = "This target cannot use a nonnegative native file label."; return false; }
+                    if (number < 8) { error = "This jump destination cannot use a zero or positive file label."; return false; }
                     number -= 8;
                 }
             }
@@ -777,9 +786,9 @@ bool StorylandScmWorkbench::checkChanges(const std::vector<StorylandScmChange>& 
         });
         if (!touched) continue;
         if (!visitedScopes.insert({scope.begin,scope.end}).second) continue;
-        const auto before = decodeScope(working,gameDialect,scope);
-        const auto after = decodeScope(candidate,gameDialect,scope);
-        if (before.size() != after.size()) { error = "Edit changes instruction boundaries."; return false; }
+        const auto before = decodeScope(working,gameDialect,scope,gameVcsOpcodePlatform);
+        const auto after = decodeScope(candidate,gameDialect,scope,gameVcsOpcodePlatform);
+        if (before.size() != after.size()) { error = "This edit would change where script commands begin."; return false; }
         for (size_t row = 0; row < before.size(); ++row) {
             const auto& first = before[row];
             const auto& second = after[row];
@@ -825,14 +834,14 @@ bool StorylandScmWorkbench::checkChanges(const std::vector<StorylandScmChange>& 
         for (const auto& scope : scriptScopes) {
             if (target < scope.begin || target >= scope.end ||
                 !visitedScopes.insert({scope.begin,scope.end}).second) continue;
-            for (const auto& row : decodeScope(candidate,gameDialect,scope))
+            for (const auto& row : decodeScope(candidate,gameDialect,scope,gameVcsOpcodePlatform))
                 if (row.valid) boundaries.push_back(row.offset);
         }
     }
     std::sort(boundaries.begin(),boundaries.end());
     for (size_t target : changedTargets) {
         if (!std::binary_search(boundaries.begin(),boundaries.end(),target)) {
-            error = "Edited branch target is not a verified instruction boundary."; return false;
+            error = "The new jump destination is not the start of a known script command."; return false;
         }
     }
     error.clear();
@@ -922,21 +931,21 @@ bool StorylandScmWorkbench::validate(std::vector<std::string>& issues) const {
     std::set<std::pair<size_t,size_t>> visited;
     for (const auto& scope : scriptScopes) {
         if (!visited.insert({scope.begin,scope.end}).second) continue;
-        for (const auto& row : decodeScope(working,gameDialect,scope)) {
+        for (const auto& row : decodeScope(working,gameDialect,scope,gameVcsOpcodePlatform)) {
             if (!row.valid) { issues.push_back(scope.name + ": " + row.diagnostic); continue; }
             boundaries.push_back(row.offset);
             for (const auto& operand : row.operands) {
                 if (!operand.branch) continue;
                 if (referenceKind(operand.kind)) {
-                    issues.push_back(hexNumber(row.offset) + ": Dynamic branch target needs runtime validation.");
-                } else if (!operand.hasTarget) issues.push_back(hexNumber(row.offset) + ": Branch points outside the file.");
+                    issues.push_back(hexNumber(row.offset) + ": This jump destination can only be checked while the game runs.");
+                } else if (!operand.hasTarget) issues.push_back(hexNumber(row.offset) + ": The jump destination is outside the file.");
                 else targets.push_back({row.offset,operand.target});
             }
         }
     }
     std::sort(boundaries.begin(),boundaries.end());
     for (const auto& target : targets) if (!std::binary_search(boundaries.begin(),boundaries.end(),target.second))
-        issues.push_back(hexNumber(target.first) + ": Branch target " + hexNumber(target.second) + " is not a verified instruction boundary.");
+        issues.push_back(hexNumber(target.first) + ": Jump destination " + hexNumber(target.second) + " is not the start of a recognized command.");
     return issues.empty();
 }
 
@@ -951,7 +960,7 @@ std::string StorylandScmWorkbench::disassembly(bool allScopes) const {
         const auto& scope = scriptScopes[index];
         output << "\n[" << index << "] " << scope.name << " | mission " << scope.mission << " | "
             << hexNumber(scope.begin) << ".." << hexNumber(scope.end) << "\n";
-        for (const auto& row : decodeScope(working,gameDialect,scope))
+        for (const auto& row : decodeScope(working,gameDialect,scope,gameVcsOpcodePlatform))
             output << hexNumber(row.offset,8) << "  " << hexNumber(row.opcode,4) << "  " << row.text << "\n    " << row.hex << "\n";
     }
     return output.str();
@@ -990,7 +999,7 @@ bool StorylandScmWorkbench::applyPatchText(const std::string& text, std::string&
         bool duplicate = false;
         std::vector<std::set<std::string>> objects;
         const auto callback = [&](int depth, nlohmann::json::parse_event_t event, nlohmann::json& value) {
-            if (depth > 16) throw std::runtime_error("Patch JSON nesting exceeds the supported schema.");
+            if (depth > 16) throw std::runtime_error("The patch contains too many nested groups.");
             if (event == nlohmann::json::parse_event_t::object_start) objects.emplace_back();
             else if (event == nlohmann::json::parse_event_t::object_end) objects.pop_back();
             else if (event == nlohmann::json::parse_event_t::key && !objects.back().insert(value.get<std::string>()).second) duplicate = true;

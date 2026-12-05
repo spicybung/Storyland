@@ -1,17 +1,20 @@
 #pragma once
 #include "src/leeds/leeds_model.h"
 #include "src/leeds/leeds_vehicle.h"
+#include "src/storyland/storyland_vehicle_tyres.h"
 #include <cmath>
 #include <algorithm>
 #include <array>
 #include <string>
 
 inline StorylandModelPoint storylandAnimateVehicleWheel(const StorylandModelPoint& point,
-    const StorylandModelPoint& pivot,float rollingAngle,float steeringAngle) {
+    const StorylandModelPoint& pivot,float rollingAngle,float steeringAngle,
+    uint8_t tyreStatus=0,bool twoWheels=false,bool front=false) {
     const float x=point.x-pivot.x,y=point.y-pivot.y,z=point.z-pivot.z;
     const float cosine=std::cos(-rollingAngle),sine=std::sin(-rollingAngle);
     const float rolledY=y*cosine-z*sine,rolledZ=y*sine+z*cosine;
-    const float steering=steeringAngle*0.0174532925199433f;
+    const float steering=(steeringAngle+StorylandVehicleTyres::steeringWobble(
+        twoWheels,front,tyreStatus,rollingAngle))*0.0174532925199433f;
     const float steerCosine=std::cos(steering),steerSine=std::sin(steering);
     StorylandModelPoint result=point;
     result.x=pivot.x+x*steerCosine-rolledY*steerSine;
@@ -87,8 +90,6 @@ inline float storylandVehicleTyreExtent(const StorylandVehicleWheelDefinition& w
         for(size_t axis=0;axis<3;++axis)
             local[axis]=wheel.previewFrame[axis*4]*bodyNormal[0]+
                 wheel.previewFrame[axis*4+1]*bodyNormal[1]+wheel.previewFrame[axis*4+2]*bodyNormal[2];
-    } else if(burst) {
-        local[1]*=.7f;local[2]*=.7f;
     }
     const float steering=steeringAngle*.01745329251994329577f;
     const float steerCosine=std::cos(steering),steerSine=std::sin(steering);
@@ -97,7 +98,7 @@ inline float storylandVehicleTyreExtent(const StorylandVehicleWheelDefinition& w
     const float rollCosine=std::cos(rollingAngle),rollSine=std::sin(rollingAngle);
     local={steeredX,rollCosine*steeredY-rollSine*local[2],
         rollSine*steeredY+rollCosine*local[2]};
-    if(wheel.tyreUsesWheelFrame&&burst) {local[1]*=.7f;local[2]*=.7f;}
+    (void)burst;
     if(wheel.tyreContactGeometry.empty())return wheel.radius*std::hypot(local[1],local[2]);
     float extent=0;
     for(const auto& point:wheel.tyreContactGeometry)
@@ -164,8 +165,13 @@ inline bool storylandVehiclePartVisible(const std::string& part, bool damagedPar
     return !damaged || !hasDamagedVariant;
 }
 
+inline bool storylandAircraftRotorFacesForward(const StorylandVehicleDefinition& definition) {
+    return definition.domain == StorylandVehicleDomain::Air && definition.vcsModelLayout &&
+        (definition.nativeType == 1 || definition.nativeType == 5);
+}
+
 inline StorylandModelPoint storylandAnimateAircraftRotor(const StorylandModelPoint& point,
-    const StorylandModelPoint& pivot, const std::string& part, float angle) {
+    const StorylandModelPoint& pivot, const std::string& part, float angle, bool forwardFacingRotor = false) {
     if (part.find("rotor") == std::string::npos && part.find("prop") == std::string::npos) return point;
     const float cosine = std::cos(angle);
     const float sine = std::sin(angle);
@@ -173,15 +179,15 @@ inline StorylandModelPoint storylandAnimateAircraftRotor(const StorylandModelPoi
     const float y = point.y - pivot.y;
     const float z = point.z - pivot.z;
     StorylandModelPoint result=point;
-    if (part.find("rearrotor") != std::string::npos || part.find("tail_rotor") != std::string::npos ||
-        part.find("rotor2") != std::string::npos) {
+    if (!forwardFacingRotor && (part.find("rearrotor") != std::string::npos ||
+        part.find("tail_rotor") != std::string::npos || part.find("rotor2") != std::string::npos)) {
         result.y=pivot.y+y*cosine-z*sine;
         result.z=pivot.z+y*sine+z*cosine;
         result.ny=point.ny*cosine-point.nz*sine;
         result.nz=point.ny*sine+point.nz*cosine;
         result.ps2Ny=point.ps2Ny*cosine-point.ps2Nz*sine;
         result.ps2Nz=point.ps2Ny*sine+point.ps2Nz*cosine;
-    } else if (part.find("prop") != std::string::npos) {
+    } else if (forwardFacingRotor || part.find("prop") != std::string::npos) {
         result.x=pivot.x+x*cosine+z*sine;
         result.z=pivot.z-x*sine+z*cosine;
         result.nx=point.nx*cosine+point.nz*sine;
@@ -228,10 +234,8 @@ inline size_t storylandVehicleTyreIndex(bool twoWheels, bool front, bool left) {
 }
 
 inline StorylandModelPoint storylandAnimateBurstTyre(const StorylandModelPoint& point,
-    const StorylandModelPoint& pivot, uint8_t status) {
-    if (status == 0) return point;
-    StorylandModelPoint result=point;
-    result.y=pivot.y+(point.y-pivot.y)*0.7f;
-    result.z=pivot.z+(point.z-pivot.z)*0.7f;
-    return result;
+    const StorylandModelPoint& pivot,uint8_t status,float rollingAngle=0,
+    bool twoWheels=false,bool front=false) {
+    return storylandAnimateVehicleWheel(point,pivot,0,
+        StorylandVehicleTyres::steeringWobble(twoWheels,front,status,rollingAngle));
 }

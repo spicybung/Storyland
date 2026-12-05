@@ -29,8 +29,8 @@ inline StorylandRwGame storylandRwPathGame(std::wstring path) {
 inline StorylandRwGame storylandRwGame(uint32_t stamp) {
     const uint32_t version = storylandRwVersion(stamp);
     if (version < 0x30000u || version >= 0x40000u) return StorylandRwGame::Unknown;
-    if (version < 0x33000u) return StorylandRwGame::GTA3;
-    if (version < 0x34000u) return StorylandRwGame::ViceCity;
+    if (version < 0x34000u) return StorylandRwGame::GTA3;
+    if (version < 0x36000u) return StorylandRwGame::ViceCity;
     return StorylandRwGame::SanAndreas;
 }
 

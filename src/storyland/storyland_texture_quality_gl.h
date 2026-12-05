@@ -32,6 +32,19 @@ public:
 
     void reset() {currentContext=nullptr;maximum=1.0f;supported=false;}
 
+    void applyMaterial(const StorylandGraphicsQualitySettings& settings,
+        bool targetProfile, const void* context, size_t maximumLevel) {
+        maximumAnisotropy(context);
+        if (!context) return;
+        if (targetProfile) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                maximumLevel > 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        }
+        if (supported) glTexParameterf(GL_TEXTURE_2D, 0x84FE,
+            storylandRequestedAnisotropy(settings, targetProfile, maximum));
+    }
+
     void applyBoundMaterial(const StorylandGraphicsQualitySettings& settings,
         bool targetProfile,const void* context) {
         maximumAnisotropy(context);

@@ -136,17 +136,23 @@ inline std::array<uint8_t,3> storylandPickupVisualMultiply(
 template<class Random>
 StorylandVcsPickupVisual storylandVcsPickupVisual(const std::vector<uint8_t>& bytes,
     int32_t model,int weaponId,const std::array<float,3>& position,uint32_t milliseconds,
-    uint32_t objectPhase,const std::array<float,3>& camera,Random random,bool suppressGlow=false) {
+    uint32_t objectPhase,const std::array<float,3>& camera,Random random,bool suppressGlow=false,
+    bool pcHealthGlow=false) {
     StorylandVcsPickupVisual result;
     std::array<float,3> extent{};
     if(!storylandPickupVisualBounds(bytes,model,extent))return result;
     const bool package=storylandPickupVisualSpecialModel(bytes,model,0x4E);
     const bool money=storylandPickupVisualSpecialModel(bytes,model,0x50);
+    const bool health=storylandPickupVisualSpecialModel(bytes,model,0xA2);
     bool weaponEffects=true;
     for(const size_t offset:{0x9Cu,0xACu,0xA6u,0xA0u,0xA8u,0xAAu,0xA2u,0xA4u,
         0xB2u,0xB4u,0xAEu,0xB0u,0xB6u,0x92u,0x94u,0x96u,0x84u,0x98u,0x9Au})
         if(storylandPickupVisualSpecialModel(bytes,model,offset))weaponEffects=false;
     if(storylandPickupVisualSpecialModel(bytes,model,0x9E))weaponId=41;
+    // Health uses the native red pickup tint. Its persistent glow is an
+    // explicitly requested enhancement; the original weapon-glow branch
+    // normally excludes this special model.
+    if(health&&pcHealthGlow) {weaponId=40;weaponEffects=true;}
     const auto tint=storylandPickupVisualTint(weaponId);
     const float maximum=std::max({extent[0],extent[1],extent[2]});
     result.scale=package||money?1.0f:1.0f+(std::max(1.2f/maximum,1.0f)-1.0f)*.6f;
@@ -182,8 +188,8 @@ StorylandVcsPickupVisual storylandVcsPickupVisual(const std::vector<uint8_t>& by
     if(!weaponEffects)return result;
     const unsigned phase=(milliseconds>>9)&7u;
     const auto active=[&](unsigned value) {return value>3||(value==3&&(random()&3u)!=0);};
-    const bool first=active(phase)&&!suppressGlow;
-    const bool second=active((phase-1u)&7u)&&!suppressGlow;
+    const bool first=((health&&pcHealthGlow)||active(phase))&&!suppressGlow;
+    const bool second=((health&&pcHealthGlow)||active((phase-1u)&7u))&&!suppressGlow;
     result.coronas[0]={position,first?storylandPickupVisualMultiply(tint,.45f):
         std::array<uint8_t,3>{},first?-.76f:-.57f,65,first?-.4f:1.5f,7,255};
     result.coronas[1]={position,second?storylandPickupVisualMultiply(tint,.55f):
@@ -232,7 +238,7 @@ StorylandVcsPickupVisual storylandVcsPickupVisual(const std::vector<uint8_t>& by
 template<class Environment,class Runtime>
 std::vector<StorylandVcsPickupVisual> storylandBuildVcsPickupVisualFrame(
     const std::vector<uint8_t>& bytes,const Environment& environment,const Runtime& runtime,
-    const std::array<float,3>& camera,uint32_t& randomState) {
+    const std::array<float,3>& camera,uint32_t& randomState,bool pcHealthGlow=false) {
     std::vector<StorylandVcsPickupVisual> result(runtime.pickups.size()+environment.pickups.size());
     const auto random=[&]() {return storylandPickupVisualRandom(randomState);};
     const auto inRenderRange=[&](const std::array<float,3>& position) {
@@ -246,7 +252,7 @@ std::vector<StorylandVcsPickupVisual> storylandBuildVcsPickupVisualFrame(
         const std::array<float,3> position{pickup.position.x,pickup.position.y,pickup.position.z+.5f};
         if(!inRenderRange(position))continue;
         result[index]=storylandVcsPickupVisual(bytes,weapon.modelId,weapon.nativeId,
-            position,environment.gameMilliseconds,uint32_t(index),camera,random);
+            position,environment.gameMilliseconds,uint32_t(index),camera,random,false,pcHealthGlow);
     }
     for(size_t index=0;index<environment.pickups.size();++index) {
         const auto& pickup=environment.pickups[index];
@@ -260,7 +266,7 @@ std::vector<StorylandVcsPickupVisual> storylandBuildVcsPickupVisualFrame(
         int weaponId=0;
         for(const auto& weapon:runtime.weapons)if(weapon.modelId==model) {weaponId=weapon.nativeId;break;}
         result[runtime.pickups.size()+index]=storylandVcsPickupVisual(bytes,model,weaponId,
-            position,environment.gameMilliseconds,uint32_t(pickup.handle),camera,random);
+            position,environment.gameMilliseconds,uint32_t(pickup.handle),camera,random,false,pcHealthGlow);
     }
     return result;
 }

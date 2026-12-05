@@ -49,7 +49,8 @@ public:
     bool loadFromFile(const std::wstring& filePath, std::string& errorMessage);
     bool prepareVideoPlayback(const std::wstring& filePath, std::string& errorMessage,
         const std::shared_ptr<std::atomic<bool>>& cancelled);
-    bool loadRadioStream(const std::wstring& filePath, std::string& errorMessage, double startSeconds=0);
+    bool loadRadioStream(const std::wstring& filePath, std::string& errorMessage, double startSeconds=0,
+        const std::shared_ptr<std::atomic<bool>>& cancelled={});
     std::string radioPlaybackError() const;
     bool loadSdtClip(const std::wstring& filePath, size_t clipIndex, std::string& errorMessage,
         uint64_t maximumBytes=4u*1024u*1024u);
@@ -61,9 +62,11 @@ public:
     const std::vector<StorylandMediaClip>& clips() const;
     int selectedClip() const;
     bool selectClip(size_t index, std::string& errorMessage);
+    bool replaceSelectedAudioClip(const StorylandMediaClip& replacement, std::string& errorMessage);
 
     bool play(std::string& errorMessage);
     void setPlaybackGain(float gain);
+    void setPlaybackWorldReverb(bool enabled);
     void setFrontendAmbience(StorylandFrontendAmbience effect);
     void setPlaybackLooping(bool looping);
     void setPlaybackPitch(float pitch);
@@ -76,7 +79,9 @@ public:
     bool stepVideoFrame(int direction, std::string& errorMessage);
     bool seekVideoFrame(uint64_t frameIndex, std::string& errorMessage);
     uint64_t videoFrameCountEstimate() const;
+    bool setExactVideoFrameCount(uint64_t frames, std::string& errorMessage);
     bool replaceCurrentVideoFrame(const StorylandVideoFrame& replacement, std::string& errorMessage);
+    bool clearVideoFrameOverrides(uint64_t first, uint64_t lastExclusive, std::string& errorMessage);
     bool currentVideoFrameIsOverridden() const;
     const StorylandVideoFrame& videoFrame() const;
     uint32_t videoWidth() const;
@@ -125,6 +130,7 @@ private:
     double decodedVideoDuration = 0.0;
     double decodedVideoPosition = 0.0;
     double decodedVideoFrameRate = 30.0;
+    uint64_t exactVideoFrameCount = 0;
     uint64_t nextVideoDecodeTickMs = 0;
     uint64_t videoPlaybackStartTickMs = 0;
     double videoPlaybackStartPosition = 0.0;
@@ -137,6 +143,7 @@ private:
     std::wstring videoDecodePath;
 
     float playbackGain=1.0f, playbackPitch=1.0f;
+    bool playbackWorldReverb=false;
     StorylandFrontendAmbience frontendAmbience=StorylandFrontendAmbience::None;
     bool playbackLooping=false;
     bool playbackPaused=false;

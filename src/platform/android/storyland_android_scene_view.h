@@ -144,7 +144,7 @@ public:
 
     void draw(float unit) {
         if (!available()) {
-            ImGui::TextWrapped("No decoded triangles are available for this selection.");
+            ImGui::TextWrapped("This selection has no model to preview.");
             if (!errorText.empty()) ImGui::TextWrapped("%s", errorText.c_str());
             return;
         }
@@ -154,11 +154,11 @@ public:
         ImGui::SameLine();
         if (ImGui::SmallButton("+")) distance = std::max(1.1f, distance*.8f);
         ImGui::SameLine();
-        ImGui::TextDisabled("%zu triangles%s", triangleCount, limited?" (sampled)":"");
+        ImGui::TextDisabled("%zu triangles%s", triangleCount, limited?" (partial preview)":"");
         const auto availableSize = ImGui::GetContentRegionAvail();
         const ImVec2 size {std::max(1.f,availableSize.x),std::max(60*unit,availableSize.y)};
         if (!ensureFrame(int(size.x),int(size.y)) || !ensureProgram()) {
-            ImGui::TextWrapped("OpenGL ES 3 preview: %s",errorText.c_str());
+            ImGui::TextWrapped("Could not display the 3D preview: %s",errorText.c_str());
             return;
         }
         ImGui::InvisibleButton("3D scene",size,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonRight);
@@ -344,7 +344,7 @@ private:
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depthBuffer);
         const auto complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
         glBindFramebuffer(GL_FRAMEBUFFER,GLuint(previousFramebuffer));
-        if (!complete) {errorText="Framebuffer is incomplete";return false;}
+        if (!complete) {errorText="Could not prepare the 3D preview";return false;}
         frameWidth=width;frameHeight=height;
         return true;
     }

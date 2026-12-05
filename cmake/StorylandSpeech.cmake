@@ -21,6 +21,9 @@ function(storyland_stage_speech_runtime target)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/storyland_neural_voice_worker.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/setup_neural_voice.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/data/vcs_approved_voice_lines.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.bat"
+            "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.ps1"
+            "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.sh"
             "$<TARGET_FILE_DIR:${target}>/speech/neural"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/data/mission_voice_neural_config.example.json"
@@ -31,12 +34,16 @@ function(storyland_stage_speech_runtime target)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/vendors/perth"
             "$<TARGET_FILE_DIR:${target}>/speech/neural/setup_resources/perth"
-        COMMENT "Staging the reference-conditioned neural voice worker and setup resources"
+        COMMENT "Copying Chatterbox voice setup files"
     )
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/storyland_neural_voice_worker.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/setup_neural_voice.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/data/vcs_approved_voice_lines.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.bat"
+        "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.ps1"
+        DESTINATION bin/speech/neural)
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/setup_chatterbox.sh"
         DESTINATION bin/speech/neural)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/data/mission_voice_neural_config.example.json"
         DESTINATION bin/speech/neural RENAME voice_config.example.json)
@@ -54,7 +61,7 @@ function(storyland_stage_speech_runtime target)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${STORYLAND_ESPEAK_ROOT}/runtime-provenance.json"
                 "$<TARGET_FILE_DIR:${target}>/speech/runtime-provenance.json"
-            COMMENT "Staging the explicit eSpeak diagnostic backend"
+            COMMENT "Copying the optional eSpeak voice files"
         )
         install(DIRECTORY "${runtime_directory}/" DESTINATION bin/speech)
         install(DIRECTORY "${STORYLAND_ESPEAK_ROOT}/licenses/"

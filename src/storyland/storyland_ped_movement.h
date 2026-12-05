@@ -81,3 +81,34 @@ inline StorylandPedVerticalStep storylandPedVerticalStep(float velocity,float gr
     gravity=std::max(0.0f,gravity);
     return {velocity*seconds-.5f*gravity*seconds*seconds,velocity-gravity*seconds};
 }
+
+struct StorylandPedFallMotion {
+    std::array<float,3> velocity{};
+    std::array<float,3> displacement{};
+};
+
+inline StorylandPedFallMotion storylandPedFallMotion(const std::array<float,3>& velocity,
+    bool grounded,float gravity,float seconds) {
+    StorylandPedFallMotion result;
+    if(!std::all_of(velocity.begin(),velocity.end(),[](float value){return std::isfinite(value);})||
+        !std::isfinite(gravity)||!std::isfinite(seconds)||seconds<=0)return result;
+    const float nativeStep=seconds*StorylandNativePhysicsRate;
+    for(size_t axis=0;axis<3;++axis)result.velocity[axis]=velocity[axis]/StorylandNativePhysicsRate;
+    // CPed::ProcessControl precedes physical gravity and air resistance.
+    // VCS PS2 1F84B8..1F8528; PSP 11F630..11F6A8; reLCS Ped.cpp.
+    if(!grounded&&result.velocity[2]>.25f) {
+        const float resistance=std::pow(.95f,nativeStep);
+        for(float& component:result.velocity)component*=resistance;
+    }
+    result.velocity[2]-=std::max(0.0f,gravity)*seconds/StorylandNativePhysicsRate;
+    // Native CPed constructor: mass 70 and air resistance 0.4 / 70.
+    // VCS PS2 3486C8..34873C; PSP 263AB0..263AFC; reLCS Physical.cpp.
+    const float speed=std::hypot(result.velocity[0],result.velocity[1],result.velocity[2]);
+    const float resistance=std::pow(std::max(0.0f,1.0f-(.4f/StorylandNativePedMass)*speed),nativeStep);
+    for(size_t axis=0;axis<3;++axis) {
+        result.velocity[axis]*=resistance;
+        result.velocity[axis]*=StorylandNativePhysicsRate;
+        result.displacement[axis]=result.velocity[axis]*seconds;
+    }
+    return result;
+}

@@ -1,13 +1,16 @@
 #pragma once
 
 #include "imgui.h"
+#include "src/storyland/storyland_ui_utf8.h"
 #include <algorithm>
 
 class StorylandPlayOptionsSection {
 public:
     StorylandPlayOptionsSection(const char* label, bool menu, bool defaultOpen = false)
-        : menu(menu), opened(menu ? ImGui::BeginMenu(label) :
-            ImGui::CollapsingHeader(label, defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+        : menu(menu) {
+        const auto translated=storylandUiUtf8Id(label);
+        opened=menu ? ImGui::BeginMenu(translated.c_str()) :
+            ImGui::CollapsingHeader(translated.c_str(), defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
         if(!opened)return;
         ImGui::PushID(label);
         const float scale=ImGui::GetFontSize()/13.0f;
@@ -36,9 +39,10 @@ private:
 };
 
 inline bool storylandPlayOptionToggle(const char* label, bool* value, bool menu, bool enabled = true) {
-    if(menu)return ImGui::MenuItem(label,nullptr,value,enabled);
+    const auto translated=storylandUiUtf8Id(label);
+    if(menu)return ImGui::MenuItem(translated.c_str(),nullptr,value,enabled);
     ImGui::BeginDisabled(!enabled);
-    const bool changed=ImGui::Checkbox(label,value);
+    const bool changed=ImGui::Checkbox(translated.c_str(),value);
     ImGui::EndDisabled();
     return changed;
 }
@@ -48,7 +52,8 @@ inline void storylandPlayOptionTooltip(const char* text) {
         ImGui::GetIO().DisplaySize.x-32.0f));
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
-    ImGui::TextUnformatted(text);
+    const auto translated=storylandUiUtf8(text);
+    ImGui::TextUnformatted(translated.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
 }

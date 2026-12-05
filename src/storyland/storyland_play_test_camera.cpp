@@ -1,10 +1,11 @@
+#include "src/storyland/storyland_vu_triangle.h"
 #include "src/storyland/storyland_play_test_camera.h"
 #include "src/storyland/storyland_mission_vm.h"
 #include "src/storyland/storyland_script_object.h"
-#include "src/re/reVCS/camera/storyland_vcs_vehicle_camera.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_vehicle_follow_fov.h"
-#include "src/re/reVCS/camera/storyland_vcs_remote_camera.h"
-#include "src/re/reVCS/camera/storyland_vcs_ped_camera_zoom.h"
+#include "src/re/reVCS/camera/VehicleCamera.h"
+#include "src/re/reVCS/vehicles/VehicleFollowFOV.h"
+#include "src/re/reVCS/camera/RemoteCamera.h"
+#include "src/re/reVCS/camera/PedCameraZoom.h"
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include "src/storyland/storyland_stories_speed_motion.h"
@@ -103,9 +104,13 @@ float sphereHit(Point a, Point d, Point center, float radius) {
 }
 inline bool triangleOutsideBounds(const Point& a,const Point& b,const Point& c,
     const Point& minimum,const Point& maximum) {
-    return std::max({a.x,b.x,c.x})<minimum.x||std::min({a.x,b.x,c.x})>maximum.x||
-        std::max({a.y,b.y,c.y})<minimum.y||std::min({a.y,b.y,c.y})>maximum.y||
-        std::max({a.z,b.z,c.z})<minimum.z||std::min({a.z,b.z,c.z})>maximum.z;
+    // Match the original min/max treatment of a NaN in the second or third vertex.
+    return (a.x<minimum.x&&!(b.x>=minimum.x)&&!(c.x>=minimum.x))||
+        (a.x>maximum.x&&!(b.x<=maximum.x)&&!(c.x<=maximum.x))||
+        (a.y<minimum.y&&!(b.y>=minimum.y)&&!(c.y>=minimum.y))||
+        (a.y>maximum.y&&!(b.y<=maximum.y)&&!(c.y<=maximum.y))||
+        (a.z<minimum.z&&!(b.z>=minimum.z)&&!(c.z>=minimum.z))||
+        (a.z>maximum.z&&!(b.z<=maximum.z)&&!(c.z<=maximum.z));
 }
 float triangleHit(Point origin, Point direction, Point a, Point b, Point c) {
     const Point edge1=sub(b,a), edge2=sub(c,a), p=cross(direction,edge2);
@@ -128,11 +133,40 @@ Point desiredEye(const StorylandStoriesCamera& camera) {
 }
 }
 
+float storylandTraceNativeModelSegment(const StorylandNativeCollisionModel& model,
+    const std::array<float,16>& matrix,const Point& start,const Point& end,bool psp) {
+    Point first,last;
+    if(!finite(start)||!finite(end)||!localSegment(matrix,start,end,first,last))return 1;
+    const Point direction=sub(last,first);
+    if(boxHit(first,direction,model.minimum,model.maximum)>=1)return 1;
+    float nearest=1;
+    for(const auto& box:model.boxes)
+        nearest=std::min(nearest,boxHit(first,direction,box.minimum,box.maximum));
+    for(const auto& sphere:model.spheres)
+        nearest=std::min(nearest,sphereHit(first,direction,sphere.center,sphere.radius));
+    const Point minimum{std::min(first.x,last.x)-.001f,std::min(first.y,last.y)-.001f,std::min(first.z,last.z)-.001f};
+    const Point maximum{std::max(first.x,last.x)+.001f,std::max(first.y,last.y)+.001f,std::max(first.z,last.z)+.001f};
+    for(const auto& triangle:model.triangles) {
+        const auto& indices=triangle.vertices;
+        if(indices[0]>=model.vertices.size()||indices[1]>=model.vertices.size()||indices[2]>=model.vertices.size())continue;
+        const auto& a=model.vertices[indices[0]];
+        const auto& b=model.vertices[indices[1]];
+        const auto& c=model.vertices[indices[2]];
+        if(triangleOutsideBounds(a,b,c,minimum,maximum))continue;
+        if(!psp&&StorylandVuTriangle::rigid(matrix)) {
+            const auto hit=StorylandVuTriangle::line(first,last,a,b,c,StorylandVuTriangle::plane(a,b,c));
+            if(hit.valid)nearest=std::min(nearest,hit.distance);
+        } else nearest=std::min(nearest,triangleHit(first,direction,a,b,c));
+    }
+    return std::clamp(nearest,0.0f,1.0f);
+}
+
 static float traceNativeSegment(const StorylandNativeWorld& world, const Point& target, const Point& eye,
     bool lens, uint8_t* surface = nullptr, Point* normal = nullptr,
     bool buildings = true, bool dummies = true, uint16_t sectorLists = 0xFFFF,
     bool includeScriptObjects = true, bool requireNativeCollision = false,
-    bool skipVisibleScriptObjects = false, bool faceNormalAgainstRay = true) {
+    bool skipVisibleScriptObjects = false, bool faceNormalAgainstRay = true,
+    uint32_t ignoredPoolHeader = UINT32_MAX,uint32_t ignoredPoolIndex = UINT32_MAX) {
     if(!finite(target)||!finite(eye)) return 1;
     const float distance=length(sub(eye,target));
     if(!std::isfinite(distance)||distance<1e-5f) return 1;
@@ -175,6 +209,10 @@ static float traceNativeSegment(const StorylandNativeWorld& world, const Point& 
             candidates.owned=nativeCollisionInstancesForSegment(world,target,eye,x0,x1,y0,y1);
         }
     }
+    if(indexed&&!world.nativeCollisionSectors.empty()) {
+        auto ordered=storylandOrderNativeSectorCandidates(world,minX,minY,maxX,maxY,candidates.values());
+        candidates.borrowed=nullptr;candidates.owned=std::move(ordered);
+    }
     const auto& selected=candidates.values();
     const size_t staticCount=indexed?selected.size():world.instances.size();
     const auto* scriptWorld=world.scriptEnvironment;
@@ -187,6 +225,7 @@ static float traceNativeSegment(const StorylandNativeWorld& world, const Point& 
                 !storylandScriptKinematicCollision(*scriptWorld,object,live))continue;
         }
         const auto& instance=query>=staticCount?live:world.instances[indexed?selected[query]:query];
+        if(query<staticCount&&instance.poolHeader==ignoredPoolHeader&&instance.poolIndex==ignoredPoolIndex)continue;
         if(query<staticCount&&scriptWorld&&scriptWorld->lcsExtendedWorld.deletedNativeObjects.count(
             (uint64_t(instance.poolHeader)<<32)|instance.poolIndex))continue;
         if((sectorLists!=0xFFFF&&!(instance.nativeSectorLists&sectorLists))||
@@ -243,9 +282,14 @@ static float traceNativeSegment(const StorylandNativeWorld& world, const Point& 
                 if(v[0]>=model.vertices.size()||v[1]>=model.vertices.size()||v[2]>=model.vertices.size()) continue;
                 if(triangleOutsideBounds(model.vertices[v[0]],model.vertices[v[1]],model.vertices[v[2]],
                     segmentMinimum,segmentMaximum))continue;
-                const float hit=triangleHit(a,direction,model.vertices[v[0]],model.vertices[v[1]],model.vertices[v[2]]);
-                record(hit,triangle.surface,normal&&hit<nearest?cross(sub(model.vertices[v[1]],model.vertices[v[0]]),
-                    sub(model.vertices[v[2]],model.vertices[v[0]])):Point{0,0,1},matrix);
+                const auto& v0=model.vertices[v[0]];const auto& v1=model.vertices[v[1]];const auto& v2=model.vertices[v[2]];
+                if(!world.nativePsp&&StorylandVuTriangle::rigid(matrix)) {
+                    const auto hit=StorylandVuTriangle::line(a,b,v0,v1,v2,StorylandVuTriangle::plane(v0,v1,v2));
+                    if(hit.valid)record(hit.distance,triangle.surface,hit.normal,matrix);
+                } else {
+                    const float hit=triangleHit(a,direction,v0,v1,v2);
+                    record(hit,triangle.surface,normal&&hit<nearest?cross(sub(v1,v0),sub(v2,v0)):Point{0,0,1},matrix);
+                }
             }
         }
     }
@@ -711,12 +755,7 @@ Point unit(Point value,Point fallback={0,0,1}) {
     return magnitude>1e-6f?mul(value,1/magnitude):fallback;
 }
 unsigned vehicleCameraAppearance(const StorylandVehicleDefinition& definition) {
-    if(!definition.vcsModelLayout) {
-        const int native=storylandLcsVehicleHandlingClass(definition.handlingFlags);
-        return native>=1&&native<=5?unsigned(native):1;
-    }
-    const uint32_t flags=definition.modelFlags;
-    return flags&0x01000000u?2:flags&0x02000000u?3:flags&0x04000000u?5:flags&0x08000000u?4:1;
+    return unsigned(std::clamp(definition.appearanceClass(),1,5));
 }
 unsigned vehicleCameraRow(const StorylandVehicleDefinition& definition) {
     const int32_t model=int32_t(definition.modelId);
@@ -1110,6 +1149,138 @@ void storylandResetStoriesCamera(StorylandStoriesCamera& camera, const Point& pl
     camera.eye=camera.stringEye=desiredEye(camera);
 }
 
+void storylandCancelIdleCamera(StorylandStoriesCamera& camera, const Point& player) {
+    const auto previous = camera.idle;
+    camera.idle = {};
+    if (!previous.viewCaptured || !finite(player) || camera.manualAimActive || camera.freeAimActive) return;
+    camera.yaw = previous.yaw;
+    camera.pitch = previous.pitch;
+    camera.fieldOfView = previous.fieldOfView;
+    camera.distance = previous.distance;
+    camera.eye = add(player, previous.eyeOffset);
+    camera.target = add(player, previous.targetOffset);
+    camera.stringEye = add(player, previous.stringEyeOffset);
+    camera.nativeFollowPedActive = previous.followPed;
+    camera.refocusing = false;
+}
+
+bool storylandUpdateIdleCamera(StorylandStoriesCamera& camera,
+    const StorylandPlayTestRuntime& runtime, const StorylandMissionEnvironment& environment,
+    const Point& player, float heading, const StorylandPlayTestInput& movement,
+    const StorylandPlayTestCameraInput& look, bool actionInput, bool interfaceAvailable,
+    float seconds, const StorylandNativeWorld& world) {
+    bool activity = actionInput || look.activity || movement.forward || movement.backward ||
+        movement.left || movement.right || movement.sprinting || movement.handbrake ||
+        movement.ascend || movement.descend || movement.grab || movement.grabCharge ||
+        movement.grabQuickStrike || movement.grabBodyStrike || movement.scopeToggle || movement.cancelAim ||
+        runtime.extendedMovement.crouchPressed || look.up || look.down || look.left || look.right ||
+        look.refocus || look.freeAim || look.yawDelta != 0.0f || look.pitchDelta != 0.0f;
+    for (size_t index = 0; index < environment.padState.size(); ++index) {
+        const int pressure = environment.padState[index];
+        activity = activity || (index < 4 ? std::abs(pressure) > 22 : pressure != 0);
+    }
+    const bool reloading = runtime.equippedWeapon < runtime.inventory.size() &&
+        runtime.inventory[runtime.equippedWeapon].reloading > 0.0f;
+    const auto animation = environment.scriptedCharacterAnimations.find(0);
+    const bool scriptAnimation = animation != environment.scriptedCharacterAnimations.end() &&
+        animation->second.scriptManaged && animation->second.animation >= 0;
+    bool allowed = runtime.extendedAndSaFeatures && interfaceAvailable && !look.suspended &&
+        camera.initialized && finite(camera.eye) && finite(camera.target) &&
+        runtime.playerControl && environment.control && environment.cameraControlEnabled &&
+        !runtime.paused && !runtime.pauseMenu && !runtime.wastedActive && !runtime.busted &&
+        !runtime.playerRestart.active() && runtime.health > 0.0f && runtime.wanted == 0 &&
+        runtime.occupiedVehicle < 0 && !environment.inVehicle &&
+        runtime.vehicleAction == StorylandPlayTestRuntime::VehicleAction::None &&
+        !environment.playerVehicleTransition && !runtime.vehicleExitPose.active &&
+        environment.remoteVehicle < 0 && environment.remoteControl.vehicle < 0 &&
+        environment.playerAttachedVehicle < 0 && !environment.activeVcsCharacterAttachment(0) &&
+        !environment.camera.active && environment.cameraLookAt.kind == 0 &&
+        environment.camera.vcsFieldOfViewOverride <= 0.0f &&
+        !environment.cutscene.playing && !environment.widescreen &&
+        environment.fadeAlpha <= 0.001f && environment.fadeDuration <= 0.0f &&
+        environment.playerVisible && !environment.playerCutsceneSafe &&
+        !environment.playerWalkTask.active && !scriptAnimation &&
+        runtime.entryTransition < 0 && runtime.entryFade <= 0.001f &&
+        !runtime.playerAiming && !runtime.manualAimActive && !runtime.freeAimActive &&
+        !camera.aimLocked && !runtime.playerMelee.active && !reloading &&
+        !runtime.playerReaction.active() && !runtime.playerBulletReaction.active(runtime.elapsed) &&
+        !runtime.extendedMovement.busy() && !runtime.playerWater.active &&
+        runtime.grounded && !runtime.jumpLaunching && runtime.landingTime <= 0.0f &&
+        runtime.playerCoughTime <= 0.0f && std::fabs(runtime.verticalSpeed) < 0.05f &&
+        std::fabs(runtime.movementSpeed) < 0.05f &&
+        runtime.elapsed - runtime.playerLastShotTime >= 5.0f &&
+        runtime.debugMovement == StorylandDebugMovement::Walking;
+    if (allowed) {
+        const std::array<float,3> position{player.x, player.y, player.z};
+        for (const auto& garage : environment.garages) {
+            const bool fixedView = world.paths.vcs ? !garage.cameraFollowsPlayer :
+                garage.type > 0 && garage.type != 13 && !environment.lcsGarageFollowPlayer.count(garage.handle);
+            if (fixedView && storylandLcsGarageCameraPointInside(garage, position, 0.5f)) {
+                allowed = false;
+                break;
+            }
+        }
+    }
+    const Point eyeOffset = sub(camera.eye, player);
+    const Point targetOffset = sub(camera.target, player);
+    const StorylandIdleCamera::View currentView{
+        std::max(0.05f, std::hypot(eyeOffset.x, eyeOffset.y)), eyeOffset.z,
+        targetOffset.z, camera.fieldOfView};
+    const float initialYaw = std::hypot(eyeOffset.x, eyeOffset.y) > 0.01f ?
+        std::atan2(-eyeOffset.y, -eyeOffset.x) / radians : heading;
+    const StorylandIdleCamera::Input input{
+        allowed, activity, seconds, {player.x, player.y, player.z}, runtime.health,
+        runtime.armour, runtime.coopLife};
+    const auto update = StorylandIdleCamera::advance(camera.idle.controller, input, currentView, initialYaw);
+    if (update == StorylandIdleCamera::Update::Stopped) {
+        storylandCancelIdleCamera(camera, player);
+        return false;
+    }
+    if (update == StorylandIdleCamera::Update::Inactive) return false;
+    auto& idle = camera.idle;
+    if (update == StorylandIdleCamera::Update::Started) {
+        idle.viewCaptured = true;
+        idle.followPed = camera.nativeFollowPedActive;
+        idle.yaw = camera.yaw;
+        idle.pitch = camera.pitch;
+        idle.fieldOfView = camera.fieldOfView;
+        idle.distance = camera.distance;
+        idle.eyeOffset = eyeOffset;
+        idle.targetOffset = targetOffset;
+        idle.stringEyeOffset = sub(camera.stringEye, player);
+        idle.safeDistance = length(sub(camera.eye, camera.target));
+    }
+    const auto& view = idle.controller.view;
+    const float angle = idle.controller.yaw * radians;
+    const float entryBlend = StorylandIdleCamera::blend(idle.controller.entrySeconds);
+    const Point target = add(player, {idle.targetOffset.x * (1.0f - entryBlend),
+        idle.targetOffset.y * (1.0f - entryBlend), view.targetHeight});
+    const Point wantedEye = add(player, {-std::cos(angle) * view.radius,
+        -std::sin(angle) * view.radius, view.eyeHeight});
+    const float wantedDistance = length(sub(wantedEye, target));
+    const float safeDistance = wantedDistance * storylandStoriesCameraVisibility(world, target, wantedEye);
+    if (safeDistance < 0.65f || !std::isfinite(safeDistance)) {
+        storylandCancelIdleCamera(camera, player);
+        return false;
+    }
+    const float recovery = 1.0f - std::exp(-4.0f * std::clamp(seconds, 0.0f, 0.1f));
+    idle.safeDistance = safeDistance < idle.safeDistance ? safeDistance :
+        idle.safeDistance + (safeDistance - idle.safeDistance) * recovery;
+    camera.target = target;
+    camera.stringEye = wantedEye;
+    camera.distance = idle.safeDistance;
+    camera.eye = add(target, mul(sub(wantedEye, target), idle.safeDistance / wantedDistance));
+    camera.yaw = idle.controller.yaw;
+    camera.pitch = std::atan2(camera.eye.z - target.z,
+        std::hypot(camera.eye.x - target.x, camera.eye.y - target.y)) / radians;
+    camera.fieldOfView = view.fieldOfView;
+    camera.refocusing = false;
+    camera.nativeFollowPedActive = false;
+    camera.nativeLockActive = false;
+    camera.vehicleCameraActive = false;
+    return true;
+}
+
 bool storylandResetStoriesCameraForTransition(StorylandStoriesCamera& camera,
     const Point& player, float heading, bool preserveAim) {
     if(preserveAim) {
@@ -1290,6 +1461,11 @@ float storylandTraceNativeVehicleGround(const StorylandNativeWorld& world,const 
 float storylandTraceNativeMapGround(const StorylandNativeWorld& world,const Point& start,const Point& end) {
     // 196778 -> 192360: buildings 0/4/14/18, dummies 30/34; objects are off.
     return traceNativeSegment(world,start,end,false,nullptr,nullptr,true,true,0x3063,false,true);
+}
+float storylandTraceNativeMapGroundExcluding(const StorylandNativeWorld& world,const Point& start,const Point& end,
+    uint32_t poolHeader,uint32_t poolIndex) {
+    return traceNativeSegment(world,start,end,false,nullptr,nullptr,true,true,0x3063,false,true,
+        false,true,poolHeader,poolIndex);
 }
 float storylandTraceNativeTrafficSurface(const StorylandNativeWorld& world,const Point& start,
     const Point& end,uint8_t& surface,Point& normal) {

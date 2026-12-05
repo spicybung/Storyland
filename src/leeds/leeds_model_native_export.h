@@ -16,7 +16,7 @@ namespace StorylandModelConversion {
 inline bool finiteUv(const StorylandModelFile& model,std::string& error) {
     for (const auto& material : model.previewMaterialUVAnimations()) {
         if (material.animated(0u) || material.animated(1u)) {
-            error="The DFF has UV animation. The target MDL writer cannot yet retain it; no file was written.";
+            error="The DFF has moving texture coordinates. MDL export cannot preserve that animation yet, so no file was written.";
             return false;
         }
     }
@@ -29,11 +29,11 @@ inline bool finiteUv(const StorylandModelFile& model,std::string& error) {
     if(model.armatureBones().size()>1u ||
        std::any_of(model.previewTriangles().begin(),model.previewTriangles().end(),
                    [](const StorylandModelTriangle& tri){return !tri.vehiclePart.empty() && tri.vehiclePart!="root";})) {
-        error="Model has multiple frames or attached parts. A single-atomic export would lose their hierarchy.";
+        error="The model has linked parts. This export would combine them and lose those links, so it was stopped.";
         return false;
     }
     if(materialCount(model)>512u) {
-        error="The native material list exceeds 512 entries.";return false;
+        error="The model has more than the supported 512 materials.";return false;
     }
     return true;
 }
@@ -122,7 +122,7 @@ public:
         append32(textureHead);
         for(uint32_t field:pointers)append32(field);
         for(const auto& texture:textureFields)append32(texture.first);
-        if(size()!=textureHead)throw std::logic_error("Native relocation table size mismatch.");
+        if(size()!=textureHead)throw std::logic_error("The saved memory-link table has an unexpected size.");
         append32(atomic+0x24u);
         for(const auto& texture:textureFields)appendString(texture.second);
         if(size()!=stringCursor)throw std::logic_error("Native texture table size mismatch.");
@@ -154,6 +154,44 @@ inline void writeNativeMaterialEnvironment(NativeResourceWriter& writer,
     writer.pointer(materialField+12u,effect);
 }
 
+struct PspExportStrip {
+    uint32_t materialIndex = 0;
+    std::vector<uint32_t> vertices;
+};
+
+inline bool buildPspExportStrips(const std::vector<StorylandModelTriangle>& triangles,
+                                 size_t materialCountValue,
+                                 std::vector<PspExportStrip>& strips,
+                                 std::string& error) {
+    strips.clear();
+    constexpr size_t maximumVertices = 65535u;
+    constexpr size_t maximumStrips = 512u;
+    for (const auto& triangle : triangles) {
+        const uint32_t material = triangle.materialIndex < materialCountValue
+            ? triangle.materialIndex : 0u;
+        const bool newStrip = strips.empty() || strips.back().materialIndex != material ||
+            strips.back().vertices.size() + 6u > maximumVertices;
+        if (newStrip) {
+            if (strips.size() == maximumStrips) {
+                error = "The model needs more than 512 PSP triangle strips. Reduce material changes or split the model before exporting.";
+                strips.clear();
+                return false;
+            }
+            strips.push_back({material, {triangle.a, triangle.b, triangle.c}});
+            continue;
+        }
+        auto& vertices = strips.back().vertices;
+        const size_t originalCount = vertices.size();
+        vertices.push_back(vertices.back());
+        vertices.push_back(triangle.a);
+        if ((originalCount & 1u) != 0u) vertices.push_back(triangle.a);
+        vertices.push_back(triangle.a);
+        vertices.push_back(triangle.b);
+        vertices.push_back(triangle.c);
+    }
+    return true;
+}
+
 inline bool writeNativePsp(const StorylandModelFile& model,Target target,
                            std::vector<uint8_t>& result,std::string& error) {
     if(!validModel(model,error)||!finiteUv(model,error))return false;
@@ -162,12 +200,12 @@ inline bool writeNativePsp(const StorylandModelFile& model,Target target,
     const auto& uv=model.previewTexcoords();
     const auto& colors=model.previewPrelights();
     const size_t materials=materialCount(model);
-    if(triangles.size()>512u) {
-        error="This PSP SimpleModel export supports up to 512 native triangle strips. Split the model into multiple atomics before exporting.";
-        return false;
-    }
-    const uint32_t stripCount=uint32_t(triangles.size());
-    const uint32_t vertexCount=stripCount*3u;
+    std::vector<PspExportStrip> strips;
+    if (!buildPspExportStrips(triangles, materials, strips, error)) return false;
+    const uint32_t stripCount = uint32_t(strips.size());
+    size_t totalVertices = 0u;
+    for (const auto& strip : strips) totalVertices += strip.vertices.size();
+    const uint32_t vertexCount = uint32_t(totalVertices);
     const bool haveUv=uv.size()==points.size();
     const bool haveColors=colors.size()==points.size()&&
         std::any_of(colors.begin(),colors.end(),[](const StorylandModelPrelight& c){return c.valid;});
@@ -229,19 +267,19 @@ inline bool writeNativePsp(const StorylandModelFile& model,Target target,
     writer.setFloat(header+0x1Cu,radius);
     writer.set32(header+0x2Cu,vertexCount);
     writer.set32(header+0x40u,vertexData);
+    uint32_t firstVertex = 0u;
     for(uint32_t index=0u;index<stripCount;++index) {
-        const auto& face=triangles[index];
-        const uint32_t ids[3]={face.a,face.b,face.c};
+        const auto& strip = strips[index];
         const uint32_t part=header+0x48u+index*0x30u;
-        writer.set32(part,index*3u*stride);
-        writer.set16(part+4u,1u);
-        writer.set16(part+6u,uint16_t(face.materialIndex<materials?face.materialIndex:0u));
+        writer.set32(part,firstVertex*stride);
+        writer.set16(part+4u,uint16_t(strip.vertices.size()-2u));
+        writer.set16(part+6u,uint16_t(strip.materialIndex));
         writer.setFloat(part+12u,1.0f);writer.setFloat(part+16u,1.0f);
         float minU=std::numeric_limits<float>::max(),minV=minU;
         float maxU=-minU,maxV=-minV;
-        for(unsigned corner=0;corner<3u;++corner) {
-            const uint32_t source=ids[corner];
-            const uint32_t entry=header+vertexData+(index*3u+corner)*stride;
+        for(size_t corner=0;corner<strip.vertices.size();++corner) {
+            const uint32_t source=strip.vertices[corner];
+            const uint32_t entry=header+vertexData+(firstVertex+uint32_t(corner))*stride;
             if(haveUv) {
                 writer.setFloat(entry+uvOffset,uv[source].u);
                 writer.setFloat(entry+uvOffset+4u,uv[source].v);
@@ -269,6 +307,7 @@ inline bool writeNativePsp(const StorylandModelFile& model,Target target,
         writer.setFloat(part+0x18u,haveUv?minV:0.0f);
         writer.setFloat(part+0x1Cu,haveUv?maxU:0.0f);
         writer.setFloat(part+0x20u,haveUv?maxV:0.0f);
+        firstVertex += uint32_t(strip.vertices.size());
     }
 
     const auto& textures=model.previewMaterialTextureNames();
@@ -345,7 +384,7 @@ inline bool writeNativePs2(const StorylandModelFile& model,Target target,
     const auto& triangles=model.previewTriangles();
     const size_t materials=materialCount(model);
     if(triangles.size()>4095u||triangles.size()*3u>65535u) {
-        error="PS2 SimpleModel geometry exceeds the native strip or 16-bit vertex limits.";
+        error="The model has too many connected triangle groups or vertices for this PS2 format.";
         return false;
     }
     NativeResourceWriter writer;
@@ -401,7 +440,7 @@ inline bool writeNativePs2(const StorylandModelFile& model,Target target,
         makePs2StripPacket(writer,model,face,center,scale);
     }
     const uint32_t nativeSize=uint32_t(writer.size()-world);
-    if(nativeSize>0xFFFFFu){error="Native PS2 DMA data exceeds the resource length field.";return false;}
+    if(nativeSize>0xFFFFFu){error="The PS2 graphics data is too large for this file format.";return false;}
     writer.set32(world+0x10u,(parts<<20u)|nativeSize);
     const auto& names=model.previewMaterialTextureNames();
     const auto matColors=model.previewMaterialColors();
@@ -433,7 +472,7 @@ inline bool writeMobileLcsDff(const StorylandModelFile& model,
     const auto& names=model.previewMaterialTextureNames();
     const size_t materials=materialCount(model);
     if(faces.size()>4095u||faces.size()*3u>65535u) {
-        error="Mobile LCS native geometry is limited to 4095 strips and 65535 strip vertices.";
+        error="Mobile LCS supports up to 4095 connected triangle groups and 65535 vertices.";
         return false;
     }
     const auto center=positionCenter(model);
@@ -504,7 +543,7 @@ inline bool writeMobileLcsDff(const StorylandModelFile& model,
         }
     }
     const size_t nativeSize=writer.size()-body;
-    if(nativeSize>0xFFFFFu){error="Mobile LCS native payload exceeds the geometry size field.";return false;}
+    if(nativeSize>0xFFFFFu){error="The model data is too large for the Mobile LCS file format.";return false;}
     writer.set32(body+0x10u,(uint32_t(partCount)<<20u)|uint32_t(nativeSize));
     writeMaterialList(writer,rwVersion,model);
     writer.endChunk(geometry);

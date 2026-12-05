@@ -319,7 +319,11 @@ int executeExtendedMissionCommand(StorylandMissionVm& vm, uint16_t command,
             error = "Tyre index is outside the native wheel array.";
             return -1;
         }
-        if (vehicle.canBurstTyres) vehicle.tyreStatus[size_t(wheel)] = 1;
+        if(vehicle.canBurstTyres&&vehicle.model!=162&&vehicle.tyreStatus[size_t(wheel)]==0) {
+            vehicle.tyreStatus[size_t(wheel)]=1;
+            vehicle.tyresChangedByScript=true;
+            vehicle.burstTyreForcesMask|=uint8_t(1u<<wheel);
+        }
     } else if (command == 0x04E6 || command == 0x0510 || command == 0x050D) {
         const int type = world.vehicleNativeType ? world.vehicleNativeType(handle) : -1;
         if (type != 0 && !(command == 0x050D && type == 3)) {

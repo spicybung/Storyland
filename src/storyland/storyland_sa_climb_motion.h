@@ -8,6 +8,22 @@
 #include <limits>
 #include <string>
 
+inline bool storylandValidateSaClimbBank(StorylandAnimFile& animation,std::string& error) {
+    using Action=StorylandExtendedAction;
+    for(const auto action:{Action::ClimbJump,Action::ClimbIdle,Action::ClimbPull,Action::ClimbStand,
+        Action::ClimbFinish,Action::ClimbVault,Action::ClimbVaultFinish}) {
+        const std::string name=storylandExtendedActionClip(action);
+        const auto& clips=animation.clips();
+        const auto clip=std::find_if(clips.begin(),clips.end(),
+            [&](const StorylandAnimClip& entry){return entry.name==name;});
+        if(clip==clips.end()||!animation.setActiveClipIndex(clip->index)||!animation.hasDecodedMotion()) {
+            error="The wall-climb animation bank is missing a decoded "+name+" clip.";
+            return false;
+        }
+    }
+    return true;
+}
+
 inline float storylandSaClimbRootProgress(StorylandAnimFile& animation,
     StorylandExtendedAction action,float seconds) {
     const bool vertical=action==StorylandExtendedAction::ClimbPull ||

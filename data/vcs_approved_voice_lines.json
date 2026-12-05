@@ -2,7 +2,7 @@
   "format": "storyland_approved_voice_lines",
   "format_version": 1,
   "policy_id": "storyland.generated_multilingual.strict.v2",
-  "note": "The original 36 English example lines are preserved. Twenty reviewed Russian translations of the user-supplied DIAC3 opening cues and two Russian translations of authored Jerry Martinez examples are included. DIAC3 retail timing and source provenance are in vcs_domo_russian_opening.json; the Martinez examples are not retail cutscene dialogue. No automatic retail playback hook is implied by catalogue inclusion.",
+  "note": "All 18 character profiles have two authored preview examples in English and Russian. Twenty Russian translations of the user-supplied DIAC3 opening cues are also included. DIAC3 retail timing and source provenance are in vcs_domo_russian_opening.json. The preview examples are not retail cutscene dialogue. Catalogue inclusion does not replace retail cutscene playback.",
   "lines": [
     {
       "id": "vcs.victor_vance.example.01",
@@ -497,6 +497,312 @@
       "translation_notes": [
         "Short, dry military phrasing preserves the authored instruction; delivery is controlled rather than shouted. No additional profanity."
       ]
+    },
+    {
+      "id": "vcs.victor_vance.example.ru.01",
+      "profile_id": "vcs.victor_vance",
+      "emotion": "neutral",
+      "text": "Не высовывайся. Я вытащу нас отсюда.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.victor_vance.example.ru.02",
+      "profile_id": "vcs.victor_vance",
+      "emotion": "urgent",
+      "text": "К машине, быстро. Нам нужно уезжать.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.lance_vance.example.ru.01",
+      "profile_id": "vcs.lance_vance",
+      "emotion": "neutral",
+      "text": "Давай, Вик. Это наш шанс выбраться.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.lance_vance.example.ru.02",
+      "profile_id": "vcs.lance_vance",
+      "emotion": "urgent",
+      "text": "Вот это уже не по плану.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.phil_cassidy.example.ru.01",
+      "profile_id": "vcs.phil_cassidy",
+      "emotion": "neutral",
+      "text": "Держи ровно. Мы ещё не закончили.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.phil_cassidy.example.ru.02",
+      "profile_id": "vcs.phil_cassidy",
+      "emotion": "urgent",
+      "text": "Осторожно! Держись подальше от бака с топливом.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.louise_cassidy_williams.example.ru.01",
+      "profile_id": "vcs.louise_cassidy_williams",
+      "emotion": "neutral",
+      "text": "Поговорим, когда доберёмся до безопасного места.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.louise_cassidy_williams.example.ru.02",
+      "profile_id": "vcs.louise_cassidy_williams",
+      "emotion": "urgent",
+      "text": "Виктор, пожалуйста. Нам нужно уходить.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.marty_jay_williams.example.ru.01",
+      "profile_id": "vcs.marty_jay_williams",
+      "emotion": "neutral",
+      "text": "Я сказал, что сам разберусь. Не мешай.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.marty_jay_williams.example.ru.02",
+      "profile_id": "vcs.marty_jay_williams",
+      "emotion": "urgent",
+      "text": "Вернись сюда. Я ещё не закончил.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.armando_mendez.example.ru.01",
+      "profile_id": "vcs.armando_mendez",
+      "emotion": "neutral",
+      "text": "Хорошая сделка строится на доверии.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.armando_mendez.example.ru.02",
+      "profile_id": "vcs.armando_mendez",
+      "emotion": "urgent",
+      "text": "Нам лучше уладить это, пока не стало слишком дорого.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.diego_mendez.example.ru.01",
+      "profile_id": "vcs.diego_mendez",
+      "emotion": "neutral",
+      "text": "Тебе уже дали ответ.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.diego_mendez.example.ru.02",
+      "profile_id": "vcs.diego_mendez",
+      "emotion": "urgent",
+      "text": "Оставь машину и уходи.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.ricardo_diaz.example.ru.01",
+      "profile_id": "vcs.ricardo_diaz",
+      "emotion": "neutral",
+      "text": "Я заплатил за результат, а не за оправдания.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.ricardo_diaz.example.ru.02",
+      "profile_id": "vcs.ricardo_diaz",
+      "emotion": "urgent",
+      "text": "Они уходят! Быстро за ними!",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.reni_wassulmaier.example.ru.01",
+      "profile_id": "vcs.reni_wassulmaier",
+      "emotion": "neutral",
+      "text": "Прекрасно. А теперь покажи что-нибудь незабываемое.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.reni_wassulmaier.example.ru.02",
+      "profile_id": "vcs.reni_wassulmaier",
+      "emotion": "urgent",
+      "text": "Нет, нет. Нужно успеть, пока не изменилось освещение.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.umberto_robina.example.ru.01",
+      "profile_id": "vcs.umberto_robina",
+      "emotion": "neutral",
+      "text": "Ты нас выручил. Я этого не забуду.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.umberto_robina.example.ru.02",
+      "profile_id": "vcs.umberto_robina",
+      "emotion": "urgent",
+      "text": "Все в машину. Мы уезжаем вместе.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.bryan_forbes.example.ru.01",
+      "profile_id": "vcs.bryan_forbes",
+      "emotion": "neutral",
+      "text": "Спокойно. Всё ещё может закончиться хорошо.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.bryan_forbes.example.ru.02",
+      "profile_id": "vcs.bryan_forbes",
+      "emotion": "urgent",
+      "text": "Подожди. Дай мне сначала всё объяснить.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.gonzalez.example.ru.01",
+      "profile_id": "vcs.gonzalez",
+      "emotion": "neutral",
+      "text": "Груз прибудет сегодня ночью. Будь готов.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.gonzalez.example.ru.02",
+      "profile_id": "vcs.gonzalez",
+      "emotion": "urgent",
+      "text": "Забирай посылку и скройся с глаз.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.barry_mickelthwaite.example.ru.01",
+      "profile_id": "vcs.barry_mickelthwaite",
+      "emotion": "neutral",
+      "text": "Всё под контролем. Более или менее.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.barry_mickelthwaite.example.ru.02",
+      "profile_id": "vcs.barry_mickelthwaite",
+      "emotion": "urgent",
+      "text": "Только скажи, что у тебя есть ещё одна машина.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.mary_jo_cassidy.example.ru.01",
+      "profile_id": "vcs.mary_jo_cassidy",
+      "emotion": "neutral",
+      "text": "Ей нужна помощь, а не очередное обещание.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.mary_jo_cassidy.example.ru.02",
+      "profile_id": "vcs.mary_jo_cassidy",
+      "emotion": "urgent",
+      "text": "Иди и найди её. Я останусь здесь.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.alberto_robina.example.ru.01",
+      "profile_id": "vcs.alberto_robina",
+      "emotion": "neutral",
+      "text": "Не нужно спешить из-за меня.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.alberto_robina.example.ru.02",
+      "profile_id": "vcs.alberto_robina",
+      "emotion": "urgent",
+      "text": "Осторожнее на повороте. Следи за дорогой.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.janet_vance.example.ru.01",
+      "profile_id": "vcs.janet_vance",
+      "emotion": "neutral",
+      "text": "Я пришла узнать, как у тебя дела.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.janet_vance.example.ru.02",
+      "profile_id": "vcs.janet_vance",
+      "emotion": "urgent",
+      "text": "Подожди минутку. Я ещё не закончила.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.phil_collins_standin.example.ru.01",
+      "profile_id": "vcs.phil_collins_standin",
+      "emotion": "neutral",
+      "text": "Давайте отведём всех в безопасное место.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
+    },
+    {
+      "id": "vcs.phil_collins_standin.example.ru.02",
+      "profile_id": "vcs.phil_collins_standin",
+      "emotion": "urgent",
+      "text": "Нам пора уходить. Машина снаружи.",
+      "language": "ru",
+      "catalogue_status": "included",
+      "origin": "russian_adaptation_of_authored_example_not_retail_dialogue"
     }
   ]
 }

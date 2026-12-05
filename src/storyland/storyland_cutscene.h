@@ -56,7 +56,7 @@ private:
         float time=0;
         std::array<float,3> incoming{},value{},outgoing{};
     };
-    bool loaded=false,nativeLcs=false,nativeLcsPs2=false;
+    bool loaded=false,nativeLcs=false,nativeLcsPs2=false,pspCameraSpline=false;
     float duration=0,actorVerticalOffset=0;
     StorylandNativePoint offset;
     std::vector<Actor> actorRows;
@@ -66,6 +66,7 @@ private:
         std::vector<std::string>& clips,std::vector<bool>& rootMotion,bool lcs,std::string& error);
     bool loadCamera(const std::vector<uint8_t>& bytes,std::string& error);
     std::array<float,3> sampleSpline(size_t spline,float seconds) const;
+    std::array<float,3> samplePspCameraSpline(size_t spline,float seconds) const;
 };
 
 struct StorylandCutsceneSkipTransition {
@@ -101,6 +102,7 @@ private:
     StorylandCutscene loadedScene;
     uint32_t loadSeen=0,startSeen=0,clearSeen=0;
     bool completionFadeStarted=false;
+    uint64_t completionFadeRevision=0,skipFadeRevision=0;
     StorylandCutsceneSkipTransition skipTransition;
     StorylandCutsceneCamera skipCamera;
     std::array<float,3> skipCameraUp{};

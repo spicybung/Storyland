@@ -1,5 +1,5 @@
 #pragma once
-#include "src/re/reLCS2/runtime/storyland_lcs_population.h"
+#include "src/re/reLCS2/peds/Population.h"
 #include "src/storyland/storyland_native_random.h"
 #include <algorithm>
 #include <cmath>
@@ -131,6 +131,29 @@ inline size_t storylandVcsPedestrianTarget(const StorylandLcsPopulation& populat
     return total>alreadyCounted?std::min(capacity,total-alreadyCounted):0;
 }
 
+// The ambient base population shares one cap across soldiers and infected.
+// Keep part of the finite pedestrian pool available for public streets.
+inline size_t storylandHalloweenBaxterCityReserve(size_t capacity) {
+    return std::min(capacity/2,std::max<size_t>(4,capacity/4));
+}
+
+inline bool storylandHalloweenBaxterSpawnAllowed(bool active,bool playerInside,bool spawnInside,
+    size_t existing,size_t target,size_t freeSlots,size_t capacity,size_t requested=1) {
+    if(!active||!spawnInside)return true;
+    const size_t cap=std::min<size_t>(4,target);
+    const size_t reserve=storylandHalloweenBaxterCityReserve(capacity);
+    return playerInside&&requested>0&&existing<=cap&&requested<=cap-existing&&
+        freeSlots>=reserve&&requested<=freeSlots-reserve;
+}
+
+inline size_t storylandHalloweenPedestrianTarget(size_t normalTarget,size_t capacity,
+    bool halloween,bool vcs,bool insideBaxter) {
+    if(!halloween||!vcs||insideBaxter||normalTarget==0)return std::min(normalTarget,capacity);
+    const size_t room=capacity>normalTarget?capacity-normalTarget:0;
+    const size_t extra=normalTarget/2+normalTarget%2;
+    return std::min(normalTarget,capacity)+std::min(extra,room);
+}
+
 inline size_t storylandVcsVehicleTarget(const StorylandLcsPopulation& population,
     float multiplier,size_t protectedCount,size_t capacity) {
     if(!population.available||!std::isfinite(multiplier)||multiplier<=0)return 0;
@@ -140,7 +163,8 @@ inline size_t storylandVcsVehicleTarget(const StorylandLcsPopulation& population
 }
 
 inline std::vector<uint32_t> storylandPopulationPedestrianModels(const StorylandMissionEnvironment& world,
-    const StorylandLcsPopulation& population,const std::vector<std::array<uint32_t,16>>& groups) {
+    const StorylandLcsPopulation& population,const std::vector<std::array<uint32_t,16>>& groups,
+    bool halloween=false) {
     std::vector<uint32_t> result;
     if(!population.available)return result;
     if(population.values.pedestrianGroup<groups.size()) {
@@ -148,11 +172,19 @@ inline std::vector<uint32_t> storylandPopulationPedestrianModels(const Storyland
         result.assign(group.begin(),group.end());
     }
     for(size_t gang=0;gang<world.gangs.size();++gang)
-        if(population.values.cars[gang+1]>0||population.values.pedestrians[gang+1]>0)
+        if(halloween||population.values.cars[gang+1]>0||population.values.pedestrians[gang+1]>0)
             for(int32_t model:world.gangs[gang].pedModels)
                 if(model>0&&std::find(result.begin(),result.end(),uint32_t(model))==result.end())
                     result.push_back(uint32_t(model));
     return result;
+}
+
+inline void storylandAppendPopulationPedestrianModels(std::vector<uint32_t>& models,
+    const StorylandMissionEnvironment& world,const StorylandLcsPopulation& population,
+    const std::vector<std::array<uint32_t,16>>& groups,bool halloween=false) {
+    const auto additional=storylandPopulationPedestrianModels(world,population,groups,halloween);
+    for(uint32_t model:additional)
+        if(std::find(models.begin(),models.end(),model)==models.end())models.push_back(model);
 }
 
 // Pick among the resident entries of a zone's authored pedestrian group,
@@ -160,13 +192,14 @@ inline std::vector<uint32_t> storylandPopulationPedestrianModels(const Storyland
 // characters when alternatives are already loaded. Never substitute a gang,
 // police or soldier model for a civilian group.
 inline size_t storylandSelectVariedPedestrianModel(const std::vector<size_t>& weightedModels,
-    const std::vector<size_t>& nearbyModels,uint32_t decision) {
+    const std::vector<size_t>& nearbyModels,uint32_t decision,size_t maximumPerModel=2) {
     if(weightedModels.empty())return SIZE_MAX;
     size_t fewest=SIZE_MAX;
     std::vector<size_t> choices;
     choices.reserve(weightedModels.size());
     for(size_t model:weightedModels) {
         const size_t present=size_t(std::count(nearbyModels.begin(),nearbyModels.end(),model));
+        if(present>=maximumPerModel)continue;
         if(present<fewest) {fewest=present;choices.clear();}
         if(present==fewest)choices.push_back(model);
     }

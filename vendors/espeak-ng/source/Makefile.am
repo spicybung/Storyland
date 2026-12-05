@@ -420,7 +420,7 @@ dictsource/%_emoji:
 	@if test x"${CLDR_PATH}" = x ; then \
 		touch $@ ; \
 	else \
-		tools/emoji \
+		scripts/emoji \
 			dictsource/en_emoji \
 			`echo $@ | sed -e 's,dictsource/,,g' -e 's,_emoji,,g'` \
 			${CLDR_PATH} > $@ ; \
@@ -882,7 +882,7 @@ dictsource/sr_emoji:
 	@if test x"${CLDR_PATH}" = x ; then \
 		touch $@ ; \
 	else \
-		tools/emoji dictsource/en_emoji sr_Latn ${CLDR_PATH} > $@ ; \
+		scripts/emoji dictsource/en_emoji sr_Latn ${CLDR_PATH} > $@ ; \
 	fi
 
 sr: espeak-ng-data/sr_dict
@@ -964,7 +964,7 @@ dictsource/yue_emoji:
 	@if test x"${CLDR_PATH}" = x ; then \
 		touch $@ ; \
 	else \
-		tools/emoji dictsource/en_emoji yue ${CLDR_PATH} > $@ ; \
+		scripts/emoji dictsource/en_emoji yue ${CLDR_PATH} > $@ ; \
 	fi
 
 ##### mbrola:

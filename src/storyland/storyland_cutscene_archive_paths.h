@@ -20,9 +20,9 @@ inline std::string storylandCutsceneFilenameLower(std::string value) {
 }
 
 inline StorylandCutsceneArchivePaths storylandFindCutsceneArchive(
-    const std::vector<std::filesystem::path>& files, bool vcs) {
+    const std::vector<std::filesystem::path>& files, bool vcs, bool psp=false) {
     const std::vector<std::string> archiveNames = vcs ?
-        std::vector<std::string>{"mocapps2", "mocappsp", "mocap"} :
+        std::vector<std::string>{psp ? "mocappsp" : "mocapps2", "mocap", psp ? "mocapps2" : "mocappsp"} :
         std::vector<std::string>{"cuts"};
 
     for (const auto& name : archiveNames) {

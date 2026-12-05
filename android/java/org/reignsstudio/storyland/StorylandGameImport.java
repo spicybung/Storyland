@@ -326,7 +326,7 @@ public final class StorylandGameImport {
         if (!parts[parts.length - 1].equals("game.dtz")) return false;
         for (int index = 0; index + 1 < parts.length; ++index) {
             switch (parts[index]) {
-                case "ps2": case "psp": case "chk": case "rundata": case "models":
+                case "ps2": case "psp": case "psphr": case "chk": case "rundata": case "models":
                 case "data": case "configs": case "scripts": case "anim": case "text":
                 case "usrdir": case "psp_game": case "levels": case "lvz": case "img":
                     break;

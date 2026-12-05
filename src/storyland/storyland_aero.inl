@@ -1,3 +1,5 @@
+#include "src/graphics/storyland_aero_celestial.h"
+
 using PFNGLGENFRAMEBUFFERSPROC=void (APIENTRY*)(GLsizei,GLuint*);
 using PFNGLBINDFRAMEBUFFERPROC=void (APIENTRY*)(GLenum,GLuint);
 using PFNGLFRAMEBUFFERTEXTURE2DPROC=void (APIENTRY*)(GLenum,GLenum,GLenum,GLuint,GLint);
@@ -25,7 +27,7 @@ static int gAeroShadowSize=2048;
 static std::vector<StorylandC2dPointLight> gAeroPointLights;
 static float gAeroView[16];
 static float gAeroLightEye[3]={0,0,1},gAeroUpEye[3]={0,0,1};
-static float gAeroSunVisibility=0,gAeroMoonVisibility=0;
+static float gAeroSunVisibility=0,gAeroMoonVisibility=0,gAeroNightStrength=0;
 static bool gAeroShadowCached=false;
 static int gAeroShadowTick=0,gAeroLastShadowTick=-10;
 static float gAeroShadowFocus[3]={},gAeroShadowDirection[3]={},gAeroShadowRadius=0;
@@ -79,7 +81,7 @@ static void aeroPointUniforms(GLuint program,bool enabled=true){
 // Caller supplies world-space casters, including their placement transforms.
 // No frame delay: the same matrix is used by the caster and receiver passes.
 template<class Draw> static void prepareAero(float x,float y,float z,float radius,const Draw& draw){
- gAeroShadowReady=false;gAeroSunVisibility=0;gAeroMoonVisibility=0;
+ gAeroShadowReady=false;gAeroSunVisibility=0;gAeroMoonVisibility=0;gAeroNightStrength=0;
  ++gAeroShadowTick;
  if(gAeroReleasePending){
   destroyAeroDeferred();clearAeroNormals();releaseAero();
@@ -90,14 +92,12 @@ template<class Draw> static void prepareAero(float x,float y,float z,float radiu
  float view[16],inverse[16];glGetFloatv(GL_MODELVIEW_MATRIX,view);std::copy_n(view,16,gAeroView);if(!aeroInverse(view,inverse))return;
  const auto& sky=gStoriesSky.state();
  float lx=sky.sunDirectionX,ly=sky.sunDirectionY,lz=sky.sunDirectionZ;
- const float solarHeight=lz;
- const float daylight=std::clamp((solarHeight-.025f)/.16f,0.f,1.f);
- gAeroSunVisibility=daylight*daylight*(3.0f-2.0f*daylight)*
-     (1.0f-.55f*std::clamp(sky.rainIntensity,0.0f,1.0f));
- if(gAeroQuality>=3&&gAeroSunVisibility<=.001f&&sky.moonDirectionZ>.035f){
-     const float moonHeight=std::clamp((sky.moonDirectionZ-.035f)/.20f,0.0f,1.0f);
-     gAeroMoonVisibility=moonHeight*moonHeight*(3.0f-2.0f*moonHeight)*
-         (1.0f-.6f*std::clamp(sky.rainIntensity,0.0f,1.0f));
+ const auto celestial=storylandAeroCelestial(sky.sunDirectionZ,sky.moonDirectionZ,
+     sky.moon.a,sky.rainIntensity);
+ gAeroSunVisibility=celestial.sun;
+ gAeroMoonVisibility=celestial.moon;
+ gAeroNightStrength=celestial.night;
+ if(gAeroMoonVisibility>gAeroSunVisibility){
      lx=sky.moonDirectionX;ly=sky.moonDirectionY;lz=sky.moonDirectionZ;
  }
  float len=std::sqrt(lx*lx+ly*ly+lz*lz);if(len<1e-6f)return;
@@ -116,13 +116,15 @@ template<class Draw> static void prepareAero(float x,float y,float z,float radiu
  if(!aeroGenFramebuffers||!aeroBindFramebuffer||!aeroFramebufferTexture2D||!aeroCheckFramebufferStatus||!aeroDeleteFramebuffers)return;
  if(gAeroSunVisibility<=.001f&&gAeroMoonVisibility<=.001f)return;
  const auto& quality=storylandAeroQuality(gAeroQuality);
+ GLint maximumShadowSize=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximumShadowSize);
+ const int desiredShadowSize=storylandAeroShadowResolution(quality.shadowSize,maximumShadowSize);
  const float movement=std::hypot(std::hypot(x-gAeroShadowFocus[0],y-gAeroShadowFocus[1]),
                                  z-gAeroShadowFocus[2]);
  const float lightDelta=std::abs(lx-gAeroShadowDirection[0])+
                         std::abs(ly-gAeroShadowDirection[1])+
                         std::abs(lz-gAeroShadowDirection[2]);
  const bool reuse=gAeroShadowCached&&gAeroDepth!=0&&
-     gAeroShadowSize==quality.shadowSize&&
+     gAeroShadowSize==desiredShadowSize&&
      (gAeroShadowTick-gAeroLastShadowTick)<quality.shadowRefreshInterval&&
      movement<2.0f&&lightDelta<.002f&&std::abs(radius-gAeroShadowRadius)<.001f;
  GLint previousFramebuffer=0,previousProgram=0,active=0;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&previousFramebuffer);
@@ -138,8 +140,6 @@ template<class Draw> static void prepareAero(float x,float y,float z,float radiu
      return;
  }
  glPushAttrib(GL_ALL_ATTRIB_BITS);pglActiveTexture(GL_TEXTURE0);pglUseProgram(0);
- GLint maximumShadowSize=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximumShadowSize);
- const int desiredShadowSize=std::min(storylandAeroQuality(gAeroQuality).shadowSize,std::max(1,maximumShadowSize));
  if(gAeroDepth&&gAeroShadowSize!=desiredShadowSize)releaseAero();
  gAeroShadowSize=desiredShadowSize;
  if(!gAeroDepth){
@@ -248,4 +248,11 @@ static void bindAeroNormal(GLuint texture){
  pglActiveTexture(GL_TEXTURE0+3);glBindTexture(GL_TEXTURE_2D,texture);pglActiveTexture(GL_TEXTURE0);
  pglUniform1i(pglGetUniformLocation(gStoriesShaderProgram,"uNormalMap"),3);
  pglUniform1i(pglGetUniformLocation(gStoriesShaderProgram,"uHasNormalMap"),texture?1:0);
+}
+
+static void bindAeroMicroNormal(GLuint texture){
+ if(!gAeroEnabled||!pglActiveTexture)return;
+ pglActiveTexture(GL_TEXTURE0+5);glBindTexture(GL_TEXTURE_2D,texture);pglActiveTexture(GL_TEXTURE0);
+ pglUniform1i(pglGetUniformLocation(gStoriesShaderProgram,"uAeroMicroNormal"),5);
+ pglUniform1i(pglGetUniformLocation(gStoriesShaderProgram,"uAeroHasMicroNormal"),texture?1:0);
 }

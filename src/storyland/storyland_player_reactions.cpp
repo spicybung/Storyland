@@ -33,22 +33,52 @@ int32_t actionAnimation(StorylandPlayerReaction action, bool victim, bool vcs) {
     case Action::GrabHold: return victim ? 267 : 264;
     case Action::GrabWalk: return victim ? 302 : 301;
     case Action::GrabJab: return victim ? 288 : 287;
-    case Action::GrabKnee: return victim ? 290 : 289;
+    case Action::GrabStomachPunch: return victim ? 290 : 289;
+    case Action::GrabWindup: return victim ? 298 : 297;
+    case Action::GrabHeavyPunch: return victim ? 300 : 299;
     case Action::GrabShove: return victim ? 269 : 268;
     case Action::GrabRelease: return victim ? 296 : 295;
     case Action::RearGrabStart: return victim ? 309 : 314;
     case Action::RearGrabHold: return victim ? 309 : 308;
+    case Action::RearGrabJabHigh: return victim ? 325 : 324;
+    case Action::RearGrabJabLow: return victim ? 327 : 326;
     case Action::RearGrabKnee: return victim ? 330 : 329;
-    case Action::RearGrabRelease:
+    case Action::RearGrabRelease: return victim ? 323 : 322;
     case Action::RearGrabNeckBreakEnd: return victim ? 311 : 310;
     case Action::RearGrabNeckBreak: return victim ? 313 : 312;
     default: return -1;
     }
 }
 
+uint32_t actionFightMove(StorylandPlayerReaction action, bool victim) {
+    using Action = StorylandPlayerReaction;
+    switch (action) {
+    case Action::GrabStart: return victim ? 55 : 51;
+    case Action::GrabHold: return victim ? 56 : 52;
+    case Action::GrabWalk: return victim ? 54 : 53;
+    case Action::GrabJab: return victim ? 58 : 57;
+    case Action::GrabStomachPunch: return victim ? 60 : 59;
+    case Action::GrabWindup: return victim ? 62 : 61;
+    case Action::GrabHeavyPunch: return victim ? 64 : 63;
+    case Action::GrabShove: return victim ? 76 : 75;
+    case Action::GrabRelease: return victim ? 101 : 102;
+    case Action::RearGrabStart: return victim ? 38 : 36;
+    case Action::RearGrabHold: return victim ? 38 : 37;
+    case Action::RearGrabJabHigh: return victim ? 46 : 45;
+    case Action::RearGrabJabLow: return victim ? 48 : 47;
+    case Action::RearGrabKnee: return victim ? 50 : 49;
+    case Action::RearGrabRelease: return victim ? 43 : 44;
+    case Action::RearGrabNeckBreakEnd: return victim ? 42 : 41;
+    case Action::RearGrabNeckBreak: return victim ? 40 : 39;
+    default: return UINT32_MAX;
+    }
+}
+
 bool contactAction(StorylandPlayerReaction action) {
     using Action = StorylandPlayerReaction;
-    return action == Action::GrabJab || action == Action::GrabKnee ||
+    return action == Action::GrabJab || action == Action::GrabStomachPunch ||
+        action == Action::GrabHeavyPunch || action == Action::GrabShove ||
+        action == Action::RearGrabJabHigh || action == Action::RearGrabJabLow ||
         action == Action::RearGrabKnee || action == Action::RearGrabNeckBreak;
 }
 
@@ -57,32 +87,50 @@ bool beginAction(StorylandPlayerReactionState& state, StorylandPlayerReaction ac
     if (!bindings.duration) return false;
     if ((pairedAction(action) || action == StorylandPlayerReaction::EvadeDive) && !bindings.rootDelta)
         return false;
-    const int32_t animation = actionAnimation(action, false, state.vcs);
+    int32_t animation = actionAnimation(action, false, state.vcs);
+    int32_t victimAnimation = actionAnimation(action, true, state.vcs);
     const int32_t group = pairedAction(action) ? 63 : 0;
+    StorylandNativeFightMove move;
+    if (pairedAction(action) && bindings.fightMove) {
+        move = bindings.fightMove(actionFightMove(action, false));
+        const auto victimMove = bindings.fightMove(actionFightMove(action, true));
+        if (!move.valid || !victimMove.valid || move.group != group || victimMove.group != group)
+            return false;
+        animation = move.association;
+        victimAnimation = victimMove.association;
+    }
     const float duration = bindings.duration(animation, group);
     if (!std::isfinite(duration) || duration <= 0) return false;
     float victimDuration = 0;
     if (pairedAction(action)) {
-        victimDuration = bindings.duration(actionAnimation(action, true, state.vcs), group);
+        victimDuration = bindings.duration(victimAnimation, group);
         if (!std::isfinite(victimDuration) || victimDuration <= 0) return false;
     }
     float contact = -1;
     if (contactAction(action)) {
         if (!bindings.contactTime) return false;
-        const bool knee = action == StorylandPlayerReaction::GrabKnee ||
-            action == StorylandPlayerReaction::RearGrabKnee;
+        const bool knee = action == StorylandPlayerReaction::RearGrabKnee;
         contact = bindings.contactTime(animation, group, knee ? 54u : 24u);
         if (!std::isfinite(contact) || contact < 0 || contact > duration) return false;
+        if (move.valid) contact = std::clamp(contact,
+            duration * move.contactWindowStart, duration * move.contactWindowEnd);
     }
     state.action = action;
     state.elapsed = 0;
     state.playerAnimationDuration = duration;
+    state.playerAnimation = animation;
+    state.victimAnimation = victimAnimation;
+    state.playbackSpeed = move.valid ? move.minimumSpeed : 1;
+    state.contactDamage = move.valid ? float(move.damage) : -1;
+    state.contactWindowStart = move.valid ? move.contactWindowStart * duration : 0;
+    state.blendRate = move.valid ? move.blendRate : action == StorylandPlayerReaction::CarGesture ? 4 : 8;
     state.duration = action == StorylandPlayerReaction::RearGrabNeckBreakEnd ?
         std::max(duration, victimDuration) : duration;
     state.victimDuration = victimDuration;
     state.contactAt = contact;
     state.contactApplied = false;
     state.scriptForcedDive = false;
+    state.queuedAction = StorylandPlayerReaction::None;
     return true;
 }
 
@@ -143,7 +191,7 @@ StorylandPlayerReactionResult advanceAction(StorylandPlayerReactionState& state,
     result.consumeInteract = pairedAction(state.action);
     result.consumeFire = pairedAction(state.action) || state.action == StorylandPlayerReaction::EvadeDive;
     const float previous = state.elapsed;
-    const float step = std::min(context.seconds, 0.1f);
+    const float step = std::min(context.seconds, 0.1f) * state.playbackSpeed;
     const auto pose = storylandPlayerReactionPose(state);
     const auto victimPose = storylandPlayerReactionPose(state, true);
     const auto appendMovement = [&](float from, float to, double repetitions = 1) {
@@ -178,16 +226,29 @@ StorylandPlayerReactionResult advanceAction(StorylandPlayerReactionState& state,
     if (!state.contactApplied && state.contactAt >= 0 && state.elapsed >= state.contactAt) {
         state.contactApplied = true;
         result.damageContact = true;
+        result.damage = state.contactDamage;
         result.fatalContact = state.action == StorylandPlayerReaction::RearGrabNeckBreak;
     }
     result.playerPose = storylandPlayerReactionPose(state);
     result.victimPose = storylandPlayerReactionPose(state, true);
     if (state.elapsed >= state.duration && !repeatingAction(state.action)) {
         using Action = StorylandPlayerReaction;
-        if (state.action == Action::GrabStart || state.action == Action::GrabJab ||
-            state.action == Action::GrabKnee) {
+        if (state.action == Action::GrabWindup) {
+            if (!state.chargeHeld && !beginAction(state, Action::GrabHeavyPunch, bindings)) {
+                result.releasedTarget = true;
+                state.clearAction();
+            }
+        } else if (state.queuedAction != Action::None) {
+            const auto queued = state.queuedAction;
+            if (!beginAction(state, queued, bindings)) {
+                result.releasedTarget = true;
+                state.clearAction();
+            }
+        } else if (state.action == Action::GrabStart || state.action == Action::GrabJab ||
+            state.action == Action::GrabStomachPunch) {
             if (!beginAction(state, Action::GrabHold, bindings)) state.clearAction();
-        } else if (state.action == Action::RearGrabStart || state.action == Action::RearGrabKnee) {
+        } else if (state.action == Action::RearGrabStart || state.action == Action::RearGrabKnee ||
+            state.action == Action::RearGrabJabHigh || state.action == Action::RearGrabJabLow) {
             const auto next = state.action == Action::RearGrabStart && state.snapAfterGrab ?
                 Action::RearGrabNeckBreak : Action::RearGrabHold;
             state.snapAfterGrab = false;
@@ -216,6 +277,12 @@ void StorylandPlayerReactionState::clearAction() {
     action = StorylandPlayerReaction::None;
     target = {};
     elapsed = duration = victimDuration = playerAnimationDuration = 0;
+    playerAnimation = victimAnimation = -1;
+    playbackSpeed = 1;
+    contactDamage = -1;
+    contactWindowStart = 0;
+    blendRate = 8;
+    queuedAction = StorylandPlayerReaction::None;
     contactAt = -1;
     contactApplied = false;
     scriptForcedDive = false;
@@ -369,14 +436,15 @@ void storylandArmPlayerEvasion(StorylandPlayerReactionState& state,
 StorylandPlayerReactionPose storylandPlayerReactionPose(const StorylandPlayerReactionState& state,
     bool victim) {
     StorylandPlayerReactionPose pose;
-    pose.animation = actionAnimation(state.action, victim, state.vcs);
+    pose.animation = victim ? state.victimAnimation : state.playerAnimation;
+    if (pose.animation < 0) pose.animation = actionAnimation(state.action, victim, state.vcs);
     if (pose.animation < 0) return pose;
     pose.group = pairedAction(state.action) ? 63 : 0;
     pose.seconds = victim && state.duration > 0 ? state.elapsed / state.duration * state.victimDuration : state.elapsed;
     if (state.action == StorylandPlayerReaction::RearGrabNeckBreakEnd)
         pose.seconds = std::min(state.elapsed, victim ? state.victimDuration : state.playerAnimationDuration);
     pose.repeat = repeatingAction(state.action);
-    pose.blendRate = state.action == StorylandPlayerReaction::CarGesture ? 4.0f : 8.0f;
+    pose.blendRate = state.blendRate;
     return pose;
 }
 
@@ -394,10 +462,16 @@ StorylandPlayerReactionResult storylandUpdatePlayerReaction(StorylandPlayerReact
     const bool interactPressed = input.interact && !state.interactHeld;
     const bool firePressed = input.fire && !state.fireHeld;
     const bool grabPressed = input.grab && !state.grabHeld;
+    const bool chargePressed = input.chargeStrike && !state.chargeHeld;
+    const bool quickPressed = input.quickStrike && !state.quickStrikeHeld;
+    const bool bodyPressed = input.bodyStrike && !state.bodyStrikeHeld;
     state.grabHeld = input.grab;
     state.jumpHeld = input.jump;
     state.interactHeld = input.interact;
     state.fireHeld = input.fire;
+    state.chargeHeld = input.chargeStrike;
+    state.quickStrikeHeld = input.quickStrike;
+    state.bodyStrikeHeld = input.bodyStrike;
     state.vcs = context.vcs;
     const bool validScriptedDive = state.scriptedDive() && context.health > 0 && context.onFoot &&
         std::isfinite(context.seconds) && context.seconds > 0;
@@ -426,8 +500,14 @@ StorylandPlayerReactionResult storylandUpdatePlayerReaction(StorylandPlayerReact
         } else state.evadingVehicle = *found;
     }
     if (state.active() && state.playerHealth > context.health) {
+        const bool released = state.holding();
         state.clearAction();
         state.evadeFrames = 0;
+        state.playerHealth = context.health;
+        StorylandPlayerReactionResult result;
+        result.releasedTarget = released;
+        result.consumeFire = released;
+        return result;
     }
     state.playerHealth = context.health;
     if (state.holding()) {
@@ -451,16 +531,33 @@ StorylandPlayerReactionResult storylandUpdatePlayerReaction(StorylandPlayerReact
                 StorylandPlayerReaction::GrabRelease, bindings)) state.clearAction();
         } else if (repeatingAction(state.action)) {
             const bool rear = state.rearGrip();
-            if (interactPressed || grabPressed) beginAction(state, rear ? StorylandPlayerReaction::RearGrabNeckBreak :
+            if ((!input.pcControls && interactPressed) || grabPressed) beginAction(state, rear ? StorylandPlayerReaction::RearGrabNeckBreak :
                 StorylandPlayerReaction::GrabShove, bindings);
-            else if (jumpPressed) beginAction(state, rear ? StorylandPlayerReaction::RearGrabKnee :
-                StorylandPlayerReaction::GrabKnee, bindings);
-            else if (firePressed) beginAction(state, rear ? StorylandPlayerReaction::RearGrabKnee :
+            else if (input.pcControls && chargePressed && !rear)
+                beginAction(state, StorylandPlayerReaction::GrabWindup, bindings);
+            else if (bodyPressed || jumpPressed) beginAction(state, rear ? StorylandPlayerReaction::RearGrabKnee :
+                StorylandPlayerReaction::GrabStomachPunch, bindings);
+            else if (quickPressed || (!input.pcControls && firePressed) || (rear && chargePressed))
+                beginAction(state, rear ? StorylandPlayerReaction::RearGrabJabHigh :
                 StorylandPlayerReaction::GrabJab, bindings);
             else if (!rear && input.forward && state.action != StorylandPlayerReaction::GrabWalk)
                 beginAction(state, StorylandPlayerReaction::GrabWalk, bindings);
             else if (!rear && !input.forward && state.action == StorylandPlayerReaction::GrabWalk)
                 beginAction(state, StorylandPlayerReaction::GrabHold, bindings);
+        } else if (state.action == StorylandPlayerReaction::GrabJab ||
+            state.action == StorylandPlayerReaction::GrabStomachPunch ||
+            state.action == StorylandPlayerReaction::RearGrabJabHigh ||
+            state.action == StorylandPlayerReaction::RearGrabJabLow) {
+            if (state.elapsed >= state.contactWindowStart) {
+                if (chargePressed && !state.rearGrip())
+                    state.queuedAction = StorylandPlayerReaction::GrabWindup;
+                else if (bodyPressed || jumpPressed) state.queuedAction = state.rearGrip() ?
+                    StorylandPlayerReaction::RearGrabKnee : StorylandPlayerReaction::GrabStomachPunch;
+                else if (quickPressed || (!input.pcControls && firePressed)) state.queuedAction = state.rearGrip() ?
+                    state.action == StorylandPlayerReaction::RearGrabJabHigh ?
+                        StorylandPlayerReaction::RearGrabJabLow : StorylandPlayerReaction::RearGrabJabHigh :
+                    StorylandPlayerReaction::GrabJab;
+            }
         }
         return advanceAction(state, context, bindings);
     }
@@ -503,7 +600,8 @@ StorylandPlayerReactionResult storylandUpdatePlayerReaction(StorylandPlayerReact
             std::fabs(std::remainder(bearing - context.heading, 360.0f)) <= 60) {
             const bool rear = std::fabs(std::remainder(selectedTarget->heading - bearing, 360.0f)) < 60;
             state.latchedGrip = grabPressed;
-            state.snapAfterGrab = grabPressed && rear && !(context.extendedMovement && context.crouched);
+            state.snapAfterGrab = !input.pcControls && grabPressed && rear &&
+                !(context.extendedMovement && context.crouched);
             state.heading = bearing;
             state.target = *selectedTarget;
             state.gripDistance = distance;

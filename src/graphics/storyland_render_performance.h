@@ -15,6 +15,11 @@ struct StorylandRenderPerformance {
         "water", "actors", "projected_shadows", "coronas_markers", "hud",
         "particles", "post_effects", "screen_effects"
     }};
+    inline static constexpr std::array<const char*, Count> displayNames{{
+        "Prepare", "Visibility selection", "Lights", "Reflections", "Shadow map", "World",
+        "Water", "Actors", "Projected shadows", "Coronas and markers", "HUD", "Particles",
+        "Post effects", "Screen effects"
+    }};
     bool enabled = false;
     std::array<double, Count> milliseconds{};
     size_t placements = 0;

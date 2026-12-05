@@ -20,6 +20,5 @@
 *.xtx -text
 *.txd -text
 
-# Preserve upstream bytes and historical validation receipts across checkouts.
+# Preserve upstream vendor bytes across checkouts.
 /vendors/** -text
-/docs/** -text

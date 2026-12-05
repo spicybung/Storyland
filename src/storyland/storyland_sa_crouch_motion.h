@@ -4,6 +4,7 @@
 #include "src/leeds/leeds_model.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -13,6 +14,31 @@ struct StorylandSaCrouchClipMotion {
     float stride = 0.0f;
     bool valid = false;
 };
+
+inline bool storylandValidateSaCrouchBank(StorylandAnimFile& animation, std::string& error) {
+    const std::array<const char*, 5> requiredClips{
+        "WEAPON_crouch", "GunCrouchFwd", "GunCrouchBwd", "Crouch_Roll_L", "Crouch_Roll_R"};
+    for (const char* name : requiredClips) {
+        const auto clip = std::find_if(animation.clips().begin(), animation.clips().end(),
+            [name](const auto& entry) { return entry.name == name; });
+        if (clip == animation.clips().end() || !std::isfinite(clip->duration) || clip->duration <= 0 ||
+            !animation.setActiveClipIndex(clip->index) || !animation.hasDecodedMotion()) {
+            error = "The SA crouch animation bank is missing a decoded clip: " + std::string(name);
+            return false;
+        }
+        if (std::string(name) == "WEAPON_crouch") continue;
+        const auto root = std::find_if(animation.tracks().begin(), animation.tracks().end(),
+            [](const auto& track) {
+                return track.boneId == 0 && (track.channelFlags & 2u) && track.keys.size() > 1;
+            });
+        if (root == animation.tracks().end()) {
+            error = "The SA crouch animation has no authored movement: " + std::string(name);
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
 
 inline float storylandSaCrouchAnimationStep(float seconds,float amount) {
     if(!std::isfinite(seconds)||!std::isfinite(amount)||seconds<=0.0f)return 0.0f;

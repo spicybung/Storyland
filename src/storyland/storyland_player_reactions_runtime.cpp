@@ -42,7 +42,7 @@ StorylandPlayerReactionContext reactionContext(const StorylandPlayTestRuntime& r
             environment.playerAttachedVehicle >= 0;
         result.onFoot = result.onFoot && !environment.playerPositionFrozen && !attached &&
             (result.vcs ? environment.remoteVehicle < 0 : environment.remoteControl.vehicle < 0);
-        result.scripted = environment.cutscene.playing || environment.playerCutsceneSafe ||
+        result.scripted = environment.cutscene.playing || environment.camera.active || environment.playerCutsceneSafe ||
             environment.mobilePhones.count(0) != 0 || environment.pedAnimationRequests.count(0) != 0 ||
             environment.scriptedCharacterAnimations.count(0) != 0 ||
             (!result.vcs && (environment.pedAnimationRequests.count(1) != 0 ||
@@ -185,7 +185,7 @@ StorylandReactionTarget selectedTarget(const StorylandPlayTestRuntime& runtime,
 }
 
 void applyGrabContact(StorylandPlayTestRuntime& runtime, const StorylandReactionTarget& target,
-    bool fatal, const StorylandPlayerReactionPose& terminalPose) {
+    bool fatal, float nativeDamage, const StorylandPlayerReactionPose& terminalPose) {
     if (runtime.equippedWeapon >= runtime.weapons.size()) return;
     const auto& weapon = runtime.weapons[runtime.equippedWeapon];
     const auto rememberFatalPose = [&](StorylandPlayerReactionPose& pose) {
@@ -194,8 +194,8 @@ void applyGrabContact(StorylandPlayTestRuntime& runtime, const StorylandReaction
         runtime.statistics["NecksSnapped"] += 1;
     };
     const float strength = runtime.playerStats.valid ? runtime.playerStats.attackStrength : 1;
-    float damage = weapon.damage * strength;
-    if (!std::isfinite(damage) || damage <= 0) return;
+    float damage = (nativeDamage >= 0 ? nativeDamage : weapon.damage) * strength;
+    if (!std::isfinite(damage) || (!fatal && damage <= 0)) return;
     if (target.kind == StorylandReactionTargetKind::Ambient && target.handle >= 0 &&
         size_t(target.handle) < runtime.pedestrians.size()) {
         const auto& ped = runtime.pedestrians[size_t(target.handle)];
@@ -204,7 +204,8 @@ void applyGrabContact(StorylandPlayTestRuntime& runtime, const StorylandReaction
             const float weakness = ped.stats.valid ? std::clamp(ped.stats.defendWeakness, 0.35f, 3.0f) : 1;
             damage = std::max(damage, (ped.health + ped.armour) / weakness);
         }
-        storylandDamagePlayTestPed(runtime, size_t(target.handle), damage, target.position, true);
+        storylandDamagePlayTestPedWithMelee(runtime, size_t(target.handle), damage, target.position,
+            weapon, runtime.playerPosition);
         auto& damaged = runtime.pedestrians[size_t(target.handle)];
         if (fatal && target.health > 0 && damaged.health <= 0)
             rememberFatalPose(damaged.pairedDeathPose);
@@ -331,12 +332,15 @@ bool storylandUpdatePlayerCombatReactions(StorylandPlayTestRuntime& runtime,
         targetHeld || runtime.pcGrabHeld);
     if (!state.holding() && target.eligible && !canReachTarget(world, context, target)) target.eligible = false;
     std::vector<StorylandReactionVehicle> candidates;
-    candidates.reserve(std::min(vehicles.size(), runtime.vehicles.size()));
-    for (size_t slot = 0; slot < vehicles.size() && slot < runtime.vehicles.size(); ++slot)
-        candidates.push_back(reactionVehicle(runtime, vehicles, slot,true));
+    if (!state.holding()) {
+        candidates.reserve(std::min(vehicles.size(), runtime.vehicles.size()));
+        for (size_t slot = 0; slot < vehicles.size() && slot < runtime.vehicles.size(); ++slot)
+            candidates.push_back(reactionVehicle(runtime, vehicles, slot,true));
+    }
     const StorylandPlayerReactionInput input{jump, runtime.pcCombatControls ? false : interact,
         fire, targetHeld, forward, runtime.pcGrabHeld,
-        runtime.pcCancelAim || (runtime.pcCombatControls && interact)};
+        runtime.pcCancelAim, runtime.pcCombatControls, runtime.pcGrabCharge,
+        runtime.pcGrabQuickStrike, runtime.pcGrabBodyStrike};
     const auto result = storylandUpdatePlayerReaction(state, context, input,
         target.kind == StorylandReactionTargetKind::None ? nullptr : &target, candidates, bindings);
     if (result.consumeJump) { jump = false; runtime.jumpButtonHeld = input.jump; }
@@ -434,7 +438,7 @@ bool storylandUpdatePlayerCombatReactions(StorylandPlayTestRuntime& runtime,
         if (result.fatalContact) { terminalPose.animation = 311; terminalPose.group = 63; }
         if (bindings.duration)
             terminalPose.seconds = std::max(0.0f, bindings.duration(terminalPose.animation, terminalPose.group) - 0.001f);
-        applyGrabContact(runtime, target, result.fatalContact, terminalPose);
+        applyGrabContact(runtime, target, result.fatalContact, result.damage, terminalPose);
     }
     return true;
 }
@@ -450,6 +454,10 @@ void storylandUpdatePlayerCombatControls(StorylandPlayTestRuntime& runtime,
             !runtime.missionEnvironment->cutscene.playing && !runtime.missionEnvironment->camera.active));
     runtime.pcCombatControls = input.pcControls;
     runtime.pcGrabHeld = input.grab && available && runtime.crime.vcs && weapon == 0;
+    const bool grabbingAvailable = available && input.pcControls && runtime.crime.vcs && weapon == 0;
+    runtime.pcGrabCharge = grabbingAvailable && input.grabCharge;
+    runtime.pcGrabQuickStrike = grabbingAvailable && input.grabQuickStrike;
+    runtime.pcGrabBodyStrike = grabbingAvailable && input.grabBodyStrike;
     runtime.pcCancelAim = input.cancelAim;
     const bool pressed = input.scopeToggle && !runtime.equalizerScopeHeld;
     runtime.equalizerScopeHeld = input.scopeToggle;
@@ -464,6 +472,14 @@ void storylandUpdatePlayerCombatControls(StorylandPlayTestRuntime& runtime,
         runtime.manualAimActive = false;
         runtime.manualAimMode = 0;
     }
+}
+
+StorylandNativeFightMove storylandPlayerNativePairedMove(const StorylandPlayTestRuntime& runtime,
+    uint32_t entry) {
+    for (const auto& weapon : runtime.weapons)
+        if (weapon.nativeId == 0 && entry < weapon.nativePairedMoves.size())
+            return weapon.nativePairedMoves[entry];
+    return {};
 }
 
 int32_t storylandPlayerWeaponManualAimMode(const StorylandPlayTestRuntime& runtime,

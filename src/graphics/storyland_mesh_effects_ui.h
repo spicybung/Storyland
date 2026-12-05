@@ -5,7 +5,7 @@
 
 inline void storylandMeshEffectMenu(StorylandMeshEffects& effects,float time) {
     // Each category gets one effect. The Everything item just fills the same slots.
-    constexpr const char* names[]={"Bouncy","Jelly","Melt","Curl-Noise Deformation","Harmonic Cage Deformation"};
+    constexpr const char* names[]={"Bouncy","Jelly","Melt","Swirl","Wavy"};
     constexpr const char* categories[]={"Cars","Characters","World","Weapons"};
     for(size_t index=0;index<std::size(names);++index) {
         const auto mode=StorylandMeshEffect(index+1);

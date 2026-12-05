@@ -76,6 +76,24 @@ inline float storylandNativePedVehicleImpulse(float closingSpeed, float pedMass,
         (1.0f / pedMass + inverseVehicleMass);
 }
 
+inline float storylandNativeWheelBodyImpulse(bool automobile,float mass,float speedSquared,
+    float upZ,float seconds) {
+    if(!std::isfinite(mass)||mass<=0||!std::isfinite(speedSquared)||speedSquared<.25f||
+        !std::isfinite(upZ)||upZ<.1f||!std::isfinite(seconds)||seconds<=0)return 0;
+    // VCS 3F34F0: one turn force per wheel, never a linear lift force. Its
+    // per-frame impulse is normalized to the retail 30 Hz cadence.
+    return mass*.01f*(automobile?1.5f:1.0f)*50.0f*(seconds*30.0f);
+}
+
+inline bool storylandWheelTouchesFallenPed(const StorylandNativePoint& wheel,
+    const StorylandNativePoint& pedestrian) {
+    const float x=wheel.x-pedestrian.x,y=wheel.y-pedestrian.y;
+    // Native nearby-ped filtering is horizontal. The host also rejects a body
+    // on another storey before applying that one-metre footprint.
+    return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(wheel.z)&&
+        std::isfinite(pedestrian.z)&&x*x+y*y<1.0f&&std::fabs(wheel.z-pedestrian.z)<1.0f;
+}
+
 struct StorylandPlayTestRuntime;
 void storylandUpdateVehiclePedestrianImpacts(StorylandPlayTestRuntime& runtime,
     const StorylandNativeWorld& world, std::vector<StorylandNativeTrafficActor>& pedestrians,

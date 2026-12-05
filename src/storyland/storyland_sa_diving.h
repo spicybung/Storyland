@@ -21,6 +21,11 @@ struct StorylandSaDivingBank {
     bool load(const std::wstring& path,std::string& error) {
         available=false;entryDuration=0;strokeDuration=0;
         if(!animation.loadFromFile(path,error))return false;
+        return validate(error);
+    }
+
+    bool validate(std::string& error) {
+        available=false;entryDuration=0;strokeDuration=0;
         const std::array<const char*,6> names{
             "Swim_Breast","SWIM_crawl","Swim_Dive_Under","Swim_Glide","Swim_jumpout","Swim_Under"};
         for(const char* name:names) {
@@ -76,17 +81,19 @@ struct StorylandSaDivingBank {
 inline bool storylandSampleSaDivingPose(StorylandPlayTestAnimation& sampler,
     const StorylandModelFile& model,StorylandSaDivingBank& bank,
     const StorylandCharacterWaterState& water,std::vector<StorylandModelPoint>& points,
-    std::string& error,std::vector<std::array<float,16>>* frames=nullptr) {
+    std::string& error,std::vector<std::array<float,16>>* frames=nullptr,
+    StorylandAnimationTransition* transition=nullptr,float transitionTime=0.0f) {
     if(!bank.available||!water.diving) {
         error="SA diving motion is not active or its original animation bank is unavailable.";
         return false;
     }
     const bool entry=water.diveTime<bank.entryDuration;
     const char* clip=entry?"Swim_Dive_Under":water.diveStroke?"Swim_Under":"Swim_Glide";
-    const float time=entry?water.diveTime:water.diveAnimationTime;
+    const float time=entry?water.diveTime:water.diveStroke?water.diveAnimationTime:
+        std::max(0.0f,water.diveTime-bank.entryDuration);
     std::vector<std::array<float,16>> sampledFrames;
     if(!sampler.sampleExternalNamedClip(model,bank.animation,clip,time,!entry,points,error,
-        &sampledFrames,true))return false;
+        &sampledFrames,true,transition,transitionTime))return false;
     if(sampledFrames.size()!=model.armatureBones().size()||sampledFrames.empty()) {
         error="SA diving pose did not produce the complete native skeleton.";return false;
     }

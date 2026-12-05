@@ -2,6 +2,7 @@
 
 #include "src/graphics/storyland_ps2_environment.h"
 #include "src/graphics/storyland_ps2_environment_shader.h"
+#include "src/graphics/storyland_psp_environment_shader.h"
 #include <array>
 #include <cstring>
 #include <string>
@@ -10,7 +11,8 @@
 #define APIENTRY
 #endif
 
-class StorylandPs2EnvironmentGl {
+template<bool Psp>
+class StorylandConsoleEnvironmentGl {
 public:
     template<class GetProc>
     bool capture(const void* context, GetProc getProc,
@@ -19,19 +21,22 @@ public:
         if (!context || !storylandPs2EnvironmentImageValid(corona) || corona.bottomUp || corona.bgra ||
             corona.storageWidth || corona.storageHeight ||
             (corona.stride && corona.stride != size_t(corona.width) * 4) ||
-            (corona.width & (corona.width-1)) || (corona.height & (corona.height-1))) {
+            (corona.width & (corona.width-1)) || (corona.height & (corona.height-1)) ||
+            (Psp && (corona.width != 64 || corona.height != 64))) {
             error = "The GPU environment requires a packed original RGBA coronastar raster.";
             return false;
         }
         if (currentContext != context) {
             currentContext = context;
-            program = framebuffer = sourceTexture = coronaTexture = 0;
+            program = framebuffer = sourceTexture = coronaTexture = coordinateTexture = 0;
             width = height = coronaWidth = coronaHeight = 0;
             if (!load(getProc, error)) return false;
         }
         if (!program) { error = "The GPU environment shader is unavailable."; return false; }
         GLint viewport[4]{}, previousProgram=0, previousDraw=0, previousRead=0, previousActive=0;
-        GLint previousTextures[2]{}, previousUnpackBuffer=0;
+        constexpr unsigned textureUnits = Psp ? 3u : 2u;
+        constexpr int outputSize = Psp ? StorylandPspEnvironmentSize : StorylandPs2EnvironmentSize;
+        GLint previousTextures[textureUnits]{}, previousUnpackBuffer=0;
         glGetIntegerv(GL_VIEWPORT, viewport);
         if (viewport[2] <= 0 || viewport[3] <= 0 || viewport[2] > 16384 || viewport[3] > 16384) {
             error = "The GPU environment source viewport is invalid.";
@@ -41,7 +46,7 @@ public:
         glGetIntegerv(0x8CA6, &previousDraw);
         glGetIntegerv(0x8CAA, &previousRead);
         glGetIntegerv(0x84E0, &previousActive);
-        for (unsigned unit=0;unit<2;++unit) {
+        for (unsigned unit=0;unit<textureUnits;++unit) {
             activeTexture(0x84C0+unit);
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTextures[unit]);
         }
@@ -60,7 +65,7 @@ public:
             bindFramebuffer(0x8CA8, GLuint(previousRead));
             useProgram(GLuint(previousProgram));
             glPopAttrib();
-            for (unsigned unit=0;unit<2;++unit) {
+            for (unsigned unit=0;unit<textureUnits;++unit) {
                 activeTexture(0x84C0+unit);
                 glBindTexture(GL_TEXTURE_2D, GLuint(previousTextures[unit]));
             }
@@ -83,8 +88,24 @@ public:
             GL_RGBA, GL_UNSIGNED_BYTE, corona.pixels);
         if (!output) {
             glGenTextures(1, &output);
-            allocate(output, StorylandPs2EnvironmentSize, StorylandPs2EnvironmentSize, true);
+            allocate(output, outputSize, outputSize, true);
             glBindTexture(GL_TEXTURE_2D, coronaTexture);
+        }
+        StorylandPspEnvironmentCapturePlan pspPlan;
+        if constexpr (Psp) {
+            pspPlan = storylandPspEnvironmentPlan(heading);
+            StorylandPspEnvironmentCoordinatePixels coordinates{};
+            if (!storylandPspEnvironmentCoordinates(pspPlan, width, height, coordinates)) {
+                error = "The PSP environment strip coordinates are invalid.";
+                restore(); return false;
+            }
+            activeTexture(0x84C2);
+            if (!coordinateTexture) {
+                glGenTextures(1, &coordinateTexture);
+                allocate(coordinateTexture, 128, 19, false);
+            } else glBindTexture(GL_TEXTURE_2D, coordinateTexture);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 128, 19, GL_RGBA, GL_UNSIGNED_BYTE,
+                coordinates.data());
         }
         if (glGetError() != GL_NO_ERROR) {
             error = "GPU environment texture allocation or framebuffer copy failed.";
@@ -98,7 +119,7 @@ public:
             error = "The GPU environment framebuffer is incomplete.";
             restore(); return false;
         }
-        glViewport(0, 0, StorylandPs2EnvironmentSize, StorylandPs2EnvironmentSize);
+        glViewport(0, 0, outputSize, outputSize);
         glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
         glDisable(GL_ALPHA_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
         glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_SCISSOR_TEST);
@@ -111,19 +132,36 @@ public:
         uniform1i(getUniformLocation(program, "coronaTexture"), 1);
         uniform4f(getUniformLocation(program, "imageSizes"), float(width), float(height),
             float(coronaWidth), float(coronaHeight));
-        const auto plan = storylandPs2EnvironmentPlan(heading);
-        std::array<float,16> rectangles{}, dither{};
-        for (size_t index=0;index<plan.corona.size();++index) {
-            const auto& rect = plan.corona[index];
-            rectangles[index*4] = float(rect.left);
-            rectangles[index*4+1] = float(rect.top);
-            rectangles[index*4+2] = float(rect.right);
-            rectangles[index*4+3] = float(rect.bottom);
+        if constexpr (Psp) {
+            std::array<float, 19 * 4> rectangles{};
+            int frameStrips = 0;
+            for (size_t index = 0; index < pspPlan.count; ++index) {
+                const auto& strip = pspPlan.strips[index];
+                const auto& rect = strip.target;
+                rectangles[index * 4] = float(rect.left);
+                rectangles[index * 4 + 1] = float(rect.top);
+                rectangles[index * 4 + 2] = float(rect.right);
+                rectangles[index * 4 + 3] = float(rect.bottom);
+                if (!strip.corona) ++frameStrips;
+            }
+            uniform1i(getUniformLocation(program, "coordinateTexture"), 2);
+            uniform1i(getUniformLocation(program, "frameStripCount"), frameStrips);
+            uniform4fv(getUniformLocation(program, "stripRects"), 19, rectangles.data());
+        } else {
+            const auto plan = storylandPs2EnvironmentPlan(heading);
+            std::array<float,16> rectangles{}, dither{};
+            for (size_t index=0;index<plan.corona.size();++index) {
+                const auto& rect = plan.corona[index];
+                rectangles[index*4] = float(rect.left);
+                rectangles[index*4+1] = float(rect.top);
+                rectangles[index*4+2] = float(rect.right);
+                rectangles[index*4+3] = float(rect.bottom);
+            }
+            for (int y=0;y<4;++y) for (int x=0;x<4;++x)
+                dither[size_t(y)*4+x] = float(storylandPs2EnvironmentDither(state, x, y));
+            uniform4fv(getUniformLocation(program, "coronaRects"), 4, rectangles.data());
+            uniform4fv(getUniformLocation(program, "ditherRows"), 4, dither.data());
         }
-        for (int y=0;y<4;++y) for (int x=0;x<4;++x)
-            dither[size_t(y)*4+x] = float(storylandPs2EnvironmentDither(state, x, y));
-        uniform4fv(getUniformLocation(program, "coronaRects"), 4, rectangles.data());
-        uniform4fv(getUniformLocation(program, "ditherRows"), 4, dither.data());
         glBegin(GL_QUADS);
         glVertex2f(-1,-1); glVertex2f(1,-1); glVertex2f(1,1); glVertex2f(-1,1);
         glEnd();
@@ -140,15 +178,16 @@ public:
             if (framebuffer && deleteFramebuffers) deleteFramebuffers(1, &framebuffer);
             if (sourceTexture) glDeleteTextures(1, &sourceTexture);
             if (coronaTexture) glDeleteTextures(1, &coronaTexture);
+            if (coordinateTexture) glDeleteTextures(1, &coordinateTexture);
         }
         currentContext = nullptr;
-        program = framebuffer = sourceTexture = coronaTexture = 0;
+        program = framebuffer = sourceTexture = coronaTexture = coordinateTexture = 0;
         width = height = coronaWidth = coronaHeight = 0;
     }
 
 private:
     const void* currentContext = nullptr;
-    GLuint program=0, framebuffer=0, sourceTexture=0, coronaTexture=0;
+    GLuint program=0, framebuffer=0, sourceTexture=0, coronaTexture=0, coordinateTexture=0;
     int width=0, height=0, coronaWidth=0, coronaHeight=0;
     GLuint (APIENTRY* createShader)(GLenum)=nullptr;
     void (APIENTRY* shaderSource)(GLuint,GLsizei,const char* const*,const GLint*)=nullptr;
@@ -207,7 +246,8 @@ private:
 #undef STORYLAND_ENVIRONMENT_PROC
         const GLuint vertex=createShader(0x8B31), fragment=createShader(0x8B30);
         shaderSource(vertex,1,&StorylandPs2EnvironmentVertexGl,nullptr);
-        shaderSource(fragment,1,&StorylandPs2EnvironmentFragmentGl,nullptr);
+        const char* fragmentSource = Psp ? StorylandPspEnvironmentFragmentGl : StorylandPs2EnvironmentFragmentGl;
+        shaderSource(fragment,1,&fragmentSource,nullptr);
         compileShader(vertex); compileShader(fragment);
         GLint vertexValid=0, fragmentValid=0;
         getShaderiv(vertex,0x8B81,&vertexValid); getShaderiv(fragment,0x8B81,&fragmentValid);
@@ -231,12 +271,15 @@ private:
 
     void allocate(GLuint texture, int textureWidth, int textureHeight, bool output) {
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, output?GL_LINEAR:GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, output?GL_LINEAR:GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, output?GL_REPEAT:0x812F);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, output?GL_REPEAT:0x812F);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, output && !Psp ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, output && !Psp ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, output && !Psp ? GL_REPEAT : 0x812F);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, output && !Psp ? GL_REPEAT : 0x812F);
         glTexParameteri(GL_TEXTURE_2D, 0x813D, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, textureWidth, textureHeight, 0,
             GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     }
 };
+
+using StorylandPs2EnvironmentGl = StorylandConsoleEnvironmentGl<false>;
+using StorylandPspEnvironmentGl = StorylandConsoleEnvironmentGl<true>;

@@ -1,5 +1,5 @@
 #pragma once
-#include "src/re/reVCS/runtime/storyland_vcs_retail_quirks.h"
+#include "src/re/reVCS/runtime/RetailQuirks.h"
 #include <cstdint>
 
 enum class StorylandPassiveVehicleStatus : uint8_t {

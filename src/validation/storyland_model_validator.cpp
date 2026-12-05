@@ -207,6 +207,8 @@ void addIssue(StorylandModelIntegrityReport& report, StorylandModelIssueSeverity
     else report.warnings++;
 }
 
+#include "src/validation/storyland_manhunt_validator.inl"
+
 bool isSkinnedKind(StorylandModelKind kind) {
     return kind == StorylandModelKind::PedModel || kind == StorylandModelKind::CutsceneModel;
 }
@@ -308,8 +310,8 @@ void validatePs2PedRuntimePartMaterialLayout(StorylandModelIntegrityReport& repo
         }
         if (hasByteIdenticalDuplicateDescriptor) {
             addIssue(report, StorylandModelIssueSeverity::Fatal, size_t(geometryOffset) + 0x10u,
-                     "PS2 PED contains a synthetic one-material-slot-per-part layout with byte-identical duplicate descriptors. "
-                     "Retail Leeds PEDs reuse descriptor indices across parts; this matches the BLeeds 1.4.8 lockstep material regression and is unsafe for replacement until canonicalized.");
+                     "The PS2 character has duplicate material entries, with a separate copy for each model part. "
+                     "This matches a known BLeeds 1.4.8 export problem. Repair the duplicate materials before replacing the game model.");
         }
     }
 }
@@ -583,18 +585,34 @@ void validateContainerHeader(StorylandModelIntegrityReport& report,
         return;
     }
 
-    if (model.isMobileLcsDff() || model.isPspNativeDff()) {
+    if (model.isMobileLcsDff() || model.isPspNativeDff() || model.isDesktopRwDff() ||
+        readU32(bytes, 0u) == 0x10u || readU32(bytes, 0u) == 0x2Bu) {
         if (bytes.size() < 12u) {
             addIssue(report, StorylandModelIssueSeverity::Fatal, 0, "RenderWare DFF header is truncated.");
             return;
         }
-        const uint32_t type = readU32(bytes, 0u);
-        const uint32_t payloadSize = readU32(bytes, 4u);
-        if (type != 0x10u) {
-            addIssue(report, StorylandModelIssueSeverity::Fatal, 0, "DFF does not begin with a RenderWare Clump chunk.");
+        size_t clumpOffset = 0u;
+        while (clumpOffset <= bytes.size() - 12u && readU32(bytes, clumpOffset) == 0x2Bu) {
+            const uint32_t dictionarySize = readU32(bytes, clumpOffset + 4u);
+            if (uint64_t(clumpOffset) + 12ull + dictionarySize > bytes.size()) {
+                addIssue(report, StorylandModelIssueSeverity::Fatal, clumpOffset + 4u,
+                         "RenderWare UV animation dictionary extends beyond the file.");
+                return;
+            }
+            clumpOffset += 12u + size_t(dictionarySize);
         }
-        if (uint64_t(payloadSize) + 12ull > uint64_t(bytes.size())) {
-            addIssue(report, StorylandModelIssueSeverity::Fatal, 4u, "Top-level RenderWare chunk extends beyond the file.");
+        if (clumpOffset > bytes.size() - 12u) {
+            addIssue(report, StorylandModelIssueSeverity::Fatal, clumpOffset,
+                     "RenderWare DFF has no complete Clump header after its animation dictionary.");
+            return;
+        }
+        const uint32_t type = readU32(bytes, clumpOffset);
+        const uint32_t payloadSize = readU32(bytes, clumpOffset + 4u);
+        if (type != 0x10u) {
+            addIssue(report, StorylandModelIssueSeverity::Fatal, clumpOffset, "DFF does not contain the expected RenderWare Clump chunk.");
+        }
+        if (uint64_t(clumpOffset) + uint64_t(payloadSize) + 12ull > uint64_t(bytes.size())) {
+            addIssue(report, StorylandModelIssueSeverity::Fatal, clumpOffset + 4u, "Top-level RenderWare chunk extends beyond the file.");
         }
         return;
     }
@@ -618,8 +636,9 @@ void validateContainerHeader(StorylandModelIntegrityReport& report,
 
 std::string StorylandModelIntegrityReport::text() const {
     std::ostringstream out;
-    out << "Model diagnostics\r\n\r\n"
+    out << "Model check results\r\n\r\n"
         << "Target: " << label << "\r\n"
+        << "Native profile: " << (manhuntChecked ? manhuntProfile : storylandNativeModelTargetName(target)) << "\r\n"
         << "Bytes: " << byteSize << "\r\n"
         << "Vertices: " << vertices << "\r\n"
         << "Triangles: " << triangles << "\r\n"
@@ -636,8 +655,13 @@ std::string StorylandModelIntegrityReport::text() const {
         << ", suspicious " << suspiciousPointers << ")\r\n"
         << "Warnings: " << warnings << "\r\n"
         << "Errors: " << fatals << "\r\n\r\n"
-        << (safe() ? "RESULT: PASS" : "RESULT: FAIL") << "\r\n";
-    if (!issues.empty()) out << "\r\nDiagnostics\r\n";
+        << (fatals != 0u ? "RESULT: FAIL" : !complete() ? "RESULT: LIMITED" :
+            warnings != 0u ? "RESULT: PASS WITH WARNINGS" : "RESULT: PASS") << "\r\n";
+    if (manhuntChecked) out << "Manhunt clumps: " << manhuntClumps << "\r\nMesh objects: " << manhuntObjects << "\r\nDMA packets: " << manhuntPackets << "\r\n";
+    if (omittedIssues) out << "Additional diagnostics omitted: " << omittedIssues << "\r\n";
+    if (pspChecked) out << "\r\n" << psp.text(false);
+    if (lcsPs2Checked) out << "\r\n" << lcsPs2.text(false);
+    if (!issues.empty()) out << "\r\nDetails\r\n";
     for (const StorylandModelIntegrityIssue& issue : issues) {
         out << (issue.severity == StorylandModelIssueSeverity::Fatal ? "ERROR" : "WARNING")
             << " @ file+" << hexOffset(issue.offset) << " | " << issue.message << "\r\n";
@@ -648,7 +672,7 @@ std::string StorylandModelIntegrityReport::text() const {
 StorylandModelIntegrityReport storylandValidateModelIntegrity(
     const StorylandModelFile& model,
     const std::vector<uint8_t>& bytes,
-    const std::string& label
+    const std::string& label, StorylandNativeModelTarget target
 ) {
     StorylandModelIntegrityReport report;
     report.label = label;
@@ -657,12 +681,137 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
     report.triangles = model.previewTriangles().size();
     report.bones = model.armatureBones().size();
 
-    validateContainerHeader(report, model, bytes);
+    if (bytes.size() >= 4 && (std::memcmp(bytes.data(), "PMLC", 4) == 0 || std::memcmp(bytes.data(), "DLRW", 4) == 0)) {
+        StorylandManhuntSourceCheck(report, bytes).run();
+        if (!model.isManhuntModel() || model.previewPoints().empty() || model.previewTriangles().empty()) {
+            report.limitedPreview = true;
+            addIssue(report, StorylandModelIssueSeverity::Warning, 0, "Manhunt preview is incomplete or unavailable.");
+        } else if (report.vertices != model.previewPoints().size() && report.vertices != 0) {
+            report.limitedPreview = true;
+            addIssue(report, StorylandModelIssueSeverity::Warning, 0, "Stored and preview vertex counts differ; some model geometry was not previewed.");
+        }
+        if (report.manhuntPcSkin) {
+            report.limitedPreview = true;
+            addIssue(report, StorylandModelIssueSeverity::Warning, 0, "PC skin buffers checked; PC animated bind-pose preview is not verified.");
+        }
+        return report;
+    }
+    const bool nativeMdl = isLeedsMdl(bytes);
+    const auto detected = storylandDetectNativeModelTarget(bytes);
+    report.target = target == StorylandNativeModelTarget::Auto ? detected : target;
+    const bool pspEvidence = nativeMdl && storylandModelUsesPspMdl(bytes);
+    const bool pspMdl = nativeMdl && (storylandNativeModelTargetIsPsp(report.target) ||
+        (report.target == StorylandNativeModelTarget::Auto && pspEvidence));
+    const auto copyNativeIssues = [&](const StorylandPspDmaReport& native) {
+        report.warnings += native.warnings;
+        report.fatals += native.fatals;
+        report.relocationFields = report.declaredRelocationFields = native.relocationFields;
+        report.declaredRelocationTableDwords = native.relocationFields;
+        report.missingRequiredRelocations = native.missingRelocations;
+        report.fileLocalPointers = native.localPointers;
+        report.runtimePointers = native.runtimeBacklinks;
+        for (const auto& issue : native.issues) {
+            if (issue.severity == StorylandDmaIssueSeverity::Info) continue;
+            report.issues.push_back({issue.severity == StorylandDmaIssueSeverity::Fatal
+                ? StorylandModelIssueSeverity::Fatal : StorylandModelIssueSeverity::Warning,
+                issue.offset, issue.message});
+        }
+    };
+    const auto previewLimited = [&](const std::string& message) {
+        report.limitedPreview = true;
+        addIssue(report, StorylandModelIssueSeverity::Warning, 0, message);
+    };
+    const auto checkBindPreview = [&](bool lcsNative) {
+        const auto& error = model.pspBindPoseError();
+        if (error.empty()) return;
+        if (lcsNative && (error.find("could not be read") != std::string::npos ||
+            error.find("missing or invalid") != std::string::npos ||
+            error.find("incomplete or invalid") != std::string::npos))
+            previewLimited("Preview bind-pose check incomplete: " + error);
+        else addIssue(report, StorylandModelIssueSeverity::Fatal, 0, error);
+    };
+    if (nativeMdl && storylandNativeModelTargetIsPs2(report.target) && pspEvidence) {
+        addIssue(report, StorylandModelIssueSeverity::Fatal, 0, "A native PSP model cannot be used in a PS2 archive.");
+        return report;
+    }
+    if (nativeMdl && ((report.target == StorylandNativeModelTarget::LcsPs2 && detected == StorylandNativeModelTarget::VcsPs2) ||
+        (report.target == StorylandNativeModelTarget::VcsPs2 && detected == StorylandNativeModelTarget::LcsPs2))) {
+        addIssue(report, StorylandModelIssueSeverity::Fatal, 0, "Native Atomic layout belongs to the other Stories game.");
+        return report;
+    }
+    if (nativeMdl && report.target == StorylandNativeModelTarget::LcsPs2) {
+        report.lcsPs2Checked = true;
+        report.lcsPs2 = storylandValidateLcsPs2Source(model, bytes, label);
+        copyNativeIssues(report.lcsPs2);
+    }
+    if (pspMdl || model.isPspNativeDff()) {
+        report.pspChecked = true;
+        report.psp = storylandValidatePspDmaGe(model, bytes, label, report.target);
+        report.target = report.psp.target;
+        copyNativeIssues(report.psp);
+        report.rootBones = report.psp.rootFrames;
+        report.weightedVertices = report.psp.weightedVertices;
+        report.skinInfluences = report.psp.skinInfluences;
+        if (pspMdl) {
+            report.vertices = size_t(report.psp.sourceVertices);
+            report.triangles = size_t(report.psp.sourceTriangles);
+            report.bones = report.psp.boneEntries;
+        }
+        // PSP source records are authoritative, but a matching preview must
+        // preserve every positive source influence and resolve its hierarchy node.
+        if (pspMdl) {
+            for(const auto& line:model.lines()) if(line.text.rfind("Native PED warning:",0)==0)
+                addIssue(report,StorylandModelIssueSeverity::Warning,0,line.text);
+            const bool lcsPsp = report.target == StorylandNativeModelTarget::LcsPsp;
+            const bool incompleteCutBinding = report.psp.modelFamily == "ClumpModel (CUT)" &&
+                report.psp.hierarchies > 1u && report.psp.hierarchy.unsupported != 0u && report.psp.fatals == 0u;
+            const auto skinPreviewIssue = [&](const std::string& message) {
+                if (incompleteCutBinding) previewLimited("Multi-hierarchy CUT preview: " + message);
+                else addIssue(report, StorylandModelIssueSeverity::Fatal, 0, message);
+            };
+            if (incompleteCutBinding && !model.pspBindPoseError().empty())
+                previewLimited("Multi-hierarchy CUT bind-pose preview: " + model.pspBindPoseError());
+            else checkBindPreview(lcsPsp);
+            if (report.psp.sourceVertices != 0u && (model.previewPoints().empty() || model.previewTriangles().empty()))
+                previewLimited("Native vertex data was checked, but Storyland could not decode a complete preview mesh.");
+            const auto& previewSkin = model.previewSkinWeights();
+            uint64_t previewInfluences = 0u;
+            uint64_t unresolvedInfluences = 0u;
+            uint64_t wrongMatrixOrdinals = 0u;
+            for (const auto& row : previewSkin) {
+                for (uint32_t slot = 0u; slot < std::min(row.influenceCount, StorylandModelSkinWeights::MaxInfluences); ++slot) {
+                    const auto& influence = row.influences[slot];
+                    if (influence.weight <= 0.0f) continue;
+                    ++previewInfluences;
+                    if (influence.boneIndex >= model.armatureBones().size()) ++unresolvedInfluences;
+                    else if (model.hasNativePspSkinPalette() &&
+                             model.armatureBones()[influence.boneIndex].retailHierarchyOrdinal != influence.rawMatrixIndex)
+                        ++wrongMatrixOrdinals;
+                }
+            }
+            if (unresolvedInfluences != 0u)
+                skinPreviewIssue(std::to_string(unresolvedInfluences) + " preview skin influences have no unique hierarchy node.");
+            if (wrongMatrixOrdinals != 0u)
+                skinPreviewIssue(std::to_string(wrongMatrixOrdinals) + " PSP preview influences resolve to the wrong matrix ordinal.");
+            if (previewSkin.size() == report.psp.sourceVertices && previewInfluences != report.psp.skinInfluences)
+                skinPreviewIssue("PSP preview influence count differs from the native vertex stream.");
+            else if (report.psp.skinInfluences != 0u && previewInfluences == 0u)
+                previewLimited("The stored skin was checked, but no positive preview skin influences were decoded.");
+            return report;
+        }
+    }
+
+    checkBindPreview(report.lcsPs2Checked);
+    if(!pspMdl) for(const auto& line:model.lines()) if(line.text.rfind("Native PED warning:",0)==0)
+        addIssue(report,StorylandModelIssueSeverity::Warning,0,line.text);
+    if (!report.lcsPs2Checked) validateContainerHeader(report, model, bytes);
 
     if (report.vertices == 0 || report.triangles == 0) {
         if (model.isMobileLcsDff() || model.isPspNativeDff()) {
             addIssue(report, StorylandModelIssueSeverity::Warning, 0,
-                     "No complete renderable geometry was decoded. Frame-only DFF clumps are valid; otherwise the geometry is missing or unsupported.");
+                     "No complete mesh could be read. This is valid for a DFF that contains only object positions; otherwise its mesh is missing or uses an unsupported format.");
+        } else if (report.lcsPs2Checked) {
+            previewLimited("Stored PS2 model parts were inspected, but no complete preview mesh was decoded.");
         } else {
             addIssue(report, StorylandModelIssueSeverity::Fatal, 0,
                      "No complete renderable geometry was decoded.");
@@ -703,7 +852,7 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
     }
     if (maxAbsCoordinate > 1000000.0f) {
         addIssue(report, StorylandModelIssueSeverity::Warning, 0,
-                 "Geometry contains extremely large coordinates; check relocation data and vertex scale.");
+                 "The mesh has extremely large coordinates. Check the model's scale and memory links.");
     }
 
     size_t badUvs = 0;
@@ -720,9 +869,11 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
                  std::to_string(extremeUvs) + " texture coordinates are unusually far outside the normal tiled range.");
     }
 
-    validateLeedsRelocations(report, bytes);
-    validateRequiredLeedsRelocations(report, model, bytes);
-    validatePs2PedRuntimePartMaterialLayout(report, model, bytes);
+    if (!report.lcsPs2Checked) {
+        validateLeedsRelocations(report, bytes);
+        validateRequiredLeedsRelocations(report, model, bytes);
+        validatePs2PedRuntimePartMaterialLayout(report, model, bytes);
+    }
 
     const auto& bones = model.armatureBones();
     for (const StorylandModelBone& bone : bones) {
@@ -762,11 +913,15 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
     }
 
     if (!isSkinnedKind(model.modelKind())) return report;
+    // CUT models can mix rigid Atomics and skinned Atomics. Use the stored
+    // skin records, not the clump's name, to determine the expected coverage.
+    const bool lcsCut = report.lcsPs2Checked && report.lcsPs2.modelFamily == "ClumpModel (CUT)";
+    if (lcsCut && report.lcsPs2.inverseBindMatrices == 0u) return report;
 
     if (bones.empty()) {
-        addIssue(report, StorylandModelIssueSeverity::Fatal, 0,
-                 "Skinned model has no decoded skeleton.");
-    } else if (!model.isPmlcMdl() && report.rootBones != 1u) {
+        if (report.lcsPs2Checked) previewLimited("Stored skin checked, but no preview skeleton was decoded.");
+        else addIssue(report, StorylandModelIssueSeverity::Fatal, 0, "Skinned model has no decoded skeleton.");
+    } else if (!model.isPmlcMdl() && !lcsCut && report.rootBones != 1u) {
         addIssue(report, StorylandModelIssueSeverity::Fatal, 0,
                  "Skinned hierarchy should have one root; " + std::to_string(report.rootBones) + " were decoded.");
     } else if (model.isPmlcMdl() && report.rootBones == 0u) {
@@ -775,7 +930,7 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
     }
 
     const auto& skin = model.previewSkinWeights();
-    if (!model.isPmlcMdl() && skin.size() != report.vertices) {
+    if (!model.isPmlcMdl() && !lcsCut && skin.size() != report.vertices) {
         addIssue(report, StorylandModelIssueSeverity::Fatal, 0,
                  "Skin row count does not match the vertex count (" +
                  std::to_string(skin.size()) + " vs " + std::to_string(report.vertices) + ").");
@@ -788,7 +943,7 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
         const StorylandModelSkinWeights& weights = skin[vertex];
         bool weighted = false;
         float sum = 0.0f;
-        const uint32_t count = std::min<uint32_t>(weights.influenceCount, 4u);
+        const uint32_t count = std::min<uint32_t>(weights.influenceCount, StorylandModelSkinWeights::MaxInfluences);
         for (uint32_t influence = 0; influence < count; ++influence) {
             const StorylandModelSkinInfluence& item = weights.influences[influence];
             if (!std::isfinite(item.weight) || item.weight <= 0.00001f) continue;
@@ -812,7 +967,9 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
                  std::to_string(badWeightSums) + " vertices have skin weights that do not sum close to 1.0.");
     }
 
-    if (!model.isPmlcMdl() && report.vertices != 0) {
+    if (lcsCut && report.weightedVertices == 0u)
+        previewLimited("Stored CUT skin was checked, but its preview skin weights could not be decoded.");
+    if (!model.isPmlcMdl() && !lcsCut && report.vertices != 0) {
         const double coverage = double(report.weightedVertices) / double(report.vertices);
         if (coverage < 0.95) {
             addIssue(report, StorylandModelIssueSeverity::Fatal, 0,
@@ -831,6 +988,34 @@ StorylandModelIntegrityReport storylandValidateModelIntegrity(
     return report;
 }
 
+
+StorylandDmaTlbReport storylandValidateModelPs2Graphics(
+    const StorylandModelIntegrityReport& modelReport,
+    const std::vector<uint8_t>& bytes, const std::string& label
+) {
+    if (!modelReport.lcsPs2Checked) return storylandValidatePs2DmaTlb(bytes, label);
+    StorylandPs2ValidationOptions options;
+    options.dmaRegions = modelReport.lcsPs2.ps2DmaRegions;
+    const auto roots = options.dmaRegions.size();
+    std::sort(options.dmaRegions.begin(), options.dmaRegions.end(), [](const auto& left, const auto& right) {
+        return left.start < right.start || (left.start == right.start && left.end < right.end);
+    });
+    options.dmaRegions.erase(std::unique(options.dmaRegions.begin(), options.dmaRegions.end(), [](const auto& left, const auto& right) {
+        return left.start == right.start && left.end == right.end;
+    }), options.dmaRegions.end());
+    if (options.dmaRegions.empty()) {
+        StorylandDmaTlbReport report;
+        report.label = label;
+        report.byteSize = bytes.size();
+        report.incompleteStages = 1u;
+        report.issues.push_back({StorylandDmaIssueSeverity::Info, 0u, 0u,
+            "No valid DMA regions were established by the native model graph.", "DMA/layout"});
+        return report;
+    }
+    auto report = storylandExecutePs2DmaTlb(bytes, label, options).report;
+    report.declaredDmaRoots = uint32_t(roots);
+    return report;
+}
 
 bool storylandRepairLeedsPedDuplicateMaterialSlots(
     std::vector<uint8_t>& bytes,
@@ -919,7 +1104,7 @@ bool storylandRepairLeedsPedDuplicateMaterialSlots(
 
     if (uniquePointers.size() == descriptorPointers.size()) return true;
     if (uniquePointers.empty() || uniquePointers.size() > 0xFFFFu) {
-        detail = "PED duplicate material slots could not be canonicalized safely.";
+        detail = "The duplicate character materials could not be repaired safely.";
         return false;
     }
 
@@ -934,10 +1119,10 @@ bool storylandRepairLeedsPedDuplicateMaterialSlots(
 
     removedDescriptorSlots = uint32_t(descriptorPointers.size() - uniquePointers.size());
     std::ostringstream out;
-    out << "Canonicalized PS2 PED material mapping: " << descriptorPointers.size()
-        << " synthetic one-per-part descriptor slots -> " << uniquePointers.size()
-        << " unique descriptor slots; runtime part tex_id values were remapped to reuse byte-identical descriptors. "
-        << "No geometry, DMA payload, texture names, or file offsets were moved.";
+    out << "Repaired PS2 character materials: " << descriptorPointers.size()
+        << " duplicate material entries -> " << uniquePointers.size()
+        << " distinct materials. Model parts now share matching materials. "
+        << "Mesh data, graphics commands, texture names and file positions are unchanged.";
     detail = out.str();
     return true;
 }
@@ -961,7 +1146,7 @@ bool storylandRepairVcsRetailPlayerHAnimIds(
 
     const uint64_t logicalSize = leedsLogicalSize(bytes);
     if (logicalSize < 0x200u) {
-        detail = "The selected VCS plr.mdl replacement is too small to contain the retail PED hierarchy.";
+        detail = "The selected VCS plr.mdl is too small to contain the required character bones.";
         return false;
     }
 
@@ -995,7 +1180,7 @@ bool storylandRepairVcsRetailPlayerHAnimIds(
     const uint32_t entriesOffset = readU32(bytes, size_t(hierarchyOffset) + 0x30u);
     const uint32_t anchorFrame = readU32(bytes, size_t(hierarchyOffset) + 0x34u);
     if (hierarchyCount != 25u) {
-        detail = "The base VCS plr.mdl must contain the retail 25-node PED hierarchy.";
+        detail = "The base VCS plr.mdl must contain the original 25-part character skeleton.";
         return false;
     }
     if (entriesOffset < 0x20u || uint64_t(entriesOffset) + 25ull * 8ull > logicalSize) {
@@ -1058,7 +1243,7 @@ bool storylandRepairVcsRetailPlayerHAnimIds(
         canonicalTypes = canonicalTypes && currentTypesByNode[i] == kRetailTypes[i];
     }
     if (!canonicalIds && !knownBadIds) {
-        detail = "The selected plr.mdl does not match either the retail VCS HAnim identity sequence or the known BLeeds permuted sequence; Storyland will not guess a bone-ID conversion.";
+        detail = "The selected plr.mdl has an unrecognized bone order. Storyland cannot repair its bone IDs safely.";
         return false;
     }
 
@@ -1095,7 +1280,7 @@ bool storylandRepairVcsRetailPlayerHAnimIds(
         return true;
     };
     if (!walkFrame(anchorFrame) || frames.size() != 25u) {
-        detail = "The VCS player frame tree is not the expected acyclic 25-node retail hierarchy.";
+        detail = "The VCS player skeleton must have 25 linked parts with no circular links.";
         return false;
     }
 
@@ -1110,10 +1295,10 @@ bool storylandRepairVcsRetailPlayerHAnimIds(
 
     if (repairedHierarchyRows != 0u || repairedFrameIds != 0u) {
         std::ostringstream out;
-        out << "Restored retail VCS player HAnim identity mapping: "
+        out << "Restored original VCS player bone IDs: "
             << repairedHierarchyRows << " hierarchy row" << (repairedHierarchyRows == 1u ? "" : "s")
             << " and " << repairedFrameIds << " RslNode bone ID" << (repairedFrameIds == 1u ? "" : "s")
-            << " corrected. Geometry, skin weights, DMA/VIF data, materials and file offsets were not changed.";
+            << " corrected. Mesh data, bone weights, graphics commands, materials and file positions are unchanged.";
         detail = out.str();
     }
     return true;
@@ -1153,7 +1338,7 @@ bool storylandRepairLeedsRelocationCount(
         }
         out << ")";
     }
-    out << "; no relocation rows or payload bytes were invented.";
+    out << "; the existing file data was preserved.";
     detail = out.str();
     return true;
 }

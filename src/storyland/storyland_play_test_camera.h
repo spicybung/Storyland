@@ -2,9 +2,20 @@
 #include "src/storyland/storyland_play_test.h"
 #include "src/leeds/leeds_native_world.h"
 #include "src/storyland/storyland_native_body.h"
+#include "src/storyland/storyland_idle_camera.h"
 
 struct StorylandMissionEnvironment;
 struct StorylandRuntimeVehicle;
+struct StorylandPlayTestRuntime;
+
+struct StorylandIdleCameraState {
+    StorylandIdleCamera::State controller;
+    bool viewCaptured = false;
+    bool followPed = false;
+    float yaw = 0.0f, pitch = 0.0f, fieldOfView = 70.0f, distance = 3.5f;
+    float safeDistance = 3.5f;
+    StorylandNativePoint eyeOffset{}, targetOffset{}, stringEyeOffset{};
+};
 
 struct StorylandSpeedCamera {
     StorylandNativePoint shake{};
@@ -34,6 +45,7 @@ struct StorylandVehicleCameraState {
 };
 
 struct StorylandStoriesCamera {
+    StorylandIdleCameraState idle;
     bool initialized = false, refocusing = false;
     float yaw = 0, pitch = 0, distance = 3.5f,requestedDistance=3.5f;
     unsigned vehicleView=1;
@@ -117,6 +129,12 @@ bool storylandUpdateVehicleCamera(StorylandStoriesCamera& camera,
 
 void storylandResetStoriesCamera(StorylandStoriesCamera& camera,
     const StorylandNativePoint& player, float heading);
+void storylandCancelIdleCamera(StorylandStoriesCamera& camera, const StorylandNativePoint& player);
+bool storylandUpdateIdleCamera(StorylandStoriesCamera& camera,
+    const StorylandPlayTestRuntime& runtime, const StorylandMissionEnvironment& environment,
+    const StorylandNativePoint& player, float heading, const StorylandPlayTestInput& movement,
+    const StorylandPlayTestCameraInput& look, bool actionInput, bool interfaceAvailable,
+    float seconds, const StorylandNativeWorld& world);
 bool storylandResetStoriesCameraForTransition(StorylandStoriesCamera& camera,
     const StorylandNativePoint& player, float heading, bool preserveAim);
 void storylandUpdateStoriesCamera(StorylandStoriesCamera& camera,
@@ -130,6 +148,9 @@ float storylandStoriesCameraVisibility(const StorylandNativeWorld& world,
 
 float storylandTraceNativeSegment(const StorylandNativeWorld& world,
     const StorylandNativePoint& start,const StorylandNativePoint& end);
+float storylandTraceNativeModelSegment(const StorylandNativeCollisionModel& model,
+    const std::array<float,16>& matrix, const StorylandNativePoint& start,
+    const StorylandNativePoint& end, bool psp=false);
 // Keep invisible collision barriers; callers must resolve visible script-object hits separately.
 float storylandTraceNativeSegmentWithoutVisibleScriptObjects(const StorylandNativeWorld& world,
     const StorylandNativePoint& start,const StorylandNativePoint& end);
@@ -145,6 +166,8 @@ float storylandTraceNativeVehicleGround(const StorylandNativeWorld& world,const 
     const StorylandNativePoint& end,uint8_t& surface,StorylandNativePoint* normal=nullptr);
 float storylandTraceNativeMapGround(const StorylandNativeWorld& world,const StorylandNativePoint& start,
     const StorylandNativePoint& end);
+float storylandTraceNativeMapGroundExcluding(const StorylandNativeWorld& world,const StorylandNativePoint& start,
+    const StorylandNativePoint& end,uint32_t poolHeader,uint32_t poolIndex);
 float storylandTraceNativeTrafficSurface(const StorylandNativeWorld& world,const StorylandNativePoint& start,
     const StorylandNativePoint& end,uint8_t& surface,StorylandNativePoint& normal);
 float storylandTraceNativeBuildings(const StorylandNativeWorld& world,const StorylandNativePoint& start,

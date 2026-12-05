@@ -21,6 +21,7 @@ inline bool storylandSampleScriptVehicleAnimation(StorylandPlayTestAnimation& an
     if(sample.phase==StorylandVehiclePhase::Approach||sample.phase==StorylandVehiclePhase::Done)return false;
     StorylandVehicleAnimationOptions options;
     if(definition)options=animation.vehicleAnimationOptions(*definition);
+    if(task.quickJack)options.variant=StorylandVehicleEntryVariant::QuickJack;
     options.passenger=task.seat>=0;options.low=task.low;options.rightHandSide=task.rightHandSide;
     options.rearDoor=task.seat>=1;
     options.boat=task.boat;options.rootMotion=true;options.seatRelative=true;
@@ -73,6 +74,7 @@ inline bool storylandVerifyScriptVehicleTaskAnimations(StorylandPlayTestAnimatio
     const auto action=task.exiting?StorylandVehicleAction::Exit:
         task.hijacking?StorylandVehicleAction::Hijack:StorylandVehicleAction::Enter;
     auto options=animation.vehicleAnimationOptions(definition);
+    if(task.quickJack)options.variant=StorylandVehicleEntryVariant::QuickJack;
     options.passenger=task.seat>=0;
     options.rightHandSide=task.rightHandSide;
     options.low=task.low;

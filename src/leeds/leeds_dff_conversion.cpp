@@ -1,4 +1,5 @@
 #include "src/leeds/leeds_dff_conversion.h"
+#include "src/storyland/storyland_renderware.h"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +13,6 @@
 
 namespace {
 
-constexpr uint32_t RwSanAndreas = 0x1803FFFFu;
 constexpr uint32_t RwMobileLcs = 0x00000310u;
 constexpr uint32_t RwMobileGeometry = 0x0000F00Du;
 constexpr uint32_t RwStruct = 1u;
@@ -32,6 +32,8 @@ constexpr uint32_t RwUVAnimationDictionary = 0x2Bu;
 constexpr uint32_t RwAnimation = 0x1Bu;
 constexpr uint32_t RwSkin = 0x116u;
 constexpr uint32_t RwMatFx = 0x120u;
+constexpr uint32_t RwRightToRender = 0x1Fu;
+constexpr uint32_t RwBinMesh = 0x50Eu;
 constexpr uint32_t RwFrameName = 0x0253F2FEu;
 constexpr float NativePositionScale = 0.00003051820313464149f;
 
@@ -52,6 +54,9 @@ struct Buffer {
     }
     void bytes(const std::vector<uint8_t>& value) {
         data.insert(data.end(), value.begin(), value.end());
+    }
+    void bytes(const std::vector<uint8_t>& value, size_t offset, size_t count) {
+        data.insert(data.end(), value.begin() + offset, value.begin() + offset + count);
     }
     void zeros(size_t count) { data.insert(data.end(), count, 0u); }
     void align(size_t size) { zeros((size - (data.size() % size)) % size); }
@@ -274,9 +279,11 @@ Buffer materialList(const StorylandDffExportMesh& mesh, uint32_t stamp,
         const std::string& name = mesh.textureNames[index];
         const bool hasTexture = !name.empty() && name[0] != '<';
         structure.u32(hasTexture ? 1u : 0u);
-        structure.f32(1.0f);
-        structure.f32(1.0f);
-        structure.f32(1.0f);
+        if (storylandRwVersion(stamp) > 0x30400u) {
+            structure.f32(1.0f);
+            structure.f32(1.0f);
+            structure.f32(1.0f);
+        }
         material.chunk(RwStruct, stamp, structure);
         if (hasTexture) material.chunk(RwTexture, stamp, textureChunk(name, stamp));
         Buffer extensions;
@@ -311,6 +318,11 @@ Buffer materialList(const StorylandDffExportMesh& mesh, uint32_t stamp,
                 content.bytes(names.data);
                 reference.chunk(RwStruct, stamp, content);
                 extensions.chunk(RwUVAnimation, stamp, reference);
+                Buffer effect;
+                effect.u32(5u);
+                effect.u32(5u);
+                effect.u32(0u);
+                extensions.chunk(RwMatFx, stamp, effect);
             }
         }
         material.chunk(RwExtension, stamp, extensions);
@@ -348,7 +360,8 @@ void calculateNormals(StorylandDffExportMesh& mesh) {
 
 Buffer skinPlugin(const StorylandDffExportScene& scene,
                   const StorylandDffExportMesh& mesh,
-                  const std::vector<FrameMatrix>& frameWorld) {
+                  const std::vector<FrameMatrix>& frameWorld,
+                  uint32_t version) {
     Buffer output;
     const size_t count = scene.skinToFrame.size();
     std::set<uint32_t> used;
@@ -359,10 +372,11 @@ Buffer skinPlugin(const StorylandDffExportScene& scene,
             if (weights.influences[index].weight > 0) used.insert(weights.influences[index].boneIndex);
     }
     output.byte(uint8_t(count));
-    output.byte(uint8_t(used.size()));
-    output.byte(maximum);
+    const bool legacy = version < 0x34000u;
+    output.byte(legacy ? 0u : uint8_t(used.size()));
+    output.byte(legacy ? 0u : maximum);
     output.byte(0);
-    for (uint32_t index : used) output.byte(uint8_t(index));
+    if (!legacy) for (uint32_t index : used) output.byte(uint8_t(index));
 
     for (const auto& weights : mesh.weights) {
         for (uint32_t index = 0; index < 4; ++index)
@@ -372,18 +386,39 @@ Buffer skinPlugin(const StorylandDffExportScene& scene,
         for (uint32_t index = 0; index < 4; ++index)
             output.f32(index < weights.influenceCount ? weights.influences[index].weight : 0.0f);
     }
-    for (uint32_t frameIndex : scene.skinToFrame)
+    for (uint32_t frameIndex : scene.skinToFrame) {
+        if (legacy) output.u32(0xDEADDEADu);
         writeMatrix(output, invertRigid(frameWorld[frameIndex]));
-    output.zeros(12);
+    }
+    if (!legacy) output.zeros(12);
+    return output;
+}
+
+Buffer binMeshPlugin(const StorylandDffExportMesh& mesh) {
+    std::map<uint32_t, std::vector<uint32_t>> splits;
+    for (const auto& face : mesh.faces) {
+        auto& indices = splits[face.material];
+        indices.insert(indices.end(), std::begin(face.indices), std::end(face.indices));
+    }
+    Buffer output;
+    output.u32(0u);
+    output.u32(uint32_t(splits.size()));
+    output.u32(uint32_t(mesh.faces.size() * 3u));
+    for (const auto& split : splits) {
+        output.u32(uint32_t(split.second.size()));
+        output.u32(split.first);
+        for (uint32_t index : split.second) output.u32(index);
+    }
     return output;
 }
 
 Buffer standardGeometry(const StorylandDffExportScene& scene,
                         StorylandDffExportMesh mesh,
                         const std::vector<FrameMatrix>& frameWorld,
-                        const std::vector<std::array<std::string, 2>>& trackNames) {
+                        const std::vector<std::array<std::string, 2>>& trackNames,
+                        uint32_t stamp) {
     calculateNormals(mesh);
-    const uint32_t stamp = RwSanAndreas;
+    const uint32_t version = storylandRwVersion(stamp);
     Buffer geometry;
     Buffer structure;
     bool hasColors = false;
@@ -391,12 +426,17 @@ Buffer standardGeometry(const StorylandDffExportScene& scene,
     for (const auto& color : mesh.colors) if (color.valid) hasColors = true;
     for (const auto& uv : mesh.texcoords) if (uv.hasSecondary) secondUV = true;
     const uint32_t flags = 0x02u | (secondUV ? 0x80u : 0x04u) |
-        (hasColors ? 0x08u : 0u) | 0x10u | 0x20u |
+        (hasColors ? 0x08u : 0u) | 0x10u | 0x20u | 0x40u |
         uint32_t(secondUV ? 2u : 1u) << 16u;
     structure.u32(flags);
     structure.u32(uint32_t(mesh.faces.size()));
     structure.u32(uint32_t(mesh.vertices.size()));
     structure.u32(1u);
+    if (version < 0x34000u) {
+        structure.f32(1.0f);
+        structure.f32(1.0f);
+        structure.f32(1.0f);
+    }
     if (hasColors) {
         for (const auto& color : mesh.colors) {
             structure.byte(color.valid ? color.red : 255);
@@ -446,7 +486,8 @@ Buffer standardGeometry(const StorylandDffExportScene& scene,
     geometry.chunk(RwStruct, stamp, structure);
     geometry.chunk(RwMaterialList, stamp, materialList(mesh, stamp, trackNames));
     Buffer extensions;
-    if (mesh.skinned) extensions.chunk(RwSkin, stamp, skinPlugin(scene, mesh, frameWorld));
+    extensions.chunk(RwBinMesh, stamp, binMeshPlugin(mesh));
+    if (mesh.skinned) extensions.chunk(RwSkin, stamp, skinPlugin(scene, mesh, frameWorld, version));
     geometry.chunk(RwExtension, stamp, extensions);
     return geometry;
 }
@@ -457,9 +498,22 @@ bool validateScene(const StorylandDffExportScene& scene,
         error = "The model has no complete frame/atomic hierarchy.";
         return false;
     }
+    for (const auto& frame : scene.frames) {
+        for (float value : frame.matrix) {
+            if (!finite(value)) {
+                error = "A frame contains invalid or oversized transform values.";
+                return false;
+            }
+        }
+    }
     if (scene.hasSkeleton &&
         (scene.skinToFrame.empty() || scene.skinToFrame.size() > (target == StorylandDffTarget::MobileLcs ? 64u : 255u))) {
         error = "The bone palette exceeds the target DFF limit.";
+        return false;
+    }
+    if (scene.hasSkeleton && (scene.skeletonRoot >= scene.frames.size() ||
+        scene.skinToFrame.front() != scene.skeletonRoot)) {
+        error = "The skin palette must begin at a valid HAnim skeleton root.";
         return false;
     }
     for (uint32_t frameIndex : scene.skinToFrame) {
@@ -493,7 +547,7 @@ bool validateScene(const StorylandDffExportScene& scene,
                 if (mesh.skinned && mesh.colors[index].valid &&
                     (mesh.colors[index].red != 255u || mesh.colors[index].green != 255u ||
                      mesh.colors[index].blue != 255u || mesh.colors[index].alpha != 255u)) {
-                    error = "Mobile LCS skinned geometry has nonwhite vertex colors not encoded by its native skin packet.";
+                    error = "This Mobile LCS character has vertex colors that its model format cannot save.";
                     return false;
                 }
             }
@@ -507,7 +561,7 @@ bool validateScene(const StorylandDffExportScene& scene,
             if (mesh.skinned) {
                 const auto& weight = mesh.weights[index];
                 if (!weight.valid || weight.influenceCount == 0 || weight.influenceCount > 4) {
-                    error = "A pedestrian vertex lacks valid native skin weights.";
+                    error = "A character vertex has missing or invalid bone weights.";
                     return false;
                 }
                 float total = 0;
@@ -627,7 +681,7 @@ bool nativeGeometry(const StorylandDffExportMesh& input,
     StorylandDffExportMesh mesh = input;
     calculateNormals(mesh);
     if (mesh.faces.size() > 1200u) {
-        error = "Mobile LCS native geometry exceeds 1200 material parts per atomic.";
+        error = "The Mobile LCS model has more than 1200 material groups in one part.";
         return false;
     }
     if (mesh.skinned) {
@@ -676,7 +730,7 @@ bool nativeGeometry(const StorylandDffExportMesh& input,
                 magnitude = std::max(magnitude, std::fabs(value));
             }
             if (positive && negative) {
-                error = "Mobile LCS native UVs cross the signed-texture boundary in one triangle.";
+                error = "A triangle has texture coordinates outside the range supported by Mobile LCS.";
                 return false;
             }
             uvScale[axis] = (negative ? -1.0f : 1.0f) * std::max(1.0f, magnitude / 2.0f);
@@ -697,7 +751,7 @@ bool nativeGeometry(const StorylandDffExportMesh& input,
     for (const auto& packet : packets) packetBytes += packet.data.size();
     if (headerSize > 65535u || headerSize + packetBytes >= (1u << 20u) ||
         mesh.faces.size() * 3u > 65535u) {
-        error = "Mobile native geometry exceeds its packet or 16-bit vertex header limits.";
+        error = "The model has too much data or too many vertices for the Mobile LCS file format.";
         return false;
     }
     Buffer structure;
@@ -926,7 +980,7 @@ bool splitMobileGeometry(const StorylandDffExportMesh& source,
     }
     result.erase(std::remove_if(result.begin(), result.end(),
                 [](const StorylandDffExportMesh& mesh) { return mesh.faces.empty(); }), result.end());
-    if (result.empty()) { error = "No valid Mobile LCS triangles after native UV segmentation."; return false; }
+    if (result.empty()) { error = "No usable triangles remained after converting the texture coordinates for Mobile LCS."; return false; }
     return true;
 }
 
@@ -950,13 +1004,13 @@ bool dffSceneFromModel(const StorylandModelFile& source,
         return false;
     }
     if (uvs.size() != points.size()) {
-        error = "The source MDL has no complete vertex UV stream.";
+        error = "Some vertices in the MDL have no texture coordinates.";
         return false;
     }
     const bool vehicle = source.modelKind() == StorylandModelKind::VehicleModel;
     const bool pedestrian = isSkinned(source);
     if (source.isManhuntModel()) {
-        error = "Manhunt MDLs require their own skeleton/geometry conversion; this writer is for GTA Stories.";
+        error = "This exporter supports GTA Stories models. Manhunt models need a different exporter.";
         return false;
     }
     StorylandDffExportFrame root;
@@ -966,7 +1020,7 @@ bool dffSceneFromModel(const StorylandModelFile& source,
     std::vector<uint32_t> sourceBoneToPalette(bones.size(), 0xFFFFFFFFu);
     if (pedestrian) {
         if (bones.empty() || bones.size() > 512u || weights.size() != points.size()) {
-            error = "The clump has no complete native skeleton and skin-weight data.";
+            error = "The model has missing bones or bone weights.";
             return false;
         }
         std::map<uint32_t, uint32_t> boneIdToFrame;
@@ -975,7 +1029,7 @@ bool dffSceneFromModel(const StorylandModelFile& source,
         for (size_t index = 0; index < bones.size(); ++index) {
             const auto& bone = bones[index];
             if (!bone.hasLocalPosition || !bone.hasLocalRotation || !validPoint(bone.localPosition)) {
-                error = "The native skeleton is missing a verified local bind transform.";
+                error = "A bone is missing its original position or rotation.";
                 return false;
             }
             if (bone.boneId != 0xFFFFFFFFu) {
@@ -1076,13 +1130,13 @@ bool dffSceneFromModel(const StorylandModelFile& source,
             scene.skinToFrame.push_back(frameIndex);
         }
         if (roots != 1u || scene.skinToFrame.empty()) {
-            error = "The native pedestrian contains multiple HAnim roots or no HAnim root.";
+            error = "The character must have exactly one starting bone for its skeleton.";
             return false;
         }
         // A real skin palette starts at the tagged skeleton root and traverses
         // its children depth-first. Untagged intermediate frames are rejected.
         if (scene.skinToFrame.front() != scene.skeletonRoot) {
-            error = "Pedestrian HAnim bones contain an untagged intermediary frame.";
+            error = "The character has a linked bone with no bone ID.";
             return false;
         }
         for (size_t index = 1u; index < scene.skinToFrame.size(); ++index) {
@@ -1184,7 +1238,7 @@ bool dffSceneFromModel(const StorylandModelFile& source,
                             const uint32_t oldIndex = item.boneIndex;
                             if (oldIndex >= sourceBoneToPalette.size() ||
                                 sourceBoneToPalette[oldIndex] == 0xFFFFFFFFu) {
-                                error = "A native skin weight references an untagged or missing HAnim bone.";
+                                error = "A vertex weight refers to a bone that is missing or has no bone ID.";
                                 return 0xFFFFFFFFu;
                             }
                             item.boneIndex = sourceBoneToPalette[oldIndex];
@@ -1200,7 +1254,7 @@ bool dffSceneFromModel(const StorylandModelFile& source,
                     (indices.count(face.b) ? 0u : 1u) + (indices.count(face.c) ? 0u : 1u);
                 if (mesh.vertices.size() + needed > 65535u) break;
                 if (face.materialIndex >= textures.size()) {
-                    error = "A source material index is missing from the native material list.";
+                    error = "A mesh uses a material that is missing from the model.";
                     return false;
                 }
                 uint32_t material = 0;
@@ -1332,7 +1386,8 @@ StorylandUVAnimationTrack convertRslTrack(const StorylandRslUV::Track& source) {
 }
 
 bool buildUVAnimationDictionary(const StorylandDffExportScene& scene,
-    StorylandDffTarget target, std::vector<std::vector<std::array<std::string, 2>>>& names,
+    StorylandDffTarget target, uint32_t stamp,
+    std::vector<std::vector<std::array<std::string, 2>>>& names,
     Buffer& dictionary, std::string& error) {
     names.clear();
     uint32_t count = 0u;
@@ -1349,8 +1404,14 @@ bool buildUVAnimationDictionary(const StorylandDffExportScene& scene,
                     error = "Animated RSL/RW UV materials need an LCS Mobile animation dictionary loader. No animation data was discarded.";
                     return false;
                 }
+                if (materialIndex < mesh.environmentNames.size() &&
+                    !mesh.environmentNames[materialIndex].empty() &&
+                    mesh.environmentNames[materialIndex][0] != '<') {
+                    error = "RenderWare cannot combine this material's environment effect and UV transform in one MatFX effect. No material data was discarded.";
+                    return false;
+                }
                 if (hasRsl && hasRw) {
-                    error = "Both native RSL and RenderWare UV animations target the same material channel.";
+                    error = "Two texture animations try to control the same material setting.";
                     return false;
                 }
                 if (hasRw && !mesh.rwUVAnimations[materialIndex].additionalChannels[channel].empty()) {
@@ -1407,7 +1468,7 @@ bool buildUVAnimationDictionary(const StorylandDffExportScene& scene,
                     }
                     animation.u32(keyIndex ? uint32_t(keyIndex - 1u) : 0xFFFFFFFFu);
                 }
-                animations.chunk(RwAnimation, RwSanAndreas, animation);
+                animations.chunk(RwAnimation, stamp, animation);
                 ++count;
             }
         }
@@ -1416,13 +1477,420 @@ bool buildUVAnimationDictionary(const StorylandDffExportScene& scene,
         Buffer payload;
         Buffer structure;
         structure.u32(count);
-        payload.chunk(RwStruct, RwSanAndreas, structure);
+        payload.chunk(RwStruct, stamp, structure);
         payload.bytes(animations.data);
-        dictionary.chunk(RwUVAnimationDictionary, RwSanAndreas, payload);
+        dictionary.chunk(RwUVAnimationDictionary, stamp, payload);
     }
     return true;
 }
+
+struct DffChunkView {
+    uint32_t type = 0u;
+    uint32_t stamp = 0u;
+    size_t payload = 0u;
+    size_t end = 0u;
+    size_t size() const { return end - payload; }
+};
+
+uint32_t readDffWord(const std::vector<uint8_t>& bytes, size_t offset) {
+    return uint32_t(bytes[offset]) | (uint32_t(bytes[offset + 1u]) << 8u) |
+        (uint32_t(bytes[offset + 2u]) << 16u) | (uint32_t(bytes[offset + 3u]) << 24u);
+}
+
+bool readDffChunk(const std::vector<uint8_t>& bytes, size_t offset, size_t end,
+                  DffChunkView& chunk) {
+    if (offset > end || end > bytes.size() || end - offset < 12u) return false;
+    const uint32_t size = readDffWord(bytes, offset + 4u);
+    if (size > end - offset - 12u) return false;
+    chunk.type = readDffWord(bytes, offset);
+    chunk.stamp = readDffWord(bytes, offset + 8u);
+    chunk.payload = offset + 12u;
+    chunk.end = chunk.payload + size;
+    return true;
+}
+
+struct DffGeometryContext {
+    uint32_t vertices = 0u;
+    std::array<uint32_t, 3> surface = {{0x3F800000u, 0x3F800000u, 0x3F800000u}};
+    std::array<uint32_t, 3> targetSurface = surface;
+};
+
+class PortableDffMigration {
+public:
+    PortableDffMigration(const std::vector<uint8_t>& bytes, uint32_t targetStamp,
+                        std::string& errorMessage)
+        : source(bytes), stamp(targetStamp), version(storylandRwVersion(targetStamp)), error(errorMessage) {}
+
+    bool write(std::vector<uint8_t>& output) {
+        bool foundClump = false;
+        Buffer result;
+        size_t cursor = 0u;
+        while (cursor < source.size()) {
+            DffChunkView chunk;
+            if (!readDffChunk(source, cursor, source.size(), chunk))
+                return fail("The source DFF contains a truncated chunk or trailing allocation bytes.");
+            if (chunk.type != RwClump && chunk.type != RwUVAnimationDictionary)
+                return fail("The source DFF has a top-level section this version converter cannot preserve.");
+            foundClump = foundClump || chunk.type == RwClump;
+            if (!convertChunk(chunk, 0u, {}, result, 0u)) return false;
+            cursor = chunk.end;
+        }
+        if (!foundClump) return fail("The source DFF has no complete clump.");
+        output = std::move(result.data);
+        return true;
+    }
+
+private:
+    const std::vector<uint8_t>& source;
+    uint32_t stamp;
+    uint32_t version;
+    std::string& error;
+
+    bool fail(const std::string& message) {
+        error = message;
+        return false;
+    }
+
+    bool children(const DffChunkView& parent, const DffGeometryContext& geometry,
+                  Buffer& output, uint32_t depth) {
+        size_t cursor = parent.payload;
+        while (cursor < parent.end) {
+            DffChunkView child;
+            if (!readDffChunk(source, cursor, parent.end, child))
+                return fail("A DFF container has an incomplete child chunk.");
+            if (!convertChunk(child, parent.type, geometry, output, depth + 1u)) return false;
+            cursor = child.end;
+        }
+        return true;
+    }
+
+    bool geometryContext(const DffChunkView& geometry, DffGeometryContext& context) {
+        DffChunkView structure;
+        if (!readDffChunk(source, geometry.payload, geometry.end, structure) ||
+            structure.type != RwStruct || structure.size() < 16u)
+            return fail("A DFF geometry is missing its standard geometry structure.");
+        if (readDffWord(source, structure.payload) & 0x01000000u)
+            return fail("Native DFF geometry needs a platform-specific decoder before portable RenderWare export.");
+        context.vertices = readDffWord(source, structure.payload + 8u);
+        if (context.vertices == 0u || context.vertices > 65536u)
+            return fail("The source geometry exceeds the verified 16-bit DFF vertex limit.");
+        if (readDffWord(source, structure.payload + 12u) != 1u)
+            return fail("DFF version conversion currently preserves one morph target per geometry.");
+        if (storylandRwVersion(structure.stamp) < 0x34000u) {
+            if (structure.size() < 28u) return fail("Legacy DFF geometry has no surface properties.");
+            for (size_t index = 0u; index < 3u; ++index)
+                context.surface[index] = readDffWord(source, structure.payload + 16u + index * 4u);
+        }
+        context.targetSurface = context.surface;
+        bool foundMaterial = false;
+        std::array<uint32_t, 3> sharedSurface = context.surface;
+        size_t cursor = structure.end;
+        while (cursor < geometry.end) {
+            DffChunkView list;
+            if (!readDffChunk(source, cursor, geometry.end, list))
+                return fail("A geometry contains a truncated material list.");
+            cursor = list.end;
+            if (list.type != RwMaterialList) continue;
+            size_t materialCursor = list.payload;
+            while (materialCursor < list.end) {
+                DffChunkView material;
+                if (!readDffChunk(source, materialCursor, list.end, material))
+                    return fail("A material list contains a truncated chunk.");
+                materialCursor = material.end;
+                if (material.type != RwMaterial) continue;
+                DffChunkView materialStruct;
+                if (!readDffChunk(source, material.payload, material.end, materialStruct) ||
+                    materialStruct.type != RwStruct || materialStruct.size() < 16u)
+                    return fail("A DFF material is missing its structure.");
+                auto surface = context.surface;
+                if (storylandRwVersion(materialStruct.stamp) > 0x30400u) {
+                    if (materialStruct.size() != 28u)
+                        return fail("The source material uses an unrecognized surface-property layout.");
+                    for (size_t index = 0u; index < 3u; ++index)
+                        surface[index] = readDffWord(source, materialStruct.payload + 16u + index * 4u);
+                }
+                if (version <= 0x30400u && foundMaterial && surface != sharedSurface)
+                    return fail("RenderWare 3.0.4 and earlier cannot preserve different surface properties on materials in one geometry.");
+                if (version >= 0x34000u &&
+                    context.surface != std::array<uint32_t, 3>{{0x3F800000u, 0x3F800000u, 0x3F800000u}} &&
+                    surface != context.surface)
+                    return fail("The legacy geometry and material have different surface properties; this conversion cannot combine them without data loss.");
+                sharedSurface = surface;
+                foundMaterial = true;
+            }
+        }
+        if (version <= 0x30400u && foundMaterial) context.targetSurface = sharedSurface;
+        return true;
+    }
+
+    bool structure(const DffChunkView& chunk, uint32_t parent,
+                   const DffGeometryContext& geometry, Buffer& output) {
+        const uint32_t sourceVersion = storylandRwVersion(chunk.stamp);
+        if (parent == RwClump) {
+            const size_t expected = sourceVersion < 0x33000u ? 4u : 12u;
+            if (chunk.size() != expected) return fail("The source clump structure does not match its RenderWare version.");
+            output.bytes(source, chunk.payload, 4u);
+            if (version >= 0x33000u) {
+                if (expected == 12u) output.bytes(source, chunk.payload + 4u, 8u);
+                else output.zeros(8u);
+            } else if (expected == 12u &&
+                (readDffWord(source, chunk.payload + 4u) != 0u ||
+                 readDffWord(source, chunk.payload + 8u) != 0u)) {
+                return fail("This older RenderWare version cannot preserve clump lights or cameras.");
+            }
+            return true;
+        }
+        if (parent == RwGeometry) {
+            const size_t prefix = sourceVersion < 0x34000u ? 28u : 16u;
+            if (chunk.size() < prefix) return fail("A geometry structure is truncated.");
+            output.bytes(source, chunk.payload, 16u);
+            if (version < 0x34000u)
+                for (uint32_t value : geometry.targetSurface) output.u32(value);
+            output.bytes(source, chunk.payload + prefix, chunk.size() - prefix);
+            return true;
+        }
+        if (parent == RwMaterial) {
+            const size_t expected = sourceVersion > 0x30400u ? 28u : 16u;
+            if (chunk.size() != expected) return fail("The material structure does not match its RenderWare version.");
+            output.bytes(source, chunk.payload, 16u);
+            if (version > 0x30400u) {
+                if (expected == 28u) output.bytes(source, chunk.payload + 16u, 12u);
+                else for (uint32_t value : geometry.surface) output.u32(value);
+            }
+            return true;
+        }
+        if (parent == RwAtomic && chunk.size() != 16u)
+            return fail("Portable version conversion requires atomics that reference a geometry list.");
+        output.bytes(source, chunk.payload, chunk.size());
+        return true;
+    }
+
+    bool skin(const DffChunkView& chunk, uint32_t vertices, Buffer& output) {
+        if (chunk.size() < 4u || vertices == 0u)
+            return fail("A skin plugin has no complete vertex layout.");
+        const bool oldSource = storylandRwVersion(chunk.stamp) < 0x34000u;
+        const bool oldTarget = version < 0x34000u;
+        const uint32_t bones = source[chunk.payload];
+        const uint32_t usedCount = source[chunk.payload + 1u];
+        const uint32_t maximum = source[chunk.payload + 2u];
+        if (bones == 0u || usedCount > bones || (oldSource ? (usedCount != 0u || maximum != 0u) :
+            (usedCount == 0u || maximum == 0u || maximum > 4u)))
+            return fail("The source skin header does not match its RenderWare version.");
+        const size_t indices = chunk.payload + 4u + usedCount;
+        const size_t weights = indices + size_t(vertices) * 4u;
+        const size_t matrices = weights + size_t(vertices) * 16u;
+        const size_t matrixSize = oldSource ? 68u : 64u;
+        const size_t matrixEnd = matrices + size_t(bones) * matrixSize;
+        if (matrixEnd > chunk.end || (oldSource && matrixEnd != chunk.end) ||
+            (!oldSource && chunk.end - matrixEnd < 12u))
+            return fail("The source skin matrices or split data are incomplete.");
+        std::set<uint32_t> used;
+        uint8_t decodedMaximum = 0u;
+        for (uint32_t vertex = 0u; vertex < vertices; ++vertex) {
+            uint8_t count = 0u;
+            for (size_t slot = 0u; slot < 4u; ++slot) {
+                const uint32_t raw = readDffWord(source, weights + size_t(vertex) * 16u + slot * 4u);
+                float value = 0.0f;
+                std::memcpy(&value, &raw, sizeof(value));
+                if (!std::isfinite(value) || value < 0.0f)
+                    return fail("A skin weight is invalid; no replacement weights were generated.");
+                if (value == 0.0f) continue;
+                const uint32_t bone = source[indices + size_t(vertex) * 4u + slot];
+                if (bone >= bones) return fail("A skin influence references a missing bone matrix.");
+                used.insert(bone);
+                ++count;
+            }
+            if (count == 0u) return fail("A skinned vertex has no positive bone weights.");
+            decodedMaximum = std::max(decodedMaximum, count);
+        }
+        if (!oldSource && oldTarget &&
+            (chunk.end - matrixEnd != 12u || std::any_of(source.begin() + matrixEnd, source.begin() + chunk.end,
+                [](uint8_t value) { return value != 0u; })))
+            return fail("Legacy RenderWare skin cannot preserve this model's skin-split data.");
+        if (!oldSource) {
+            std::set<uint32_t> declaredUsed;
+            for (uint32_t index = 0u; index < usedCount; ++index) {
+                const uint32_t bone = source[chunk.payload + 4u + index];
+                if (bone >= bones || !declaredUsed.insert(bone).second)
+                    return fail("The source skin has an invalid used-bone palette.");
+            }
+            for (uint32_t bone : used)
+                if (declaredUsed.count(bone) == 0u)
+                    return fail("A weighted bone is missing from the source skin's used-bone palette.");
+            if (maximum < decodedMaximum)
+                return fail("The source skin understates its vertex influence count.");
+        }
+        output.byte(uint8_t(bones));
+        output.byte(oldTarget ? 0u : oldSource ? uint8_t(used.size()) : uint8_t(usedCount));
+        output.byte(oldTarget ? 0u : oldSource ? decodedMaximum : uint8_t(maximum));
+        output.byte(source[chunk.payload + 3u]);
+        if (!oldTarget) {
+            if (oldSource) for (uint32_t bone : used) output.byte(uint8_t(bone));
+            else output.bytes(source, chunk.payload + 4u, usedCount);
+        }
+        output.bytes(source, indices, size_t(vertices) * 20u);
+        for (uint32_t bone = 0u; bone < bones; ++bone) {
+            const size_t offset = matrices + size_t(bone) * matrixSize;
+            if (oldSource && readDffWord(source, offset) != 0xDEADDEADu)
+                return fail("A legacy skin matrix is missing its DEADDEAD marker.");
+            if (oldTarget) output.u32(0xDEADDEADu);
+            output.bytes(source, offset + (oldSource ? 4u : 0u), 64u);
+        }
+        if (!oldTarget) {
+            if (oldSource) output.zeros(12u);
+            else output.bytes(source, matrixEnd, chunk.end - matrixEnd);
+        }
+        return true;
+    }
+
+    bool materialEffects(const DffChunkView& chunk, const DffGeometryContext& geometry,
+                         Buffer& output, uint32_t depth) {
+        if (chunk.size() == 4u) {
+            output.bytes(source, chunk.payload, chunk.size());
+            return true;
+        }
+        if (chunk.size() < 12u) return fail("A material effect is truncated.");
+        output.bytes(source, chunk.payload, 4u);
+        size_t cursor = chunk.payload + 4u;
+        auto fields = [&](size_t count) {
+            if (cursor > chunk.end || count > chunk.end - cursor) return false;
+            output.bytes(source, cursor, count);
+            cursor += count;
+            return true;
+        };
+        auto texture = [&]() {
+            if (cursor > chunk.end || chunk.end - cursor < 4u) return false;
+            const uint32_t present = readDffWord(source, cursor);
+            if (!fields(4u) || present > 1u) return false;
+            if (!present) return true;
+            DffChunkView nested;
+            if (!readDffChunk(source, cursor, chunk.end, nested) || nested.type != RwTexture) return false;
+            if (!convertChunk(nested, RwMatFx, geometry, output, depth + 1u)) return false;
+            cursor = nested.end;
+            return true;
+        };
+        for (size_t index = 0u; index < 2u; ++index) {
+            if (cursor > chunk.end || chunk.end - cursor < 4u) return fail("A material effect is incomplete.");
+            const uint32_t effect = readDffWord(source, cursor);
+            if (!fields(4u)) return false;
+            bool valid = true;
+            if (effect == 1u) valid = fields(4u) && texture() && texture();
+            else if (effect == 2u) valid = fields(8u) && texture();
+            else if (effect == 4u) valid = fields(8u) && texture();
+            else if (effect != 0u && effect != 5u) valid = false;
+            if (!valid) return fail("This material effect has an unrecognized texture layout.");
+        }
+        return cursor == chunk.end || fail("A material effect has unrecognized trailing data.");
+    }
+
+    bool convertChunk(const DffChunkView& chunk, uint32_t parent,
+                      DffGeometryContext geometry, Buffer& destination, uint32_t depth) {
+        if (depth > 48u) return fail("The DFF chunk hierarchy exceeds the supported depth.");
+        const uint32_t sourceVersion = storylandRwVersion(chunk.stamp);
+        if (sourceVersion < 0x30000u || sourceVersion >= 0x40000u)
+            return fail("A source chunk uses a native or unknown library ID.");
+        Buffer payload;
+        switch (chunk.type) {
+            case RwStruct:
+                if (!structure(chunk, parent, geometry, payload)) return false;
+                break;
+            case RwGeometry:
+                if (!geometryContext(chunk, geometry) || !children(chunk, geometry, payload, depth)) return false;
+                break;
+            case RwClump:
+            case RwFrameList:
+            case RwGeometryList:
+            case RwAtomic:
+            case RwMaterialList:
+            case RwMaterial:
+            case RwTexture:
+            case RwExtension:
+            case RwUVAnimation:
+            case RwUVAnimationDictionary:
+                if (!children(chunk, geometry, payload, depth)) return false;
+                break;
+            case RwSkin:
+                if (parent != RwExtension || !skin(chunk, geometry.vertices, payload)) return false;
+                break;
+            case RwMatFx:
+                if (!materialEffects(chunk, geometry, payload, depth)) return false;
+                break;
+            case RwString:
+            case RwHAnim:
+            case RwFrameName:
+            case RwRightToRender:
+            case RwBinMesh:
+            case RwAnimation:
+                payload.bytes(source, chunk.payload, chunk.size());
+                break;
+            default:
+                if (chunk.stamp != stamp) {
+                    std::ostringstream message;
+                    message << "DFF plugin 0x" << std::hex << chunk.type
+                        << " has no verified version-conversion layout. The source was preserved and no output was written.";
+                    return fail(message.str());
+                }
+                payload.bytes(source, chunk.payload, chunk.size());
+                break;
+        }
+        destination.chunk(chunk.type, stamp, payload);
+        return true;
+    }
+};
 } // namespace
+
+uint32_t storylandDffDefaultVersion(StorylandDffTarget target) {
+    switch (target) {
+        case StorylandDffTarget::Gta3: return 0x33002u;
+        case StorylandDffTarget::ViceCity: return 0x34003u;
+        case StorylandDffTarget::SanAndreas: return 0x36003u;
+        case StorylandDffTarget::MobileLcs: return 0x31000u;
+        case StorylandDffTarget::Custom: return 0u;
+    }
+    return 0u;
+}
+
+bool storylandValidateDffExportOptions(const StorylandDffExportOptions& options,
+                                      std::string& error) {
+    error.clear();
+    const uint32_t preset = storylandDffDefaultVersion(options.target);
+    if (options.target != StorylandDffTarget::Custom && preset == 0u) {
+        error = "Unknown DFF export target.";
+        return false;
+    }
+    if (options.target != StorylandDffTarget::Custom && options.rwVersion != 0u &&
+        options.rwVersion != preset) {
+        error = "The selected game preset has a fixed RenderWare version. Choose Custom to enter another version.";
+        return false;
+    }
+    const uint32_t version = options.rwVersion != 0u ? options.rwVersion : preset;
+    if (version < 0x30000u || version >= 0x40000u) {
+        error = "Choose a RenderWare 3.x version between 0x30000 and 0x3FFFF.";
+        return false;
+    }
+    if (version <= 0x31000u && options.build != 0xFFFFu) {
+        error = "RenderWare 3.1 and earlier has no build field. Use the default build FFFF.";
+        return false;
+    }
+    const uint32_t stamp = version <= 0x31000u ? version >> 8u :
+        (((version - 0x30000u) & 0x3FF00u) << 14u) |
+        ((version & 0x3Fu) << 16u) | uint32_t(options.build);
+    if (storylandRwVersion(stamp) != version) {
+        error = "This RenderWare version contains bits that its library ID cannot represent.";
+        return false;
+    }
+    return true;
+}
+
+uint32_t storylandDffLibraryId(const StorylandDffExportOptions& options) {
+    std::string error;
+    if (!storylandValidateDffExportOptions(options, error)) return 0u;
+    const uint32_t version = options.rwVersion != 0u ? options.rwVersion :
+        storylandDffDefaultVersion(options.target);
+    return version <= 0x31000u ? version >> 8u :
+        (((version - 0x30000u) & 0x3FF00u) << 14u) |
+        ((version & 0x3Fu) << 16u) | uint32_t(options.build);
+}
 
 bool storylandBuildDffExportScene(const StorylandModelFile& source,
                                   StorylandDffExportScene& scene, std::string& error) {
@@ -1431,10 +1899,15 @@ bool storylandBuildDffExportScene(const StorylandModelFile& source,
 }
 
 bool storylandWriteDff(const StorylandDffExportScene& scene,
-                       StorylandDffTarget target,
+                       const StorylandDffExportOptions& options,
                        std::vector<uint8_t>& output,
                        std::string& error) {
     output.clear(); error.clear();
+    if (!storylandValidateDffExportOptions(options, error)) return false;
+    const StorylandDffTarget target = options.target;
+    const bool mobile = target == StorylandDffTarget::MobileLcs;
+    const uint32_t stamp = storylandDffLibraryId(options);
+    const uint32_t version = storylandRwVersion(stamp);
     if (!validateScene(scene, target, error)) return false;
     StorylandDffExportScene expandedScene = scene;
     if (target == StorylandDffTarget::MobileLcs) {
@@ -1449,24 +1922,39 @@ bool storylandWriteDff(const StorylandDffExportScene& scene,
     const auto& source = expandedScene;
     std::vector<std::vector<std::array<std::string, 2>>> trackNames;
     Buffer uvDictionary;
-    if (!buildUVAnimationDictionary(source, target, trackNames, uvDictionary, error)) return false;
+    if (!buildUVAnimationDictionary(source, target, stamp, trackNames, uvDictionary, error)) return false;
     std::vector<FrameMatrix> frameWorld;
     if (!frameWorldMatrices(source, frameWorld, error)) return false;
-    const uint32_t stamp = target == StorylandDffTarget::MobileLcs ? RwMobileLcs : RwSanAndreas;
+    if (source.hasSkeleton) {
+        for (uint32_t frameIndex : source.skinToFrame) {
+            const auto& matrix = frameWorld[frameIndex];
+            for (size_t first = 0u; first < 3u; ++first) {
+                for (size_t second = first; second < 3u; ++second) {
+                    float dot = 0.0f;
+                    for (size_t axis = 0u; axis < 3u; ++axis)
+                        dot += matrix.value[first * 4u + axis] * matrix.value[second * 4u + axis];
+                    if (!std::isfinite(dot) || std::fabs(dot - (first == second ? 1.0f : 0.0f)) > 0.001f) {
+                        error = "This skin contains scaled or sheared bind frames. A general inverse-bind exporter is required to preserve this rig.";
+                        return false;
+                    }
+                }
+            }
+        }
+    }
     Buffer clump;
     Buffer structure;
     structure.u32(uint32_t(source.meshes.size()));
-    if (target == StorylandDffTarget::SanAndreas) { structure.u32(0); structure.u32(0); }
+    if (!mobile && version >= 0x33000u) { structure.u32(0); structure.u32(0); }
     clump.chunk(RwStruct, stamp, structure);
     clump.chunk(RwFrameList, stamp, frameList(source, stamp));
-    if (target == StorylandDffTarget::SanAndreas) {
+    if (!mobile) {
         Buffer geometries;
         Buffer count;
         count.u32(uint32_t(source.meshes.size()));
         geometries.chunk(RwStruct, stamp, count);
         for (const auto& mesh : source.meshes)
             geometries.chunk(RwGeometry, stamp, standardGeometry(
-                source, mesh, frameWorld, trackNames[size_t(&mesh - source.meshes.data())]));
+                source, mesh, frameWorld, trackNames[size_t(&mesh - source.meshes.data())], stamp));
         clump.chunk(RwGeometryList, stamp, geometries);
     }
     for (size_t index = 0; index < source.meshes.size(); ++index) {
@@ -1474,7 +1962,7 @@ bool storylandWriteDff(const StorylandDffExportScene& scene,
         Buffer atomic;
         Buffer atom;
         atom.u32(mesh.frameIndex);
-        if (target == StorylandDffTarget::SanAndreas) atom.u32(uint32_t(index));
+        if (!mobile) atom.u32(uint32_t(index));
         atom.u32(5u);
         atom.u32(0u);
         atomic.chunk(RwStruct, stamp, atom);
@@ -1484,7 +1972,17 @@ bool storylandWriteDff(const StorylandDffExportScene& scene,
             atomic.chunk(RwGeometry, RwMobileGeometry, geometry);
         }
         Buffer extension;
-        if (target == StorylandDffTarget::SanAndreas && mesh.skinned) {
+        if (!mobile && mesh.skinned) {
+            Buffer pipeline;
+            pipeline.u32(RwSkin);
+            pipeline.u32(1u);
+            extension.chunk(RwRightToRender, stamp, pipeline);
+        }
+        const bool materialEffects = std::any_of(mesh.environmentNames.begin(), mesh.environmentNames.end(),
+            [](const std::string& name) { return !name.empty() && name.front() != '<'; }) ||
+            std::any_of(trackNames[index].begin(), trackNames[index].end(),
+            [](const std::array<std::string, 2>& names) { return !names[0].empty() || !names[1].empty(); });
+        if (!mobile && materialEffects) {
             Buffer effect;
             effect.u32(1u);
             extension.chunk(RwMatFx, stamp, effect);
@@ -1500,17 +1998,46 @@ bool storylandWriteDff(const StorylandDffExportScene& scene,
     return true;
 }
 
+bool storylandWriteDff(const StorylandDffExportScene& scene,
+                       StorylandDffTarget target,
+                       std::vector<uint8_t>& output,
+                       std::string& error) {
+    StorylandDffExportOptions options;
+    options.target = target;
+    return storylandWriteDff(scene, options, output, error);
+}
+
 bool storylandConvertModelToDff(const StorylandModelFile& source,
-                                StorylandDffTarget target,
+                                const StorylandDffExportOptions& options,
                                 std::vector<uint8_t>& output,
                                 std::string& error) {
-    if ((target == StorylandDffTarget::SanAndreas && source.isGtaSaDff()) ||
-        (target == StorylandDffTarget::MobileLcs && source.isMobileLcsDff())) {
+    output.clear();
+    if (!storylandValidateDffExportOptions(options, error)) return false;
+    if (options.target == StorylandDffTarget::MobileLcs && source.isMobileLcsDff()) {
         output = source.rawBytes();
         error.clear();
         return !output.empty();
     }
+    if (options.target != StorylandDffTarget::MobileLcs && source.isDesktopRwDff()) {
+        for (const auto& material : source.previewRslUVAnimations()) {
+            if (material.animated(0u) || material.animated(1u)) {
+                error = "This desktop DFF has an externally bound RSL UV animation. Its material dictionary cannot be migrated without a dedicated animation conversion.";
+                return false;
+            }
+        }
+        PortableDffMigration migration(source.rawBytes(), storylandDffLibraryId(options), error);
+        return migration.write(output);
+    }
     StorylandDffExportScene scene;
     if (!storylandBuildDffExportScene(source, scene, error)) return false;
-    return storylandWriteDff(scene, target, output, error);
+    return storylandWriteDff(scene, options, output, error);
+}
+
+bool storylandConvertModelToDff(const StorylandModelFile& source,
+                                StorylandDffTarget target,
+                                std::vector<uint8_t>& output,
+                                std::string& error) {
+    StorylandDffExportOptions options;
+    options.target = target;
+    return storylandConvertModelToDff(source, options, output, error);
 }

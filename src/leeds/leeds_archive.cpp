@@ -2,9 +2,10 @@
 #include "src/storyland/storyland_texture_identity.h"
 #include "src/graphics/storyland_native_graphics.h"
 #include "src/leeds/leeds_archive.h"
-#include "src/re/reVCS/modloader/storyland_vcs_modloader.h"
-#include "src/re/reLCS2/world/storyland_lcs_dynamic_placement.h"
-#include "src/re/reLCS2/world/storyland_lcs_sector_selection.h"
+#include "src/leeds/leeds_half_float.h"
+#include "src/re/reVCS/modloader/Modloader.h"
+#include "src/re/reLCS2/core/DynamicPlacement.h"
+#include "src/re/reLCS2/core/SectorSelection.h"
 #include "src/storyland/storyland_area_names.h"
 #include "src/storyland/storyland_vcs_sector_selection.h"
 #include "src/storyland/storyland_atomic_io.h"
@@ -138,31 +139,6 @@ static void writeF32(std::vector<uint8_t>& bytes, size_t offset, float value) {
     uint32_t raw = 0u;
     std::memcpy(&raw, &value, sizeof(raw));
     writeU32(bytes, offset, raw);
-}
-
-static uint16_t floatToHalf(float value) {
-    uint32_t bits = 0u;
-    std::memcpy(&bits, &value, sizeof(bits));
-    const uint32_t sign = (bits >> 16u) & 0x8000u;
-    int32_t exponent = int32_t((bits >> 23u) & 0xFFu) - 127 + 15;
-    uint32_t mantissa = bits & 0x007FFFFFu;
-
-    if (((bits >> 23u) & 0xFFu) == 0xFFu) {
-        if (mantissa != 0u) return uint16_t(sign | 0x7E00u);
-        return uint16_t(sign | 0x7C00u);
-    }
-    if (exponent <= 0) {
-        if (exponent < -10) return uint16_t(sign);
-        mantissa |= 0x00800000u;
-        const uint32_t shift = uint32_t(14 - exponent);
-        uint32_t halfMantissa = mantissa >> shift;
-        if ((mantissa >> (shift - 1u)) & 1u) halfMantissa++;
-        return uint16_t(sign | (halfMantissa & 0x03FFu));
-    }
-    if (exponent >= 31) return uint16_t(sign | 0x7BFFu);
-    uint32_t half = sign | (uint32_t(exponent) << 10u) | (mantissa >> 13u);
-    if (mantissa & 0x00001000u) half++;
-    return uint16_t(half & 0xFFFFu);
 }
 
 static std::wstring lowerWide(const std::wstring& text) {
@@ -299,7 +275,21 @@ static bool locateMasterResourceTable(const std::vector<uint8_t>& bytes, Storyla
     uint32_t stride = wide?24u:rowCount == 47u ? 8u : 12u;
     uint32_t count = declaredCount;
     if (!validTable(count, stride)) {
-        if (rowCount == 47u || rowCount == 37u) return false;
+        if (rowCount == 47u) return false;
+        if (rowCount == 37u) {
+            // LCS PSP has 36 camera rows and a sentinel, like VCS, but its
+            // master resources are {pointer, runtime word} rather than indexed.
+            if (!validTable(count, 8u)) return false;
+            bool populated = false;
+            for (uint32_t i = 0; i < count; ++i) {
+                const size_t row = size_t(table) + size_t(i) * 8u;
+                const uint32_t pointer = readU32(bytes, row);
+                if (readU32(bytes, row + 4u) != 0u ||
+                    (pointer != 0u && (pointer < 0x40u || pointer >= dataEnd || (pointer & 3u)))) return false;
+                populated |= pointer != 0u;
+            }
+            if (!populated) return false;
+        }
         if (validTable(count, 8u)) stride = 8u;
         else {
             // Older WRLD variants without a complete directory retain indexed 12-byte rows.
@@ -360,7 +350,7 @@ static bool appendPayloadToMasterResourceSlot(
         return false;
     }
     if(tableInfo.stride==24u) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";
+        errorMessage="You can open and view 64-bit LCS world archives. Editing them is not supported yet.";
         return false;
     }
 
@@ -789,13 +779,13 @@ static int detectWorldGameRowCount(size_t rowCount) {
 }
 
 static void sectorOriginForXY(int rowCount, uint32_t sectorX, uint32_t sectorY,
-    float& outX, float& outY, float& outZ, bool nativeLcs = false) {
+    float& outX, float& outY, float& outZ, bool nativeLcs = false, bool lcsPsp = false) {
     bool lcs = rowCount == 47;
     float xinc = lcs ? 100.0f : 125.0f;
     // VCS serializes sector-local translations with a 108.25-unit row pitch.
     // Both games serialize rounded row pitches, not an exact hexagon height.
     const float yinc = lcs ? 86.6f : 108.25f;
-    float xstart = lcs ? -2000.0f : -2400.0f;
+    float xstart = lcs || lcsPsp ? -2000.0f : -2400.0f;
     float ystart = -2000.0f;
 
     outX = xstart + (xinc * 0.5f) + (xinc * float(sectorX)) - ((sectorY & 1u) ? xinc * 0.5f : 0.0f);
@@ -1009,7 +999,7 @@ static size_t findUnpackNear(
     return best;
 }
 
-static bool isVcsPspCompiledWorld(const std::vector<uint8_t>& lvz, const std::vector<uint8_t>& img) {
+static bool isPspCompiledWorld(const std::vector<uint8_t>& lvz, const std::vector<uint8_t>& img) {
     std::vector<std::pair<uint32_t,uint32_t>> rows;
     if (!readSectorRowsFromLvz(lvz, rows) || rows.size() != 37u) return false;
     for (size_t row = 0; row + 1u < rows.size(); ++row) {
@@ -1371,45 +1361,74 @@ static bool parseWorldOverlayMesh(
     return !outMesh.vertices.empty() && !outMesh.triangles.empty();
 }
 
-static bool parsePspWorldOverlayMesh(const std::vector<uint8_t>& bytes, size_t rawOffset,
-                                    size_t maxEnd, uint32_t sectorIndex, uint32_t resourceIndex,
-                                    StorylandWorldMesh& outMesh) {
-    if (maxEnd > bytes.size() || rawOffset > maxEnd || maxEnd-rawOffset < 32u) return false;
-    const uint32_t materialCount = readU32(bytes, rawOffset);
-    if (materialCount == 0u || materialCount > 4096u || readU32(bytes, rawOffset+4u) != 0u ||
-        uint64_t(rawOffset)+8u+uint64_t(materialCount)*24u > maxEnd) return false;
-    const size_t verticesStart = rawOffset + 8u + size_t(materialCount)*24u;
+struct PspWorldGeometryLayout {
+    uint32_t materialCount = 0;
+    size_t materialBytes = 0;
+    size_t verticesStart = 0;
     size_t vertexBytes = 0;
-    for (uint32_t material = 0; material < materialCount; ++material) {
-        const size_t descriptor = rawOffset+8u+size_t(material)*24u;
-        const uint32_t count = readU16(bytes, descriptor+2u)&0x7FFFu;
-        const float uScale = halfToFloat(readU16(bytes, descriptor+4u));
-        const float vScale = halfToFloat(readU16(bytes, descriptor+6u));
-        const float textureLodSlope = halfToFloat(readU16(bytes, descriptor+8u));
-        if (count < 3u || readU16(bytes, descriptor+10u) != 0u ||
-            !finiteReasonable(uScale, 4096.0f) || !finiteReasonable(vScale, 4096.0f) ||
-            !std::isfinite(textureLodSlope) || uScale == 0.0f || vScale == 0.0f) return false;
-        for (size_t axis = 0; axis < 3u; ++axis)
-            if (readI16(bytes, descriptor+12u+axis*2u) > readI16(bytes, descriptor+18u+axis*2u)) return false;
-        vertexBytes += size_t(count)*10u;
-        if (vertexBytes > maxEnd-verticesStart) return false;
+};
+
+static bool readPspWorldGeometryLayout(const std::vector<uint8_t>& bytes, size_t start,
+    size_t end, bool lcs, PspWorldGeometryLayout& layout) {
+    layout = {};
+    if (end > bytes.size() || start > end || end - start < 8u) return false;
+    layout.materialCount = readU32(bytes, start);
+    const float radius = readF32(bytes, start + 4u);
+    if (!std::isfinite(radius) || radius < 0.0f || (!lcs && radius != 0.0f) ||
+        layout.materialCount > 4096u) return false;
+    if (!layout.materialCount) return lcs && end - start == 8u;
+    // LCS resources with no bounding sphere also omit the per-strip extent
+    // and six s16 bounding coordinates. The vertex record is identical.
+    layout.materialBytes = lcs && radius == 0.0f ? 10u : 24u;
+    if (size_t(layout.materialCount) * layout.materialBytes > end - start - 8u) return false;
+    layout.verticesStart = start + 8u + size_t(layout.materialCount) * layout.materialBytes;
+    for (uint32_t material = 0; material < layout.materialCount; ++material) {
+        const size_t descriptor = start + 8u + size_t(material) * layout.materialBytes;
+        const unsigned count = readU16(bytes, descriptor + 2u) & 0x7FFFu;
+        const float uScale = halfToFloat(readU16(bytes, descriptor + 4u));
+        const float vScale = halfToFloat(readU16(bytes, descriptor + 6u));
+        const uint16_t slope = readU16(bytes, descriptor + 8u);
+        // Retail LCS stores +infinity for a degenerate projected strip. Its
+        // saturated LOD still selects the last mip; a NaN is not a valid slope.
+        if (count < 3u || !finiteReasonable(uScale, 4096.0f) || uScale == 0.0f ||
+            !finiteReasonable(vScale, 4096.0f) || vScale == 0.0f ||
+            (!std::isfinite(halfToFloat(slope)) && !(lcs && slope == 0x7C00u))) return false;
+        if (layout.materialBytes == 24u) {
+            const float extent = halfToFloat(readU16(bytes, descriptor + 10u));
+            if (!std::isfinite(extent) || extent < 0.0f || (!lcs && extent != 0.0f)) return false;
+            for (size_t axis = 0; axis < 3u; ++axis)
+                if (readI16(bytes, descriptor + 12u + axis * 2u) >
+                    readI16(bytes, descriptor + 18u + axis * 2u)) return false;
+        }
+        layout.vertexBytes += size_t(count) * 10u;
+        if (layout.vertexBytes > end - layout.verticesStart) return false;
     }
+    return true;
+}
+
+static bool parsePspWorldOverlayMesh(const std::vector<uint8_t>& bytes, size_t rawOffset,
+    size_t maxEnd, uint32_t sectorIndex, uint32_t resourceIndex, StorylandWorldMesh& outMesh,
+    bool lcs = false) {
+    PspWorldGeometryLayout layout;
+    if (!readPspWorldGeometryLayout(bytes, rawOffset, maxEnd, lcs, layout)) return false;
     StorylandWorldMesh mesh;
     mesh.sectorIndex = sectorIndex;
     mesh.resourceIndex = resourceIndex;
     mesh.rawOffset = rawOffset;
-    mesh.materialCount = materialCount;
-    mesh.vertices.reserve(vertexBytes/10u);
-    mesh.pspStrips.reserve(materialCount);
-    size_t cursor = verticesStart;
-    for (uint32_t material = 0; material < materialCount; ++material) {
-        const size_t descriptor = rawOffset+8u+size_t(material)*24u;
+    mesh.materialCount = layout.materialCount;
+    mesh.emptyGeometry = layout.materialCount == 0u;
+    mesh.vertices.reserve(layout.vertexBytes/10u);
+    mesh.pspStrips.reserve(layout.materialCount);
+    size_t cursor = layout.verticesStart;
+    for (uint32_t material = 0; material < layout.materialCount; ++material) {
+        const size_t descriptor = rawOffset+8u+size_t(material)*layout.materialBytes;
         const uint32_t texture = readU16(bytes, descriptor);
         const uint32_t count = readU16(bytes, descriptor+2u)&0x7FFFu;
         const float uScale = halfToFloat(readU16(bytes, descriptor+4u));
         const float vScale = halfToFloat(readU16(bytes, descriptor+6u));
         StorylandWorldPspStripState state;
-        state.textureLodSlope = halfToFloat(readU16(bytes, descriptor+8u));
+        const uint16_t slope = readU16(bytes, descriptor+8u);
+        state.textureLodSlope = slope == 0x7C00u ? std::numeric_limits<float>::max() : halfToFloat(slope);
         state.cullBackFaces = (readU16(bytes, descriptor+2u) & 0x8000u) != 0;
         state.depthCenterOffset = state.cullBackFaces;
         mesh.pspStrips.push_back(state);
@@ -1419,8 +1438,9 @@ static bool parsePspWorldOverlayMesh(const std::vector<uint8_t>& bytes, size_t r
             float* axes[] = {&vertex.x, &vertex.y, &vertex.z};
             for (size_t axis = 0; axis < 3u; ++axis) {
                 const int16_t position = readI16(bytes, cursor+4u+axis*2u);
-                if (position < readI16(bytes, descriptor+12u+axis*2u) ||
-                    position > readI16(bytes, descriptor+18u+axis*2u)) return false;
+                if (layout.materialBytes == 24u &&
+                    (position < readI16(bytes, descriptor+12u+axis*2u) ||
+                     position > readI16(bytes, descriptor+18u+axis*2u))) return false;
                 *axes[axis] = float(position)/32768.0f;
             }
             vertex.u = float(bytes[cursor])*uScale/128.0f;
@@ -1454,9 +1474,10 @@ static bool parseWorldOverlayMeshNear(
     StorylandWorldMesh& outMesh,
     size_t& descriptorOffset,
     uint32_t preferredRowLength = 0u,
-    bool zeroPaddedEmpty = false
+    bool zeroPaddedEmpty = false, bool lcsPsp = false
 ) {
     descriptorOffset = rawOffset;
+    if (lcsPsp) return parsePspWorldOverlayMesh(bytes, rawOffset, maxEnd, sectorIndex, resourceIndex, outMesh, true);
     if (parsePspWorldOverlayMesh(bytes, rawOffset, maxEnd, sectorIndex, resourceIndex, outMesh)) return true;
     if (parseWorldOverlayMesh(bytes, rawOffset, maxEnd, sectorIndex, resourceIndex, outMesh, preferredRowLength,zeroPaddedEmpty)) return true;
     size_t searchEnd = std::min(maxEnd, rawOffset + 0x180u);
@@ -2087,24 +2108,28 @@ static bool resolveDirectTextureLayout(
     size_t baseEnd,
     StorylandDirectTextureLayout& outLayout,
     bool omittedWorldHeader = false,
-    bool lcsHeader = false
+    bool lcsHeader = false, bool lcsPsp = false
 ) {
     if (baseEnd > bytes.size()) baseEnd = bytes.size();
     outLayout = {};
     if (addr < baseStart || addr > baseEnd || baseEnd - addr < 8u || (addr & 3u)) return false;
     const uint32_t compactFlags = readU32(bytes, addr);
-    const unsigned pspFormat = compactFlags & 15u;
-    if ((pspFormat == 4u || pspFormat == 5u) &&
-        ((compactFlags >> 16u) & 15u) == 2u && !(compactFlags & 0xFFE00000u)) {
+    const unsigned pspFormat = compactFlags & 7u;
+    // On LCS PSP this is a 16-bit flag field followed by two padding bytes.
+    lcsPsp = lcsPsp && lcsHeader;
+    if ((pspFormat == 4u || pspFormat == 5u) && (lcsPsp ||
+        (((compactFlags >> 16u) & 15u) == 2u && !(compactFlags & 0xFFE00000u)))) {
         // GE texture addresses discard their low four bits. Retail shared
         // rasters retain nonzero bits there, including MAINLA resources 518/520.
         const uint32_t pointer = readU32(bytes, addr + 4u) & ~15u;
         if (pointer < (omittedWorldHeader ? 0x20u : 1u)) return false;
         const uint64_t dataOffset = uint64_t(baseStart) + pointer - (omittedWorldHeader ? 0x20u : 0u);
-        if (dataOffset < addr + 8u || dataOffset > baseEnd || (dataOffset & 15u)) return false;
-        if (!storylandResolvePspTextureLayout(size_t(dataOffset), (compactFlags >> 8u) & 15u,
-                (compactFlags >> 12u) & 15u, pspFormat == 4u ? 4u : 8u,
-                ((compactFlags >> 4u) & 15u) + 1u, 0u, (compactFlags & 0x00100000u) != 0u,
+        if ((!lcsPsp && dataOffset < addr + 8u) || dataOffset < baseStart ||
+            dataOffset > baseEnd || (dataOffset & 15u)) return false;
+        // The LCS compact header finishes at bit 15; the next halfword is
+        // allocator fill. The raster and palette are allocated separately.
+        const uint32_t flags = lcsPsp ? (compactFlags & 0xFFFFu) | 0x20000u : compactFlags;
+        if (!storylandResolvePspCompactTextureLayout(size_t(dataOffset), flags,
                 baseEnd, outLayout.psp)) return false;
         outLayout.dataStart = outLayout.psp.dataOffset;
         outLayout.rasterBytes = outLayout.psp.pixelBytes;
@@ -2116,6 +2141,7 @@ static bool resolveDirectTextureLayout(
         outLayout.swizzled = outLayout.psp.swizzled;
         return true;
     }
+    if (lcsPsp) return false;
     const size_t headerBytes = lcsHeader ? 8u : 16u;
     if (addr < baseStart || addr + headerBytes > baseEnd || (addr & 3u) != 0) return false;
     if (!lcsHeader && readU32(bytes, addr + 0) != 0xCCCCCCCCu) return false;
@@ -2278,14 +2304,16 @@ static bool decodeDirectTexture(
     size_t baseEnd,
     StorylandDirectTextureResource& outTexture,
     bool omittedWorldHeader = false,
-    bool lcsHeader = false
+    bool lcsHeader = false, bool lcsPsp = false
 ) {
     StorylandDirectTextureLayout layout;
-    if (!resolveDirectTextureLayout(bytes, addr, baseStart, baseEnd, layout, omittedWorldHeader, lcsHeader)) return false;
+    if (!resolveDirectTextureLayout(bytes, addr, baseStart, baseEnd, layout, omittedWorldHeader, lcsHeader, lcsPsp)) return false;
 
     outTexture.mipLevels.clear();
     outTexture.ps2Alpha.clear();
     outTexture.ps2FiveBitColor = false;
+    outTexture.pspClampU = false;
+    outTexture.pspClampV = false;
     if (layout.psp.width) {
         RgbaImage image = storylandDecodePspTexture(bytes, layout.psp);
         if (image.rgba.empty()) return false;
@@ -2298,7 +2326,9 @@ static bool decodeDirectTexture(
         outTexture.height = image.height;
         outTexture.bpp = layout.bpp;
         outTexture.storageBytes = uint32_t(layout.psp.storageBytes);
-        outTexture.pspRaster = true;
+        outTexture.pspRaster = image.pspRaster;
+        outTexture.pspClampU = image.pspClampU;
+        outTexture.pspClampV = image.pspClampV;
         outTexture.rgba = std::move(image.rgba);
         outTexture.mipLevels = std::move(image.mipLevels);
         return true;
@@ -2434,6 +2464,8 @@ static bool decodeLegacyTextureReference(
 }
 
 void StorylandArchiveBrowser::clear() {
+    originalHydrantMeshes.clear();
+    pumpkinTextureIndex = SIZE_MAX;
     nativeScenery = false;
     currentImgPath.clear();
     currentLvzPath.clear();
@@ -2449,16 +2481,18 @@ void StorylandArchiveBrowser::clear() {
     compiledSectorLod=false;
     lcsNativeSectorSelection=false;
     worldBuildingSwaps.clear();
-    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;
+    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;lcsPspWorldLayout=false;
     decodedWorldMeshKeys.clear();
     resetBuildingSwaps();
     worldMeshCache.clear();
+    pspWorldMeshPreview = false;
     masterMeshResourceIdCache.clear();
     directTextureCache.clear();
     imgResourceRowCache.clear();
     resourceResolutionCache.clear();
     archiveNameOverrides.clear();
     masterResourceNameOverrides.clear();
+    verifiedWorldResourceNames.clear();
 }
 
 bool StorylandArchiveBrowser::readWholeFile(const std::wstring& path, std::vector<uint8_t>& outBytes, std::string& errorMessage) const {
@@ -2755,7 +2789,7 @@ bool StorylandArchiveBrowser::deflateLvzBytes(const std::vector<uint8_t>& unpack
     z_stream stream = {};
     int status = deflateInit(&stream, Z_BEST_COMPRESSION);
     if (status != Z_OK) {
-        errorMessage = "zlib deflateInit failed for LVZ.";
+        errorMessage = "Could not start compressing the LVZ file.";
         return false;
     }
 
@@ -2777,7 +2811,7 @@ bool StorylandArchiveBrowser::deflateLvzBytes(const std::vector<uint8_t>& unpack
         if (status != Z_OK && status != Z_STREAM_END) {
             deflateEnd(&stream);
             packed.clear();
-            errorMessage = "Could not deflate LVZ zlib stream.";
+            errorMessage = "Could not compress the LVZ file.";
             return false;
         }
 
@@ -2793,14 +2827,14 @@ bool StorylandArchiveBrowser::deflateLvzBytes(const std::vector<uint8_t>& unpack
 
     deflateEnd(&stream);
     if (packed.empty()) {
-        errorMessage = "LVZ deflated to an empty buffer.";
+        errorMessage = "Compressing the LVZ file produced no data.";
         return false;
     }
     return true;
 }
 
 
-bool StorylandArchiveBrowser::autoFindCompanionImgForLvz(const std::wstring& lvzPath, std::wstring& outImgPath) const {
+bool StorylandArchiveBrowser::autoFindCompanionImgForLvz(const std::wstring& lvzPath, std::wstring& outImgPath) {
     std::error_code ec;
     std::filesystem::path lvz(lvzPath);
     std::filesystem::path folder = lvz.parent_path();
@@ -2909,8 +2943,8 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
     std::vector<std::pair<uint32_t, uint32_t>> textureSectorRows;
     const bool haveTextureSectorRows = readSectorRowsFromLvz(currentLvzBytes, textureSectorRows);
     const bool wide=nativeWorldUses64BitPointers();
-    const int textureGameRows = haveTextureSectorRows ? detectWorldGameRowCount(textureSectorRows.size()) : 37;
-    const char* standaloneTextureExtension = textureGameRows == 47 ? ".chk" : ".xtx";
+    const bool lcsTextures = lcsPspWorldLayout || (haveTextureSectorRows && textureSectorRows.size() == 47u);
+    const char* standaloneTextureExtension = lcsTextures ? ".chk" : ".xtx";
 
     std::set<StorylandTextureStorageKey> seenHeaders;
     std::set<std::pair<StorylandTextureStorageKey,int32_t>> seenBindings;
@@ -2929,9 +2963,10 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
         auto& candidates = rastersByHash[hash];
         for (const size_t previous : candidates) {
             const auto& existing = std::as_const(directTextureCache)[previous];
-            if (texture.width == existing.width && texture.height == existing.height && pixels == existing.rgba) {
+            if (storylandSameDirectTextureImage(texture, existing)) {
                 texture.rgba = existing.rgba;
-                if (texture.ps2Alpha == existing.ps2Alpha) texture.ps2Alpha = existing.ps2Alpha;
+                texture.mipLevels = existing.mipLevels;
+                texture.ps2Alpha = existing.ps2Alpha;
                 return;
             }
         }
@@ -2951,7 +2986,7 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
         StorylandDirectTextureResource texture;
         const auto decoded = decodedHeaders.find(key);
         if (decoded != decodedHeaders.end()) texture = directTextureCache[decoded->second];
-        else if (!decodeDirectTexture(bytes, offset, baseStart, baseEnd, texture, omittedWorldHeader, lcsHeader)) return;
+        else if (!decodeDirectTexture(bytes, offset, baseStart, baseEnd, texture, omittedWorldHeader, lcsHeader, lcsPspWorldLayout)) return;
 
         texture.index = uint32_t(directTextureCache.size());
         texture.materialId = materialId;
@@ -2988,11 +3023,11 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
 
             masterAllocationStarts.push_back(pointer);
             appendTexture(currentLvzBytes, pointer, 0, masterTableInfo.dataEnd,
-                          "lvz_res_texture", int32_t(i), "master Resource[]", 0, 0, false, false, textureGameRows == 47);
+                          "lvz_res_texture", int32_t(i), "master Resource[]", 0, 0, false, false, lcsTextures);
 
             // LCS records already contain their raster pointer and flags.
             // The raster pointer is not a TEX_REF to another texture header.
-            if (textureGameRows == 47 || (!directTextureCache.empty() &&
+            if (lcsTextures || (!directTextureCache.empty() &&
                 directTextureCache.back().headerOffset == pointer &&
                 !directTextureCache.back().storedInImg && directTextureCache.back().pspRaster)) continue;
 
@@ -3086,7 +3121,7 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
             // Slave pointers include the 0x20-byte header omitted from IMG.
             // Raster pointers use the same omitted-header coordinate system.
             appendTexture(currentImgBytes, binding.second, base, allocationEnd,
-                          "sector_texture", binding.first, "sector Resource[]", 0, 0, false, true, textureGameRows == 47);
+                          "sector_texture", binding.first, "sector Resource[]", 0, 0, false, true, lcsTextures);
             if (directTextureCache.size() > before) {
                 directTextureCache.back().scopeSectorIndex = sector.sectorIndex;
             }
@@ -3098,7 +3133,7 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
     // the RES id required by world-mesh materials.
     std::vector<std::tuple<uint32_t, int16_t, int16_t, uint32_t, uint32_t>> bestTextureAreas;
     int bestTextureAreaScore = -1;
-    for (size_t pairOffset = 0x150; textureGameRows != 47 && pairOffset + 8 <= std::min<size_t>(currentLvzBytes.size(), 0x508); pairOffset += 4) {
+    for (size_t pairOffset = 0x150; !lcsTextures && pairOffset + 8 <= std::min<size_t>(currentLvzBytes.size(), 0x508); pairOffset += 4) {
         uint32_t count = readU32(currentLvzBytes, pairOffset);
         uint32_t table = readU32(currentLvzBytes, pairOffset + 4);
         if (count == 0 || count > 1024 || table < 0x20 || uint64_t(table) + uint64_t(count) * 16ull > currentLvzBytes.size()) continue;
@@ -3172,7 +3207,7 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
             // texture decoder did not accept the resource, which keeps VCS on its
             // established path and avoids turning ordinary model payloads into
             // fake textures.
-            if (textureGameRows == 47 && directTextureCache.size() == before) {
+            if (lcsTextures && directTextureCache.size() == before) {
                 StorylandDirectTextureResource texture;
                 if (decodeLegacyTextureReference(currentImgBytes, rawOffset, nextOffset, texture)) {
                     texture.index = uint32_t(directTextureCache.size());
@@ -3227,7 +3262,7 @@ void StorylandArchiveBrowser::buildDirectTexturesFromLvz() {
         bool identical = true;
         for (size_t index : binding.second) {
             const auto& texture = directTextureCache[index];
-            if (texture.width != first.width || texture.height != first.height || texture.rgba != first.rgba) {
+            if (!storylandSameDirectTextureImage(texture, first)) {
                 identical = false;
                 break;
             }
@@ -3242,7 +3277,7 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
     compiledSectorLod=false;
     lcsNativeSectorSelection=false;
     worldBuildingSwaps.clear();
-    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;
+    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;lcsPspWorldLayout=false;
     resetBuildingSwaps();
     worldPlacements.clear();
 
@@ -3251,10 +3286,9 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
     if (!readSectorRowsFromLvz(currentLvzBytes, rows, &masterOffset)) return;
 
     int rowCount = detectWorldGameRowCount(rows.size());
-    lcsWorldLayout=rowCount==47;
     const bool wide=isLcs64WorldHeader(currentLvzBytes,masterOffset);
     const uint32_t pointerBytes=wide?8u:4u,passTableOffset=wide?16u:8u;
-    const bool psp = isVcsPspCompiledWorld(currentLvzBytes, currentImgBytes);
+    const bool psp = isPspCompiledWorld(currentLvzBytes, currentImgBytes);
     const uint32_t instanceBytes=wide?120u:psp?68u:80u,matrixOffset=wide?56u:16u;
     // Do not clamp sGeomInstance.resId to the archive browser entry count here.
     // The WRLD Resource[] table index space is not the same thing as the sorted
@@ -3266,6 +3300,9 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
     // Serialised 0x8000 bits are initial runtime state, not permanent hiding.
     StorylandMasterResourceTableInfo nativeResources;
     const bool hasNativeResources=locateMasterResourceTable(currentLvzBytes,nativeResources);
+    lcsPspWorldLayout = rowCount == 37 && psp && hasNativeResources && nativeResources.stride == 8u;
+    lcsWorldLayout = rowCount == 47 || lcsPspWorldLayout;
+    lcsNativeSectorSelection = lcsPspWorldLayout;
     if(rowCount==47&&!wide&&hasNativeResources&&nativeResources.stride==8u) {
         // The 22-byte PS2 material list distinguishes this path from PSP and
         // wide LCS archives, whose existing selection behavior is retained.
@@ -3289,7 +3326,7 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
             masterAvailable[resource]=pointer>=0x40u&&pointer<nativeResources.dataEnd;
         }
     }
-    if(compiledSectorLod&&rowCount==37) {
+    if(compiledSectorLod&&!lcsWorldLayout&&rowCount==37) {
         const uint32_t count=readU32(currentLvzBytes,size_t(masterOffset)+0x2F0u);
         const uint64_t table=uint64_t(masterOffset)+readU32(currentLvzBytes,size_t(masterOffset)+0x2F4u);
         if(count<=1024u&&table+uint64_t(count)*16u<=currentLvzBytes.size())
@@ -3381,7 +3418,7 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
         sector.originZ = originZ;
         worldSectors.push_back(sector);
 
-        int passCount = rowCount == 47 ? 8 : 9;
+        int passCount = lcsWorldLayout ? 8 : 9;
         if (globalTab + passTableOffset + uint32_t(passCount) * pointerBytes > currentImgBytes.size()) {
             sectorIndex++;
             return;
@@ -3464,7 +3501,7 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
             uint64_t spanStop64 = std::min<uint64_t>(sectorEnd, uint64_t(globalTab) + uint64_t(stopPointer) - 0x20ull);
             if (spanStop64 <= spanStart64) continue;
 
-            const char* passName = passNameForIndex(rowCount, size_t(passIndex));
+            const char* passName = passNameForIndex(lcsWorldLayout ? 47 : rowCount, size_t(passIndex));
 
 
             uint64_t rowOffset64 = spanStart64;
@@ -3608,38 +3645,40 @@ void StorylandArchiveBrowser::buildWorldSectorsAndPlacements() {
                 !isWorldLikeIdent(readU32(currentLvzBytes, header))) break;
             float x = 0, y = 0, z = 0;
             sectorOriginForXY(rowCount, rows[rowIndex].second + index, uint32_t(rowIndex),
-                x, y, z, lcsNativeSectorSelection);
+                x, y, z,lcsNativeSectorSelection,lcsPspWorldLayout);
             parseSector(header, rows[rowIndex].second + index, uint32_t(rowIndex), x, y, z);
             parsedHeaders.insert(header);
         }
     }
 
-    if(rowCount==47) {
+    if(lcsWorldLayout) {
         // LCS names compiled render variants by their instance IDs and native
         // swap slots. Model-info IDs belong to the separate collision world.
         const auto nativeTable=[&](uint32_t pointer,uint64_t bytes) -> size_t {
             const uint64_t address=uint64_t(masterOffset)+pointer;
             return pointer>=0x20u&&address+bytes<=currentLvzBytes.size()?size_t(address):SIZE_MAX;
         };
-        if(uint64_t(masterOffset)+(wide?0x4C8u:0x338u)<=currentLvzBytes.size()) {
-            const uint32_t count=readU32(currentLvzBytes,size_t(masterOffset)+(wide?0x49Cu:0x320u));
-            const size_t table=nativeTable(readWorldPointer(currentLvzBytes,size_t(masterOffset)+(wide?0x4A0u:0x324u),wide),uint64_t(count)*4u);
+        // PSP omits ten 8-byte rows from this header.
+        const uint32_t shift = lcsPspWorldLayout ? 0x50u : 0u;
+        if(uint64_t(masterOffset)+(wide?0x4C8u:0x338u-shift)<=currentLvzBytes.size()) {
+            const uint32_t count=readU32(currentLvzBytes,size_t(masterOffset)+(wide?0x49Cu:0x320u-shift));
+            const size_t table=nativeTable(readWorldPointer(currentLvzBytes,size_t(masterOffset)+(wide?0x4A0u:0x324u-shift),wide),uint64_t(count)*4u);
             if(count<=32768u&&table!=SIZE_MAX)for(uint32_t index=0;index<count;++index) {
                 const size_t row=table+size_t(index)*4u;
                 const int32_t id=readI16(currentLvzBytes,row+2u);
                 if(id>=0)lcsPlacementConditions[uint32_t(id)]={currentLvzBytes[row],currentLvzBytes[row+1u]};
             }
-            const uint32_t interiorCount=readU32(currentLvzBytes,size_t(masterOffset)+(wide?0x4B8u:0x330u));
-            const size_t interiors=nativeTable(readWorldPointer(currentLvzBytes,size_t(masterOffset)+(wide?0x4C0u:0x334u),wide),uint64_t(interiorCount)*6u);
+            const uint32_t interiorCount=readU32(currentLvzBytes,size_t(masterOffset)+(wide?0x4B8u:0x330u-shift));
+            const size_t interiors=nativeTable(readWorldPointer(currentLvzBytes,size_t(masterOffset)+(wide?0x4C0u:0x334u-shift),wide),uint64_t(interiorCount)*6u);
             if(interiorCount<=32768u&&interiors!=SIZE_MAX)for(uint32_t index=0;index<interiorCount;++index) {
                 const size_t row=interiors+size_t(index)*6u;
                 const uint32_t x=currentLvzBytes[row],y=currentLvzBytes[row+1u];
                 const uint32_t nativeSector=readU16(currentLvzBytes,row+4u);
                 const uint64_t header=uint64_t(rows.front().first)+uint64_t(nativeSector)*0x20u;
-                if(y>=46u||x>=40u||header+0x20u>currentLvzBytes.size()||
+                if(y>=rows.size()-1u||x>=(lcsPspWorldLayout?32u:40u)||header+0x20u>currentLvzBytes.size()||
                     readU32(currentLvzBytes,size_t(header))!=WRLD_IDENT||parsedHeaders.count(uint32_t(header)))continue;
                 float xOrigin=0,yOrigin=0,zOrigin=0;
-                sectorOriginForXY(rowCount,x,y,xOrigin,yOrigin,zOrigin,lcsNativeSectorSelection);
+                sectorOriginForXY(rowCount,x,y,xOrigin,yOrigin,zOrigin,lcsNativeSectorSelection,lcsPspWorldLayout);
                 parseSector(uint32_t(header),x,y,xOrigin,yOrigin,zOrigin,true,
                     currentLvzBytes[row+2u],currentLvzBytes[row+3u]);
                 parsedHeaders.insert(uint32_t(header));
@@ -3824,7 +3863,7 @@ uint32_t StorylandArchiveBrowser::nativeWorldMasterOffset(bool includeVcs) const
     uint32_t offset=0;
     if(!readSectorRowsFromLvz(currentLvzBytes,rows,&offset))return UINT32_MAX;
     const int count=detectWorldGameRowCount(rows.size());
-    return count==47||(includeVcs&&count==37)?offset:UINT32_MAX;
+    return lcsPspWorldLayout||count==47||(includeVcs&&count==37)?offset:UINT32_MAX;
 }
 
 bool StorylandArchiveBrowser::nativeWorldTextureName(uint32_t resource,std::string& name) const {
@@ -3849,14 +3888,14 @@ bool StorylandArchiveBrowser::decodeLcsDynamicModel(uint32_t model,StorylandLcsD
     std::string& error) const {
     geometry={};
     if(nativeWorldMasterOffset(true)==UINT32_MAX) {
-        error="Compiled native objects require a validated Stories world archive.";return false;
+        error="Open a valid Stories world archive to read these objects.";return false;
     }
     std::vector<StorylandLcsDynamicModel> definitions;
     if(!storylandDecodeLcsDynamicModels(*this,definitions,error))return false;
     const auto definition=std::find_if(definitions.begin(),definitions.end(),
         [model](const auto& candidate){return candidate.model==model;});
     if(definition==definitions.end()) {
-        error="No compiled dynamic geometry for native model "+std::to_string(model)+".";return false;
+        error="No movable object mesh was found for model "+std::to_string(model)+".";return false;
     }
     StorylandLcsDynamicGeometry decoded;
     decoded.scale=definition->scale;decoded.offset=definition->offset;
@@ -3866,19 +3905,19 @@ bool StorylandArchiveBrowser::decodeLcsDynamicModel(uint32_t model,StorylandLcsD
         StorylandMasterResourceTableInfo master;size_t row=0;uint32_t pointer=0;
         if(!masterResourceRow(currentLvzBytes,uint32_t(resource),master,row,pointer)||
             pointer<0x40||pointer>=master.dataEnd||(master.stride==24u&&readU32(currentLvzBytes,row+16u)!=0u)) {
-            error="Native dynamic model "+std::to_string(model)+" has no master geometry resource.";return false;
+            error="Movable object model "+std::to_string(model)+" has no mesh in the main resource list.";return false;
         }
         const size_t end=masterResourcePayloadEnd(currentLvzBytes,master,pointer);size_t descriptor=pointer;
         StorylandWorldMesh mesh;
-        if(!parseWorldOverlayMeshNear(currentLvzBytes,pointer,end,UINT32_MAX,uint32_t(resource),mesh,descriptor,lcsWorldLayout?22u:24u,nativeWorldUses64BitPointers())||
+        if(!parseWorldOverlayMeshNear(currentLvzBytes,pointer,end,UINT32_MAX,uint32_t(resource),mesh,descriptor,lcsWorldLayout?22u:24u,nativeWorldUses64BitPointers(),lcsPspWorldLayout)||
             (!mesh.emptyGeometry&&(mesh.vertices.empty()||mesh.triangles.empty()))) {
-            error="Native dynamic model "+std::to_string(model)+" geometry could not be decoded.";return false;
+            error="Movable object model "+std::to_string(model)+" has mesh data Storyland could not read.";return false;
         }
         mesh.rawOffset=descriptor;mesh.textureScopeOffset=0;mesh.textureScopeInImg=false;
         mesh.nativeModelInfoId=int32_t(model);
         decoded.parts.push_back({std::move(mesh),pass!=0});
     }
-    if(decoded.parts.empty()) {error="Native dynamic model has no compiled render pass.";return false;}
+    if(decoded.parts.empty()) {error="The movable object model has no mesh to display.";return false;}
     geometry=std::move(decoded);error.clear();return true;
 }
 
@@ -3921,12 +3960,12 @@ bool StorylandArchiveBrowser::ensureLcsNativeDynamicInstances(const StorylandNat
                 StorylandWorldMesh mesh;
                 if(!masterResourceRow(currentLvzBytes,uint32_t(resource),master,row,pointer)||pointer<0x40||pointer>=master.dataEnd||
                     (master.stride==24u&&readU32(currentLvzBytes,row+16u)!=0u)) {
-                    error="LCS dynamic model "+std::to_string(instance.modelId)+" has no native master geometry resource.";return false;
+                    error="LCS movable object model "+std::to_string(instance.modelId)+" has no mesh in the main resource list.";return false;
                 }
                 const size_t end=masterResourcePayloadEnd(currentLvzBytes,master,pointer);size_t descriptor=pointer;
-                if(!parseWorldOverlayMeshNear(currentLvzBytes,pointer,end,sector->sectorIndex,uint32_t(resource),mesh,descriptor,22,nativeWorldUses64BitPointers())||
+                if(!parseWorldOverlayMeshNear(currentLvzBytes,pointer,end,sector->sectorIndex,uint32_t(resource),mesh,descriptor,22,nativeWorldUses64BitPointers(),lcsPspWorldLayout)||
                     (!mesh.emptyGeometry&&(mesh.vertices.empty()||mesh.triangles.empty()))) {
-                    error="LCS dynamic model "+std::to_string(instance.modelId)+" geometry could not be decoded.";return false;
+                    error="LCS movable object model "+std::to_string(instance.modelId)+" has mesh data Storyland could not read.";return false;
                 }
                 mesh.rawOffset=descriptor;mesh.textureScopeOffset=0;mesh.textureScopeInImg=false;
                 mesh.nativeModelInfoId=int32_t(instance.modelId);
@@ -4086,12 +4125,12 @@ std::vector<bool> StorylandArchiveBrowser::visibleSectorsAt(float x,float y,bool
         return result;
     }
     int32_t column=0,row=0;
-    if(lcsNativeSectorSelection) {
+    if(lcsNativeSectorSelection&&!lcsPspWorldLayout) {
         const auto cell=storylandLcsCameraSector(x,y);
         if(!cell.valid)return result;
         column=cell.column;row=cell.row;
     } else {
-        const auto cell=storylandVcsCameraSector(x,y);
+        const auto cell=storylandVcsCameraSector(x,y,lcsPspWorldLayout ? -2000.0f : -2400.0f);
         if(!cell.valid)return result;
         column=cell.column;row=cell.row;
     }
@@ -4122,6 +4161,7 @@ bool StorylandArchiveBrowser::lcsSwapConditionEnabled(const WorldSwapCondition& 
 }
 
 bool StorylandArchiveBrowser::placementEnabled(const StorylandWorldPlacement& placement,float hour) const {
+    if (!storylandNativeModelTimeVisible(placement.nativeModelTime, hour)) return false;
     if(!hiddenScriptPlacements.empty()) {
         const uintptr_t address=reinterpret_cast<uintptr_t>(&placement);
         const uintptr_t first=reinterpret_cast<uintptr_t>(worldPlacements.data());
@@ -4155,6 +4195,7 @@ bool StorylandArchiveBrowser::placementVisible(const StorylandWorldPlacement& pl
 
 bool StorylandArchiveBrowser::placementVisible(const StorylandWorldPlacement& placement,
     const std::vector<bool>& sectors,float hour) const {
+    if (!storylandNativeModelTimeVisible(placement.nativeModelTime, hour)) return false;
     if(placementVisible(placement,sectors))return true;
     for(const auto& membership:placement.conditionalVisibilitySectors)
         if(membership.sectorIndex<sectors.size()&&sectors[membership.sectorIndex]&&
@@ -4171,7 +4212,9 @@ bool StorylandArchiveBrowser::placementInSector(const StorylandWorldPlacement& p
 
 void StorylandArchiveBrowser::buildWorldMeshes() {
     worldPacketError.clear();
+    verifiedWorldResourceNames.clear();
     worldMeshCache.clear();
+    pspWorldMeshPreview = false;
     decodedWorldMeshKeys.clear();
     masterMeshResourceIdCache.clear();
     imgResourceRowCache.clear();
@@ -4182,7 +4225,7 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
     const bool hasGameRows = readSectorRowsFromLvz(currentLvzBytes, gameRows);
     const uint32_t materialRowLength = hasGameRows && gameRows.size() == 47u ? 22u : 24u;
     const bool wide=nativeWorldUses64BitPointers();
-    const bool psp = isVcsPspCompiledWorld(currentLvzBytes, currentImgBytes);
+    const bool psp = isPspCompiledWorld(currentLvzBytes, currentImgBytes);
     const auto validatePackets = [&](const std::vector<uint8_t>& bytes, size_t start,
                                      size_t end, uint32_t resource, const char* source) {
         if (psp || wide || !worldPacketError.empty()) return worldPacketError.empty();
@@ -4266,7 +4309,7 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
         if (!validatePackets(currentImgBytes, size_t(rawOffset), size_t(maxEnd), resourceId, "IMG")) return;
         StorylandWorldMesh mesh;
         size_t descriptorOffset = size_t(rawOffset);
-        if (!parseWorldOverlayMeshNear(currentImgBytes, size_t(rawOffset), size_t(maxEnd), sectorIndex, resourceId, mesh, descriptorOffset, materialRowLength,wide) ||
+        if (!parseWorldOverlayMeshNear(currentImgBytes, size_t(rawOffset), size_t(maxEnd), sectorIndex, resourceId, mesh, descriptorOffset, materialRowLength,wide,lcsPspWorldLayout) ||
             !mesh.emptyGeometry && (mesh.vertices.empty() || mesh.triangles.empty())) return;
         if (descriptorOffset != rawOffset &&
             !validatePackets(currentImgBytes, descriptorOffset, size_t(maxEnd), resourceId, "IMG")) return;
@@ -4304,6 +4347,10 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
     for (const StorylandWorldSector& sector : worldSectors) {
         uint64_t cont = sector.imgOffset;
         uint64_t declaredEnd = std::min<uint64_t>(currentImgBytes.size(), sector.imgOffset + sector.byteSize);
+        // Resource payloads end before the WRLD relocation list. In SUBURB
+        // the final resident allocation can be a complete eight-byte mesh.
+        const uint32_t dataEnd = readU32(currentLvzBytes, size_t(sector.headerOffset) + 12u);
+        if (dataEnd >= 0x20u) declaredEnd = std::min(declaredEnd, cont + dataEnd - 0x20u);
         auto nextContainer = std::upper_bound(containerStarts.begin(), containerStarts.end(), cont);
         uint64_t hardEnd = nextContainer == containerStarts.end() ? currentImgBytes.size() : *nextContainer;
         uint64_t end = std::min<uint64_t>(declaredEnd, hardEnd);
@@ -4316,7 +4363,7 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
         uint64_t listStart = cont + uint64_t(resourcesPointer) - 0x20ull;
         if (listStart < cont || listStart + 8ull > end) continue;
 
-        std::vector<uint64_t> resourceStarts;
+        std::vector<uint64_t> resourceStarts{listStart};
         if (listStart + uint64_t(resourceCount) * slaveStride > end) continue;
         for (uint32_t index = 0; index < resourceCount; ++index) {
             const size_t row = size_t(listStart) + size_t(index) * slaveStride;
@@ -4408,6 +4455,12 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
             const size_t payloadEnd = next == starts.end() ? size_t(masterTableInfo.dataEnd) : size_t(*next);
             if (payloadEnd <= pointer + 4u) continue;
 
+            if (psp) {
+                PspWorldGeometryLayout layout;
+                if (readPspWorldGeometryLayout(currentLvzBytes, pointer, payloadEnd, lcsPspWorldLayout, layout))
+                    masterMeshResourceIdCache.push_back(i);
+                continue;
+            }
             const size_t searchEnd = std::min(payloadEnd, size_t(pointer) + 0x180u);
             bool isMesh = false;
             for (size_t candidate = pointer; candidate + 4u <= searchEnd; candidate += 4u) {
@@ -4437,7 +4490,7 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
             if (!validatePackets(currentLvzBytes, pointer, payloadEnd, i, "LVZ")) continue;
             StorylandWorldMesh mesh;
             size_t descriptorOffset = pointer;
-            if (!parseWorldOverlayMeshNear(currentLvzBytes, pointer, payloadEnd, 0xFFFFFFFFu, i, mesh, descriptorOffset, materialRowLength,wide) ||
+            if (!parseWorldOverlayMeshNear(currentLvzBytes, pointer, payloadEnd, 0xFFFFFFFFu, i, mesh, descriptorOffset, materialRowLength,wide,lcsPspWorldLayout) ||
                 !mesh.emptyGeometry && (mesh.vertices.empty() || mesh.triangles.empty())) continue;
 
             mesh.rawOffset = descriptorOffset;
@@ -4563,7 +4616,7 @@ void StorylandArchiveBrowser::buildWorldMeshes() {
         const uint64_t table = base + tablePointer - 0x20u;
         if (table < base || table + uint64_t(count) * slaveStride > end) continue;
         std::vector<std::pair<uint32_t, uint64_t>> rows;
-        std::vector<uint64_t> starts;
+        std::vector<uint64_t> starts{table};
         for (uint32_t index = 0u; index < count; ++index) {
             const uint32_t id = readU32(currentImgBytes, size_t(table) + size_t(index) * slaveStride+(wide?8u:0u));
             const uint32_t pointer = readWorldPointer(currentImgBytes, size_t(table) + size_t(index) * slaveStride+(wide?0u:4u),wide);
@@ -4985,10 +5038,11 @@ bool StorylandArchiveBrowser::buildEntriesFromMobileLcsImg(std::string& errorMes
     compiledSectorLod=false;
     lcsNativeSectorSelection=false;
     worldBuildingSwaps.clear();
-    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;
+    lcsPlacementConditions.clear();lcsSectorConditions.clear();lcsWorldLayout=false;lcsPspWorldLayout=false;
     decodedWorldMeshKeys.clear();
     resetBuildingSwaps();
     worldMeshCache.clear();
+    pspWorldMeshPreview = false;
     masterMeshResourceIdCache.clear();
     directTextureCache.clear();
     imgResourceRowCache.clear();
@@ -5122,7 +5176,7 @@ bool StorylandArchiveBrowser::buildEntriesFromMobileLcsImg(std::string& errorMes
     }
 
     if (archiveEntries.empty()) {
-        errorMessage = "No sector-aligned RenderWare 3.1 DFF clumps or PSP texture dictionaries were found. This is not the supported Mobile LCS raw gta3.img layout.";
+        errorMessage = "No readable Mobile LCS models or PSP textures were found. Storyland cannot open this gta3.img format.";
         return false;
     }
 
@@ -5154,17 +5208,17 @@ bool StorylandArchiveBrowser::buildEntriesFromMobileLcsImg(std::string& errorMes
     }
 
     currentImgKind = StorylandImgKind::MobileLcsRaw;
-    currentLevelSummary = "Mobile LCS raw IMG scan: " + std::to_string(mdlCount) +
-        " sector-aligned Leeds MDLs, " + std::to_string(dffCount) +
-        " RenderWare DFF clumps, " + std::to_string(txdCount) +
-        " PSP RenderWare texture dictionaries, " + std::to_string(textureCount) +
-        " named textures, " + std::to_string(ifpCount) + " IFP animation banks; names from a matching DIR are used when available.";
+    currentLevelSummary = "Mobile LCS IMG scan: " + std::to_string(mdlCount) +
+        " MDL models, " + std::to_string(dffCount) +
+        " DFF models, " + std::to_string(txdCount) +
+        " PSP texture collections, " + std::to_string(textureCount) +
+        " named textures, " + std::to_string(ifpCount) + " IFP animation collections. File names come from the matching DIR when available.";
     currentImgSize = currentImgBytes.size();
     errorMessage.clear();
     return true;
 }
 
-bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& errorMessage) {
+bool StorylandArchiveBrowser::buildEntriesFromRawStoriesImg(std::string& errorMessage) {
     archiveEntries.clear();
     worldPlacements.clear();
     worldSectors.clear();
@@ -5173,13 +5227,14 @@ bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& erro
     worldBuildingSwaps.clear();
     resetBuildingSwaps();
     worldMeshCache.clear();
+    pspWorldMeshPreview = false;
     masterMeshResourceIdCache.clear();
     directTextureCache.clear();
     imgResourceRowCache.clear();
     resourceResolutionCache.clear();
 
     if (currentImgBytes.size() < 2048u) {
-        errorMessage = "IMG is too small to be a PS2 Stories streaming archive.";
+        errorMessage = "IMG is too small to be a Stories streaming archive.";
         return false;
     }
 
@@ -5191,6 +5246,7 @@ bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& erro
     };
     std::vector<RawStart> starts;
     uint32_t xtxCount = 0, mdlCount = 0, animCount = 0, col2Count = 0;
+    uint32_t pspTextureEvidence = 0, ps2TextureEvidence = 0;
     const size_t sectorCount = currentImgBytes.size() / 2048u;
     starts.reserve(sectorCount / 8u);
 
@@ -5200,8 +5256,28 @@ bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& erro
         RawStart start;
         start.sector = static_cast<uint32_t>(sector);
         start.ident = ident;
-        if (ident == 0x00746578u) { // retail Stories PS2 XTX/XET archive signature
+        if (ident == 0x00746578u) { // Shared PSP/PS2 XTX/XET signature.
             start.ext = ".xtx"; start.label = "xtx"; ++xtxCount;
+            const uint32_t size = readU32(currentImgBytes, off + 8u);
+            if (size >= 0x30u && size <= currentImgBytes.size() - off) {
+                const uint32_t marker = readU32(currentImgBytes, off + 0x20u);
+                const uint32_t link = readU32(currentImgBytes, off + 0x2Cu);
+                if (link >= 0x38u && uint64_t(link) + 0x48u <= size) {
+                    const uint32_t header = readU32(currentImgBytes, off + link - 8u);
+                    if (header >= 0x30u && uint64_t(header) + 16u <= size) {
+                        const size_t h = off + header;
+                        const uint32_t raster = readU32(currentImgBytes, h + 4u);
+                        const uint16_t pitch = uint16_t(currentImgBytes[h+8u]) | uint16_t(currentImgBytes[h+9u]) << 8u;
+                        const uint16_t flags = uint16_t(currentImgBytes[h+14u]) | uint16_t(currentImgBytes[h+15u]) << 8u;
+                        StorylandPspTextureLayout layout;
+                        if ((marker == 0x106u || marker == 0xCC06u) && raster >= 0x30u &&
+                            storylandResolvePspNativeTextureLayout(raster, currentImgBytes[h+10u],
+                                currentImgBytes[h+11u], currentImgBytes[h+12u], currentImgBytes[h+13u],
+                                pitch, flags, size, layout)) ++pspTextureEvidence;
+                        else if (marker == 0x8606u || marker == 0xCC06u) ++ps2TextureEvidence;
+                    }
+                }
+            }
         } else if (ident == 0x006d646cu) { // Leeds MDL
             start.ext = ".mdl"; start.label = "mdl"; ++mdlCount;
         } else if (ident == 0x616e696du) { // PS2 Leeds ANIM: bytes "mina"
@@ -5218,10 +5294,11 @@ bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& erro
     // Requiring both families prevents isolated bytes inside some other GTA IMG
     // from being mistaken for a VCS/LCS PS2 streaming archive.
     if (xtxCount < 4u || mdlCount < 4u) {
-        errorMessage = "The raw IMG does not contain a convincing PS2 Stories MDL/XTX signature population.";
+        errorMessage = "Storyland could not recognize this IMG as a Stories model and texture archive.";
         return false;
     }
 
+    const bool psp = pspTextureEvidence >= 4u && pspTextureEvidence > ps2TextureEvidence;
     std::sort(starts.begin(), starts.end(), [](const RawStart& a, const RawStart& b) {
         return a.sector < b.sector;
     });
@@ -5241,16 +5318,16 @@ bool StorylandArchiveBrowser::buildEntriesFromRawPs2StoriesImg(std::string& erro
         entry.chunkIdent = starts[i].ident;
         entry.usesLvzChunkHeader = false;
         char name[96] = {};
-        std::snprintf(name, sizeof(name), "raw_ps2_%s_s%05u%s", starts[i].label, startSector, starts[i].ext);
+        std::snprintf(name, sizeof(name), "raw_%s_%s_s%05u%s", psp ? "psp" : "ps2", starts[i].label, startSector, starts[i].ext);
         entry.name = name;
         archiveEntries.push_back(std::move(entry));
     }
 
-    currentImgKind = StorylandImgKind::Ps2StoriesRaw;
-    currentLevelSummary = "PS2 Stories raw IMG signature scan: " + std::to_string(xtxCount) +
-        " XTX, " + std::to_string(mdlCount) + " MDL, " + std::to_string(animCount) +
-        " ANIM, " + std::to_string(col2Count) +
-        " COL2 candidate starts. GAME.DTZ/LVZ is required for authoritative names and allocation boundaries.";
+    currentImgKind = psp ? StorylandImgKind::PspStoriesRaw : StorylandImgKind::Ps2StoriesRaw;
+    currentLevelSummary = std::string(psp ? "PSP" : "PS2") + " Stories IMG scan: " + std::to_string(xtxCount) +
+        " possible XTX files, " + std::to_string(mdlCount) + " possible MDL files, " + std::to_string(animCount) +
+        " possible ANIM files, " + std::to_string(col2Count) +
+        " possible COL2 files. Open the matching GAME.DTZ/LVZ for the original file names and stored sizes.";
     currentImgSize = currentImgBytes.size();
     errorMessage.clear();
     return true;
@@ -5260,7 +5337,7 @@ bool StorylandArchiveBrowser::buildEntriesFromLvzAndImg(std::string& errorMessag
     archiveEntries.clear();
 
     if (currentLvzBytes.size() < 0x20) {
-        errorMessage = "Inflated LVZ data is too small.";
+        errorMessage = "The unpacked LVZ file is too small.";
         return false;
     }
 
@@ -5273,8 +5350,10 @@ bool StorylandArchiveBrowser::buildEntriesFromLvzAndImg(std::string& errorMessag
     uint32_t topFileSize = readU32(currentLvzBytes, 8);
     uint32_t topDataSize = readU32(currentLvzBytes, 12);
     std::vector<std::pair<uint32_t, uint32_t>> sectorRows;
+    StorylandMasterResourceTableInfo resources;
     const bool lcsWorld = readSectorRowsFromLvz(currentLvzBytes, sectorRows) &&
-                          sectorRows.size() == 47u;
+        (sectorRows.size() == 47u || (sectorRows.size() == 37u &&
+            locateMasterResourceTable(currentLvzBytes, resources) && resources.stride == 8u));
 
     uint32_t worldCount = 0;
     uint32_t areaCount = 0;
@@ -5334,6 +5413,7 @@ bool StorylandArchiveBrowser::buildEntriesFromLvzAndImg(std::string& errorMessag
     // The actual chunk in IMG starts with "AERA" and contains models/textures.
     uint32_t areaDescriptorTableCount = 0;
     uint32_t areaDescriptorEntryCount = 0;
+    std::set<std::pair<int16_t, int16_t>> namedAreaCoordinates;
     for (size_t meta = 0x20; meta + 8 <= std::min<size_t>(currentLvzBytes.size(), 0x380); meta += 4) {
         uint32_t descriptorCount = readU32(currentLvzBytes, meta + 0);
         uint32_t descriptorTable = readU32(currentLvzBytes, meta + 4);
@@ -5357,7 +5437,6 @@ bool StorylandArchiveBrowser::buildEntriesFromLvzAndImg(std::string& errorMessag
         areaDescriptorTableCount++;
         for (uint32_t i = 0; i < descriptorCount; ++i) {
             size_t row = size_t(descriptorTable) + size_t(i) * 16u;
-            uint32_t areaId = readU32(currentLvzBytes, row + 0);
             uint32_t imgOffset = readU32(currentLvzBytes, row + 4);
             uint32_t tableFileSize = readU32(currentLvzBytes, row + 8);
             uint32_t areaIdent = imgOffset + 4 <= currentImgBytes.size() ? readU32(currentImgBytes, imgOffset) : 0;
@@ -5380,7 +5459,20 @@ bool StorylandArchiveBrowser::buildEntriesFromLvzAndImg(std::string& errorMessag
             entry.usesLvzChunkHeader = false;
 
             char name[128] = {};
-            std::snprintf(name, sizeof(name), "area%u.area", areaCount++);
+            if (!lcsWorld) {
+                // VCS AERA descriptors encode grid coordinates as two signed
+                // 16-bit values. These are labels, not stored filenames.
+                const int16_t areaX = readI16(currentLvzBytes, row);
+                const int16_t areaY = readI16(currentLvzBytes, row + 2u);
+                if (namedAreaCoordinates.emplace(areaX, areaY).second)
+                    std::snprintf(name, sizeof(name), "area_x%d_y%d.area", int(areaX), int(areaY));
+                else
+                    std::snprintf(name, sizeof(name), "area_x%d_y%d_offset%08x.area",
+                        int(areaX), int(areaY), imgOffset);
+            } else {
+                std::snprintf(name, sizeof(name), "area%u.area", areaCount);
+            }
+            ++areaCount;
             entry.name = name;
             archiveEntries.push_back(entry);
             areaDescriptorEntryCount++;
@@ -5421,6 +5513,7 @@ bool StorylandArchiveBrowser::buildEntriesFromClassicDir(
     worldBuildingSwaps.clear();
     resetBuildingSwaps();
     worldMeshCache.clear();
+    pspWorldMeshPreview = false;
     masterMeshResourceIdCache.clear();
     directTextureCache.clear();
     imgResourceRowCache.clear();
@@ -5438,6 +5531,44 @@ bool StorylandArchiveBrowser::buildEntriesFromClassicDir(
     const size_t rowCount = dirBytes.size() / 32u;
     if (rowCount == 0u || rowCount > 200000u) {
         errorMessage = "Classic GTA DIR entry count is invalid.";
+        return false;
+    }
+
+    // Native Stories directories can look like classic DIR files even when
+    // their sector offsets belong to a different revision of the IMG.  Only
+    // apply native validation when several rows independently identify this
+    // format, so ordinary classic and mobile IMG archives retain their loader.
+    size_t nativeHeaderMatches = 0u;
+    size_t nativeHeaderMismatches = 0u;
+    for (size_t rowIndex = 0u; rowIndex < rowCount; ++rowIndex) {
+        const size_t row = rowIndex * 32u;
+        std::string name;
+        for (size_t c = 0u; c < 24u && dirBytes[row + 8u + c] != 0u; ++c)
+            name.push_back(char(std::tolower(static_cast<unsigned char>(dirBytes[row + 8u + c]))));
+        const size_t dot = name.find_last_of('.');
+        const std::string extension = dot == std::string::npos ? std::string() : name.substr(dot);
+        uint32_t expected = 0u;
+        if (extension == ".mdl") expected = 0x006d646cu;
+        else if (extension == ".xtx") expected = 0x00746578u;
+        else if (extension == ".col2") expected = 0x636f6c32u;
+        else if (extension == ".anim") expected = 0x616e696du;
+        else continue;
+
+        const uint64_t start = uint64_t(readU32(dirBytes, row)) * 2048ull;
+        const uint64_t length = uint64_t(readU32(dirBytes, row + 4u)) * 2048ull;
+        if (length < 4u || start > currentImgBytes.size() ||
+            length > uint64_t(currentImgBytes.size()) - start ||
+            readU32(currentImgBytes, size_t(start)) != expected) {
+            ++nativeHeaderMismatches;
+        } else {
+            ++nativeHeaderMatches;
+        }
+    }
+    if (nativeHeaderMatches >= 8u && nativeHeaderMismatches != 0u) {
+        errorMessage = "Native Stories IMG/DIR mismatch: " +
+            std::to_string(nativeHeaderMismatches) +
+            " directory entries do not match the IMG resource headers or bounds. "
+            "Use a matching directory for this IMG.";
         return false;
     }
 
@@ -5523,7 +5654,7 @@ bool StorylandArchiveBrowser::buildEntriesFromClassicDir(
     }
 
     if (archiveEntries.empty()) {
-        errorMessage = "No valid IMG ranges were found in the companion DIR.";
+        errorMessage = "The matching DIR file has no valid entries for this IMG.";
         return false;
     }
 
@@ -5533,9 +5664,9 @@ bool StorylandArchiveBrowser::buildEntriesFromClassicDir(
     currentImgKind = mobileLayout ? StorylandImgKind::MobileLcsDir : StorylandImgKind::ClassicDir;
     currentLevelSummary =
         (mobileLayout ? std::string("LCS Mobile IMG + DIR: ") : std::string("Classic GTA IMG + DIR: ")) + std::to_string(validRows) +
-        " valid directory entries, " + std::to_string(mdlRows) +
-        " MDL payloads, " + std::to_string(rwRows) +
-        " RenderWare payloads. DIR sectors use 2048-byte units.";
+        " files, " + std::to_string(mdlRows) +
+        " MDL models, " + std::to_string(rwRows) +
+        " RenderWare models or texture collections. File locations in the DIR use blocks of 2048 bytes.";
     currentImgSize = currentImgBytes.size();
     errorMessage.clear();
     return true;
@@ -5601,7 +5732,7 @@ bool StorylandArchiveBrowser::loadZmgFromFile(
 
     std::vector<uint8_t> unpacked;
     if (!inflateLvzBytes(packed, unpacked, errorMessage)) {
-        errorMessage = "ZMG is not a valid bounded zlib stream: " + errorMessage;
+        errorMessage = "Storyland could not unpack the ZMG file: " + errorMessage;
         return false;
     }
 
@@ -5643,18 +5774,15 @@ bool StorylandArchiveBrowser::loadZmgFromFile(
 
     archiveEntries.push_back(std::move(entry));
     currentLevelSummary =
-        "LCS beta ZMG: zlib decompressed " + std::to_string(packed.size()) +
-        " bytes to " + std::to_string(currentImgBytes.size()) +
-        " bytes. The inflated payload is exposed as an analyzable/exportable resource.";
+        "LCS beta ZMG: unpacked " + std::to_string(packed.size()) +
+        " bytes into " + std::to_string(currentImgBytes.size()) +
+        " bytes. Select the unpacked file to view or export it.";
     errorMessage.clear();
     return true;
 }
 
-bool StorylandArchiveBrowser::loadLvzWithCompanionImg(const std::wstring& lvzPath, std::string& errorMessage,
-    const StorylandVcsModloader* mods) {
-    clear();
-
-    std::vector<uint8_t> packedLvz;
+std::filesystem::path StorylandArchiveBrowser::resolveLvzCompanionImg(const std::filesystem::path& lvzPath,
+    const StorylandVcsModloader* mods,std::filesystem::path* effectiveLvz) {
     std::filesystem::path originalLvz(lvzPath);
     if (mods) {
         for (const auto& file : mods->files()) {
@@ -5664,7 +5792,7 @@ bool StorylandArchiveBrowser::loadLvzWithCompanionImg(const std::wstring& lvzPat
             break;
         }
     }
-    const auto effectiveLvz = mods ? mods->resolveRetailPath(originalLvz) : originalLvz;
+    if(effectiveLvz)*effectiveLvz=mods?mods->resolveRetailPath(originalLvz):originalLvz;
     std::wstring imgPath;
     autoFindCompanionImgForLvz(originalLvz.wstring(), imgPath);
     if (mods) {
@@ -5674,8 +5802,17 @@ bool StorylandArchiveBrowser::loadLvzWithCompanionImg(const std::wstring& lvzPat
             mods->resolveRetailPath(std::filesystem::path(imgPath));
         imgPath = effectiveImg.wstring();
     }
+    return imgPath;
+}
+
+bool StorylandArchiveBrowser::loadLvzWithCompanionImg(const std::wstring& lvzPath, std::string& errorMessage,
+    const StorylandVcsModloader* mods) {
+    clear();
+    std::vector<uint8_t> packedLvz;
+    std::filesystem::path effectiveLvz;
+    const auto imgPath=resolveLvzCompanionImg(lvzPath,mods,&effectiveLvz).wstring();
     if (imgPath.empty()) {
-        errorMessage = "IMG not found for " + originalLvz.string() +
+        errorMessage = "IMG not found for " + std::filesystem::path(lvzPath).string() +
             ". Supply its matching retail or Modloader IMG file.";
         return false;
     }
@@ -5750,7 +5887,9 @@ bool StorylandArchiveBrowser::loadImgFromFile(const std::wstring& imgPath, std::
                 currentImgBytes = std::move(imgBytes);
                 currentImgSize = currentImgBytes.size();
                 if (buildEntriesFromClassicDir(dirBytes, errorMessage)) return true;
+                const bool nativeMismatch = errorMessage.rfind("Native Stories IMG/DIR mismatch:", 0u) == 0u;
                 clear();
+                if (nativeMismatch) return false;
             }
         }
     }
@@ -5777,7 +5916,7 @@ bool StorylandArchiveBrowser::loadImgFromFile(const std::wstring& imgPath, std::
     // a handful of embedded/chance RW chunk headers cannot label the whole IMG
     // as Mobile LCS.
     std::string ps2Error;
-    if (buildEntriesFromRawPs2StoriesImg(ps2Error)) return true;
+    if (buildEntriesFromRawStoriesImg(ps2Error)) return true;
 
     // Only after PS2 Stories has been ruled out do we attempt the Mobile LCS
     // RenderWare 3.1 raw-IMG format.
@@ -5785,7 +5924,7 @@ bool StorylandArchiveBrowser::loadImgFromFile(const std::wstring& imgPath, std::
 
     const std::string mobileError = errorMessage;
     clear();
-    errorMessage = "IMG format is not identified safely. PS2 Stories probe: " + ps2Error +
+    errorMessage = "Storyland could not recognize the IMG format. PS2 Stories check: " + ps2Error +
         " Mobile LCS probe: " + mobileError;
     return false;
 }
@@ -5806,25 +5945,28 @@ uint64_t StorylandArchiveBrowser::imgFileSize() const { return currentImgSize; }
 std::string StorylandArchiveBrowser::levelSummary() const { return currentLevelSummary; }
 StorylandImgKind StorylandArchiveBrowser::imgKind() const { return currentImgKind; }
 bool StorylandArchiveBrowser::isPs2StoriesRawImg() const { return currentImgKind == StorylandImgKind::Ps2StoriesRaw; }
+bool StorylandArchiveBrowser::isPspStoriesRawImg() const { return currentImgKind == StorylandImgKind::PspStoriesRaw; }
 bool StorylandArchiveBrowser::isMobileLcsRawImg() const { return currentImgKind == StorylandImgKind::MobileLcsRaw || currentImgKind == StorylandImgKind::MobileLcsDir; }
 bool StorylandArchiveBrowser::hasClassicDirContext() const { return currentImgKind == StorylandImgKind::ClassicDir || currentImgKind == StorylandImgKind::MobileLcsDir; }
 
 std::string StorylandArchiveBrowser::resourceDisplayName(uint32_t resourceId) const {
     auto found = masterResourceNameOverrides.find(resourceId);
     if (found != masterResourceNameOverrides.end() && !found->second.empty()) return found->second;
+    const auto verified = verifiedWorldResourceNames.find(resourceId);
+    if (verified != verifiedWorldResourceNames.end()) return verified->second;
     return "model" + std::to_string(resourceId) + ".mdl";
 }
 
 bool StorylandArchiveBrowser::extractEntryBytes(size_t index, std::vector<uint8_t>& outBytes, std::string& errorMessage) const {
     if (index >= archiveEntries.size()) {
-        errorMessage = "Archive entry index out of range.";
+        errorMessage = "The selected archive entry does not exist.";
         return false;
     }
 
     const StorylandArchiveEntry& entry = archiveEntries[index];
     if (entry.byteOffset > currentImgBytes.size() ||
         entry.byteSize > uint64_t(currentImgBytes.size()) - entry.byteOffset) {
-        errorMessage = "Archive entry byte range is outside the loaded IMG/ZMG buffer.";
+        errorMessage = "The selected archive entry points outside the IMG or ZMG file.";
         return false;
     }
 
@@ -5870,11 +6012,11 @@ bool StorylandArchiveBrowser::rebuildParsedCaches(std::string& errorMessage) {
 bool StorylandArchiveBrowser::replaceEntryBytes(size_t index, const std::vector<uint8_t>& replacementBytes, std::string& report, std::string& errorMessage) {
     report.clear();
     if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
+        errorMessage="You can open and view 64-bit LCS world archives. Editing them is not supported yet.";return false;
     }
 
     if (index >= archiveEntries.size()) {
-        errorMessage = "Archive entry index out of range.";
+        errorMessage = "The selected archive entry does not exist.";
         return false;
     }
     if (replacementBytes.empty()) {
@@ -5882,7 +6024,7 @@ bool StorylandArchiveBrowser::replaceEntryBytes(size_t index, const std::vector<
         return false;
     }
     if (currentImgBytes.empty() || currentLvzBytes.empty()) {
-        errorMessage = "Open a retail LVZ+IMG pair before replacing an embedded resource.";
+        errorMessage = "Open matching original LVZ and IMG files before replacing an item inside them.";
         return false;
     }
 
@@ -5934,7 +6076,7 @@ bool StorylandArchiveBrowser::replaceEntryBytes(size_t index, const std::vector<
     }
 
     if (newImgBytes.empty()) {
-        errorMessage = "Replacement resolved to an empty IMG payload.";
+        errorMessage = "The replacement contains no IMG data.";
         return false;
     }
     if (newImgBytes.size() > 0x08000000u) {
@@ -6041,7 +6183,7 @@ bool StorylandArchiveBrowser::replaceEntryBytes(size_t index, const std::vector<
 
     if (!std::equal(newImgBytes.begin(), newImgBytes.end(), currentImgBytes.begin() + size_t(oldStart))) {
         rollbackReplacement();
-        errorMessage = "Replacement verification failed: IMG bytes do not match the requested replacement payload.";
+        errorMessage = "The replacement check failed: the IMG data does not match the replacement file.";
         return false;
     }
 
@@ -6105,7 +6247,7 @@ bool StorylandArchiveBrowser::extractWorldMeshResourceBytes(uint32_t resourceId,
     outBytes.clear();
 
     if (currentImgBytes.empty() || worldSectors.empty()) {
-        errorMessage = "Open a retail LVZ+IMG pair before extracting a real mesh resource.";
+        errorMessage = "Open matching original LVZ and IMG files before extracting a mesh.";
         return false;
     }
 
@@ -6162,7 +6304,7 @@ bool StorylandArchiveBrowser::extractWorldMeshResourceBytes(uint32_t resourceId,
             }
 
             if (rawEnd <= rows[rowIndex].rawOffset || rawEnd > currentImgBytes.size()) {
-                errorMessage = "Located mesh resource span is invalid.";
+                errorMessage = "The mesh points to an invalid part of the file.";
                 return false;
             }
 
@@ -6171,7 +6313,7 @@ bool StorylandArchiveBrowser::extractWorldMeshResourceBytes(uint32_t resourceId,
         }
     }
 
-    errorMessage = "That real mesh resource id was not found in any sector resource table.";
+    errorMessage = "No mesh with that resource ID was found in the world area lists.";
     return false;
 }
 
@@ -6238,10 +6380,143 @@ static bool findRuntimeSafeSectorPayloadOffset(
     return false;
 }
 
+bool StorylandArchiveBrowser::canEditWorldRecords(std::string& error) const {
+    if (lcsPspWorldLayout) {
+        error = "LCS PSP uses 68-byte GE placements and native compact mesh/material records. "
+            "The editor can export this archive, but has no writer for these records.";
+        return false;
+    }
+    if (nativeWorldUses64BitPointers()) {
+        error = "You can open and view 64-bit LCS world archives. Editing them is not supported yet.";
+        return false;
+    }
+    return true;
+}
+
+bool StorylandArchiveBrowser::canReplaceWorldMeshResource(std::string& errorMessage) const {
+    if (!canEditWorldRecords(errorMessage)) return false;
+    if (currentImgBytes.empty() || currentLvzBytes.empty() || worldSectors.empty()) {
+        errorMessage = "Open matching original LVZ and IMG files before replacing a mesh.";
+        return false;
+    }
+    errorMessage.clear();
+    return true;
+}
+
+bool StorylandArchiveBrowser::isPspCompiledWorldArchive() const {
+    return isPspCompiledWorld(currentLvzBytes, currentImgBytes);
+}
+
+bool StorylandArchiveBrowser::previewPspWorldMeshResource(uint32_t resourceId,
+    const StorylandModelFile& model, std::string& errorMessage) {
+    errorMessage.clear();
+    if (!isPspCompiledWorld(currentLvzBytes, currentImgBytes)) {
+        errorMessage = "This preview is available for PSP world meshes only.";
+        return false;
+    }
+    const auto& points = model.previewPoints();
+    const auto& triangles = model.previewTriangles();
+    const auto& texcoords = model.previewTexcoords();
+    const auto& prelights = model.previewPrelights();
+    if (points.empty() || triangles.empty()) {
+        errorMessage = "The replacement model has no readable geometry.";
+        return false;
+    }
+    const auto sourceBounds = storylandMeshBounds(points);
+    if (!sourceBounds.valid) {
+        errorMessage = "The replacement has invalid vertex positions.";
+        return false;
+    }
+    for (const auto& triangle : triangles) {
+        if (triangle.a >= points.size() || triangle.b >= points.size() || triangle.c >= points.size()) {
+            errorMessage = "The replacement has an invalid triangle index.";
+            return false;
+        }
+    }
+    for (const auto& uv : texcoords) {
+        if (!std::isfinite(uv.u) || !std::isfinite(uv.v)) {
+            errorMessage = "The replacement has invalid texture coordinates.";
+            return false;
+        }
+    }
+    for (const auto& point : points) {
+        if (point.hasNormal && (!std::isfinite(point.nx) || !std::isfinite(point.ny) || !std::isfinite(point.nz))) {
+            errorMessage = "The replacement has invalid vertex normals.";
+            return false;
+        }
+    }
+
+    std::vector<std::pair<size_t, StorylandWorldMesh>> replacements;
+    for (size_t index = 0; index < worldMeshCache.size(); ++index) {
+        const auto& original = worldMeshCache[index];
+        if (original.resourceIndex != resourceId || original.emptyGeometry || !original.bounds.valid) continue;
+        std::vector<uint32_t> originalTextures;
+        for (const auto& triangle : original.triangles) {
+            if (std::find(originalTextures.begin(), originalTextures.end(), triangle.textureId) == originalTextures.end())
+                originalTextures.push_back(triangle.textureId);
+        }
+        StorylandWorldMesh replacement = original;
+        replacement.vertices.clear();
+        replacement.triangles.clear();
+        replacement.pspStrips.clear();
+        replacement.nativeHasNormals = false;
+        replacement.vertices.reserve(points.size());
+        replacement.triangles.reserve(triangles.size());
+        for (size_t pointIndex = 0; pointIndex < points.size(); ++pointIndex) {
+            const auto& point = points[pointIndex];
+            StorylandWorldMeshVertex vertex;
+            vertex.x = point.x; vertex.y = point.y; vertex.z = point.z;
+            if (pointIndex < texcoords.size()) {
+                vertex.u = texcoords[pointIndex].u;
+                vertex.v = texcoords[pointIndex].v;
+            }
+            if (pointIndex < prelights.size() && prelights[pointIndex].valid) {
+                const auto& color = prelights[pointIndex];
+                vertex.red = color.red; vertex.green = color.green;
+                vertex.blue = color.blue; vertex.alpha = color.alpha;
+                vertex.hasPrelight = true;
+            }
+            if (point.hasNormal) {
+                vertex.nx = point.nx; vertex.ny = point.ny; vertex.nz = point.nz;
+                replacement.nativeHasNormals = true;
+            }
+            replacement.vertices.push_back(vertex);
+        }
+        for (const auto& source : triangles) {
+            StorylandWorldMeshTriangle triangle;
+            triangle.a = source.a; triangle.b = source.b; triangle.c = source.c;
+            if (!originalTextures.empty()) {
+                const size_t material = source.materialIndex < originalTextures.size() ? source.materialIndex : 0u;
+                triangle.textureId = originalTextures[material];
+            }
+            replacement.triangles.push_back(triangle);
+        }
+        replacement.materialCount = uint32_t(originalTextures.size());
+        replacement.bounds = storylandMeshBounds(replacement.vertices);
+        if (!replacement.bounds.valid) {
+            errorMessage = "The replacement produced invalid preview geometry.";
+            return false;
+        }
+        replacements.emplace_back(index, std::move(replacement));
+    }
+    if (replacements.empty()) {
+        errorMessage = "No readable PSP world mesh was found for the selected resource.";
+        return false;
+    }
+    for (auto& replacement : replacements)
+        worldMeshCache[replacement.first] = std::move(replacement.second);
+    pspWorldMeshPreview = true;
+    return true;
+}
+
 bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId, const std::vector<uint8_t>& replacementBytes, std::string& report, std::string& errorMessage) {
     report.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
+    if (!canEditWorldRecords(errorMessage)) return false;
+
+    if (isPspCompiledWorld(currentLvzBytes, currentImgBytes)) {
+        errorMessage = "Saving replacement geometry into a PSP world archive is not available. "
+            "The PS2 VIF writer cannot produce PSP geometry.";
+        return false;
     }
 
     if (replacementBytes.empty()) {
@@ -6249,7 +6524,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
         return false;
     }
     if (currentImgBytes.empty() || currentLvzBytes.empty() || worldSectors.empty()) {
-        errorMessage = "Open a retail LVZ+IMG pair before replacing a real mesh resource.";
+        errorMessage = "Open matching original LVZ and IMG files before replacing a mesh.";
         return false;
     }
 
@@ -6258,7 +6533,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
     bool replacementWasConvertedFromMdl = false;
     std::vector<uint8_t> replacementPayload = normalizeWorldMeshReplacementPayload(replacementBytes);
     if (replacementPayload.empty()) {
-        errorMessage = "Replacement resolved to an empty payload.";
+        errorMessage = "The replacement contains no data.";
         return false;
     }
     if (replacementPayload.size() > 0x08000000u) {
@@ -6274,7 +6549,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
             StorylandModelFile replacementModel;
             std::string modelError;
             if (!replacementModel.loadFromMemory(replacementBytes, L"replacement.mdl", modelError)) {
-                errorMessage = "Replacement MDL could not be parsed as a Leeds model: " + modelError;
+                errorMessage = "Storyland could not read the replacement MDL as a Leeds model: " + modelError;
                 return false;
             }
             if (replacementModel.modelKind() != StorylandModelKind::SimpleModel) {
@@ -6285,7 +6560,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
                 return false;
             }
             if (replacementModel.previewTriangles().empty() || replacementModel.previewPoints().empty()) {
-                errorMessage = "Replacement SimpleModel has no parseable render geometry.";
+                errorMessage = "The replacement simple model has no readable mesh.";
                 return false;
             }
         }
@@ -6427,7 +6702,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
         }
 
         if (!masterIsMesh) {
-            errorMessage = "That real mesh resource id was not found in a sector Resource[] table or as a master WRLD model resource.";
+            errorMessage = "No mesh with that resource ID was found in the world area lists or main world model list.";
             return false;
         }
 
@@ -6577,7 +6852,7 @@ bool StorylandArchiveBrowser::replaceWorldMeshResourceBytes(uint32_t resourceId,
     }
     if (parsedAfter == 0u || trianglesAfter == 0u) {
         rollbackMeshReplacement();
-        errorMessage = "Replacement reparsed without a visible WRLD mesh. The LVZ/IMG transaction was rolled back.";
+        errorMessage = "The replacement contained no visible world mesh. The LVZ and IMG changes were undone.";
         return false;
     }
 
@@ -6632,11 +6907,11 @@ bool StorylandArchiveBrowser::exportDirectTextureAsXtx(
 
     const StorylandDirectTextureResource& texture = directTextureCache[textureIndex];
     if (texture.width <= 0 || texture.height <= 0 || texture.rgba.empty()) {
-        errorMessage = "The selected LVZ/IMG texture has no decoded pixel data.";
+        errorMessage = "Storyland could not read any pixels from the selected LVZ/IMG texture.";
         return false;
     }
 
-    const uint8_t outputBpp = texture.bpp <= 4 ? 4u : 8u;
+    const uint8_t outputBpp = texture.pspRaster ? uint8_t(texture.bpp) : texture.bpp <= 4 ? 4u : 8u;
     RgbaImage image;
     image.width = texture.width;
     image.height = texture.height;
@@ -6644,6 +6919,9 @@ bool StorylandArchiveBrowser::exportDirectTextureAsXtx(
     image.ps2Alpha = texture.ps2Alpha;
     image.ps2FiveBitColor = texture.ps2FiveBitColor;
     image.mipLevels = texture.mipLevels;
+    image.pspRaster = texture.pspRaster;
+    image.pspClampU = texture.pspClampU;
+    image.pspClampV = texture.pspClampV;
 
     LeedsTextureArchive archive;
     std::wstring virtualPath = L"storyland_lvz_texture.xtx";
@@ -6652,7 +6930,9 @@ bool StorylandArchiveBrowser::exportDirectTextureAsXtx(
         std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         if (lowerName.size() >= 4u && lowerName.substr(lowerName.size() - 4u) == ".chk") virtualPath = L"storyland_lvz_texture.chk";
     }
-    if (!archive.createEmptyPs2(virtualPath, errorMessage)) return false;
+    if (texture.pspRaster) {
+        if (!archive.createEmptyPsp(virtualPath, errorMessage)) return false;
+    } else if (!archive.createEmptyPs2(virtualPath, errorMessage)) return false;
 
     std::string materialName = texture.materialId >= 0
         ? "texture" + std::to_string(texture.materialId)
@@ -6678,7 +6958,7 @@ bool StorylandArchiveBrowser::replaceDirectTextureFromArchive(
 ) {
     report.clear();
     if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
+        errorMessage="You can open and view 64-bit LCS world archives. Editing them is not supported yet.";return false;
     }
     if (textureIndex >= directTextureCache.size()) {
         errorMessage = "Texture index is out of range.";
@@ -6691,11 +6971,11 @@ bool StorylandArchiveBrowser::replaceDirectTextureFromArchive(
 
     const StorylandDirectTextureResource target = directTextureCache[textureIndex];
     if (target.pspRaster) {
-        errorMessage = "This PSP texture supports loading and rendering. In-place replacement requires a PSP encoder that preserves the native mip pitches and palette.";
+        errorMessage = "You can view and export this PSP texture. Replacing it is not supported yet.";
         return false;
     }
     if (target.bpp != 4 && target.bpp != 8) {
-        errorMessage = "This LVZ/IMG texture is not a 4bpp or 8bpp PS2 indexed texture, so Storyland will not rewrite it in place.";
+        errorMessage = "Only PS2 textures with 16 or 256 palette colors can be replaced inside an LVZ/IMG archive.";
         return false;
     }
     if (target.storageBytes == 0u) {
@@ -6829,9 +7109,7 @@ bool StorylandArchiveBrowser::addWorldPlacement(
     std::string& errorMessage
 ) {
     report.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
     if (currentLvzBytes.empty() || currentImgBytes.empty() || worldSectors.empty()) {
         errorMessage = "Open a retail LVZ + IMG pair before placing a model resource.";
         return false;
@@ -7064,10 +7342,10 @@ bool StorylandArchiveBrowser::addWorldPlacement(
 
     writeU16(insertedRow, 0x00u, uint16_t(newIplId));
     writeU16(insertedRow, 0x02u, uint16_t(resourceId));
-    writeU16(insertedRow, 0x04u, floatToHalf(x + localCenterX));
-    writeU16(insertedRow, 0x06u, floatToHalf(y + localCenterY));
-    writeU16(insertedRow, 0x08u, floatToHalf(z + localCenterZ));
-    writeU16(insertedRow, 0x0Au, floatToHalf(localRadius));
+    writeU16(insertedRow, 0x04u, storylandArchiveFloatToHalf(x + localCenterX));
+    writeU16(insertedRow, 0x06u, storylandArchiveFloatToHalf(y + localCenterY));
+    writeU16(insertedRow, 0x08u, storylandArchiveFloatToHalf(z + localCenterZ));
+    writeU16(insertedRow, 0x0Au, storylandArchiveFloatToHalf(localRadius));
     writeU32(insertedRow, 0x0Cu, 0u);
 
     for (int matrixIndex = 0; matrixIndex < 16; ++matrixIndex) writeF32(insertedRow, 0x10u + size_t(matrixIndex) * 4u, 0.0f);
@@ -7191,9 +7469,7 @@ bool StorylandArchiveBrowser::duplicateWorldPlacement(
 ) {
     report.clear();
     errorMessage.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
     if (placementIndex >= worldPlacements.size()) {
         errorMessage = "Placement index is out of range.";
         return false;
@@ -7252,9 +7528,9 @@ bool StorylandArchiveBrowser::duplicateWorldPlacement(
     const float originY = destinationSector->originY;
     const float originZ = destinationSector->originZ;
     writeU16(copiedRow, 0x00u, newIplId);
-    writeU16(copiedRow, 0x04u, floatToHalf(x + source.boundX - source.x));
-    writeU16(copiedRow, 0x06u, floatToHalf(y + source.boundY - source.y));
-    writeU16(copiedRow, 0x08u, floatToHalf(z + source.boundZ - source.z));
+    writeU16(copiedRow, 0x04u, storylandArchiveFloatToHalf(x + source.boundX - source.x));
+    writeU16(copiedRow, 0x06u, storylandArchiveFloatToHalf(y + source.boundY - source.y));
+    writeU16(copiedRow, 0x08u, storylandArchiveFloatToHalf(z + source.boundZ - source.z));
     writeF32(copiedRow, 0x10u + 12u * 4u, x - originX);
     writeF32(copiedRow, 0x10u + 13u * 4u, y - originY);
     writeF32(copiedRow, 0x10u + 14u * 4u, z - originZ);
@@ -7296,9 +7572,7 @@ bool StorylandArchiveBrowser::moveWorldPlacement(
 ) {
     report.clear();
     errorMessage.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
     if (placementIndex >= worldPlacements.size()) {
         errorMessage = "Placement index is out of range.";
         return false;
@@ -7351,9 +7625,9 @@ bool StorylandArchiveBrowser::moveWorldPlacement(
         const float centerOffsetY = source.boundY - source.y;
         const float centerOffsetZ = source.boundZ - source.z;
         const size_t row = size_t(source.imgOffset);
-        writeU16(currentImgBytes, row + 0x04u, floatToHalf(x + centerOffsetX));
-        writeU16(currentImgBytes, row + 0x06u, floatToHalf(y + centerOffsetY));
-        writeU16(currentImgBytes, row + 0x08u, floatToHalf(z + centerOffsetZ));
+        writeU16(currentImgBytes, row + 0x04u, storylandArchiveFloatToHalf(x + centerOffsetX));
+        writeU16(currentImgBytes, row + 0x06u, storylandArchiveFloatToHalf(y + centerOffsetY));
+        writeU16(currentImgBytes, row + 0x08u, storylandArchiveFloatToHalf(z + centerOffsetZ));
         writeF32(currentImgBytes, row + 0x10u + 12u * 4u, x - destinationOriginX);
         writeF32(currentImgBytes, row + 0x10u + 13u * 4u, y - destinationOriginY);
         writeF32(currentImgBytes, row + 0x10u + 14u * 4u, z - destinationOriginZ);
@@ -7441,9 +7715,9 @@ bool StorylandArchiveBrowser::moveWorldPlacement(
         const float centerOffsetX = source.boundX - source.x;
         const float centerOffsetY = source.boundY - source.y;
         const float centerOffsetZ = source.boundZ - source.z;
-        writeU16(sourceRow, 0x04u, floatToHalf(x + centerOffsetX));
-        writeU16(sourceRow, 0x06u, floatToHalf(y + centerOffsetY));
-        writeU16(sourceRow, 0x08u, floatToHalf(z + centerOffsetZ));
+        writeU16(sourceRow, 0x04u, storylandArchiveFloatToHalf(x + centerOffsetX));
+        writeU16(sourceRow, 0x06u, storylandArchiveFloatToHalf(y + centerOffsetY));
+        writeU16(sourceRow, 0x08u, storylandArchiveFloatToHalf(z + centerOffsetZ));
         writeF32(sourceRow, 0x10u + 12u * 4u, x - destinationOriginX);
         writeF32(sourceRow, 0x10u + 13u * 4u, y - destinationOriginY);
         writeF32(sourceRow, 0x10u + 14u * 4u, z - destinationOriginZ);
@@ -7503,9 +7777,7 @@ bool StorylandArchiveBrowser::bindWorldMeshTextureResource(
 ) {
     report.clear();
     errorMessage.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
     if (textureResourceId > 0xFFFFu) {
         errorMessage = "WRLD material texture ids are 16-bit values.";
         return false;
@@ -7792,6 +8064,9 @@ bool StorylandArchiveBrowser::validateLvzImgPair(std::string& report, std::strin
     for (const auto& mesh : reparsed.worldMeshCache) {
         if (!seenMeshes.insert({mesh.resourceIndex, mesh.rawOffset}).second) continue;
         ++checkedMeshes;
+        // The decoder recognizes retail's explicit 16-byte empty-geometry
+        // sentinel. It is a valid empty resource, not a failed mesh decode.
+        if (mesh.emptyGeometry && mesh.vertices.empty() && mesh.triangles.empty()) continue;
         if (mesh.vertices.empty() || mesh.triangles.empty()) {
             ++fatal;
             details << "FATAL empty parsed WRLD mesh: RES=" << mesh.resourceIndex << "\r\n";
@@ -7856,9 +8131,7 @@ bool StorylandArchiveBrowser::validateLvzImgPair(std::string& report, std::strin
 
 bool StorylandArchiveBrowser::changeWorldMeshResourceId(uint32_t oldResourceId, uint32_t newResourceId, std::string& report, std::string& errorMessage) {
     report.clear();
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
 
     if (oldResourceId == newResourceId) {
         errorMessage = "Old and new resource ids are the same.";
@@ -7962,9 +8235,7 @@ bool StorylandArchiveBrowser::addResourceBytes(
     report.clear();
     errorMessage.clear();
     if (addedResourceId != nullptr) *addedResourceId = 0xFFFFFFFFu;
-    if(nativeWorldUses64BitPointers()) {
-        errorMessage="Editing 64-bit LCS world archives is unavailable; this layout supports loading and rendering.";return false;
-    }
+    if (!canEditWorldRecords(errorMessage)) return false;
 
     if (currentImgKind != StorylandImgKind::LvzPair || currentLvzBytes.empty() || currentImgBytes.empty()) {
         errorMessage = "Add Resource is available for a loaded retail LVZ+IMG pair.";
@@ -8572,6 +8843,11 @@ bool StorylandArchiveBrowser::addResourceBytes(
 }
 
 bool StorylandArchiveBrowser::saveLvzImgPair(const std::wstring& lvzPath, const std::wstring& imgPath, bool compressLvz, std::string& errorMessage) const {
+    if (pspWorldMeshPreview) {
+        errorMessage = "The PSP world replacement is a live preview and cannot be saved. "
+            "Reload the archive to discard the preview before rebuilding.";
+        return false;
+    }
     if (currentLvzBytes.empty() || currentImgBytes.empty()) {
         errorMessage = "No LVZ+IMG pair is loaded.";
         return false;

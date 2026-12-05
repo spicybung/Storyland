@@ -367,7 +367,7 @@ void clearMissionEntities(StorylandPlayTestRuntime& runtime,
             }
         }
         runtime.movementPedestrians.clear();
-        if(runtime.targetedPed<0)runtime.targetVisible=false;
+        if(runtime.targetedPed<0&&!runtime.targetedDriverIdentity)runtime.targetVisible=false;
         if(runtime.arrestOfficer<0)runtime.arrestProgress=0;
     }
 }
@@ -440,8 +440,11 @@ StorylandRuntimeCommandStatus storylandExecutePlayTestCommand(const std::string&
         player={float(values[0]),float(values[1]),float(values[2])};runtime.verticalSpeed=0;runtime.grounded=true;result.teleported=true;
     } else if(name=="storyland.ped.health"||name=="storyland.vehicle.health") {
         const bool ped=name=="storyland.ped.health";
-        if(values.size()!=2||values[0]<0||values[0]>=15||std::floor(values[0])!=values[0]||
-            values[1]<0||values[1]>(ped?100:1000)) return fail("Expected index 0..14 and a valid health value.");
+        const size_t count=ped?runtime.pedestrians.size():runtime.vehicles.size();
+        if(values.size()!=2||values[0]<0||values[0]>=double(count)||std::floor(values[0])!=values[0]||
+            values[1]<0||values[1]>(ped?100:1000))
+            return fail("Expected an existing "+std::string(ped?"pedestrian":"vehicle")+" slot index and health in the range 0.."+
+                std::to_string(ped?100:1000)+". Loaded slots: "+std::to_string(count)+".");
         if(ped) runtime.pedestrians[size_t(values[0])].health=float(values[1]);
         else runtime.vehicles[size_t(values[0])].health=float(values[1]);
     } else {
@@ -558,9 +561,11 @@ bool storylandApplyMissionWeapons(StorylandPlayTestRuntime& runtime,StorylandMis
             }
         }
         if(combat.nativeWeapon!=character.currentWeapon||character.weaponSelectionChanged) {
-            combat=StorylandMissionCombatState{};
             combat.nativeWeapon=character.currentWeapon;combat.weapon=selectedWeapon;
             combat.magazine=std::min(runtime.weapons[selectedWeapon].clipSize,ammunition);
+            combat.cooldown=0;combat.reloading=0;
+            combat.crouchPose={};combat.melee={};
+            combat.muzzleValid=false;
         } else if(character.weaponsChanged) {
             combat.magazine=std::min({std::max(combat.magazine,0),ammunition,runtime.weapons[selectedWeapon].clipSize});
             if(combat.magazine==0&&combat.reloading<=0)combat.magazine=std::min(runtime.weapons[selectedWeapon].clipSize,ammunition);

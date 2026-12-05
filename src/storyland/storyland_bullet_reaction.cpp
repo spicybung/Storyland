@@ -90,7 +90,7 @@ bool storylandAdvanceBulletKnockdown(StorylandPlayTestRuntime& runtime,
     StorylandNativePoint& position,float heading,float seconds,int32_t pedestrian,
     StorylandCharacterWaterState* water) {
     if(!reaction.knockdown)return false;
-    if((!world.paths.vcs&&!reaction.vehicleImpact)||!std::isfinite(heading)) {
+    if((!world.paths.vcs&&!reaction.vehicleImpact&&!reaction.winterSlip)||!std::isfinite(heading)) {
         reaction={};return false;
     }
     if(!std::isfinite(seconds)||seconds<=0)return true;
@@ -186,7 +186,9 @@ bool storylandAdvanceBulletKnockdown(StorylandPlayTestRuntime& runtime,
             fall.velocity[0]*=scale;fall.velocity[1]*=scale;
         } else fall.velocity[0]=fall.velocity[1]=0;
     }
-    if(moved.blocked&&desired.z>before.z)fall.velocity[2]=std::min(0.0f,fall.velocity[2]);
+    if(moved.blocked&&desired.z>before.z&&
+        (!moved.clear||position.z<desired.z-.001f))
+        fall.velocity[2]=std::min(0.0f,fall.velocity[2]);
     if(moved.blocked&&std::hypot(position.x-before.x,position.y-before.y)<
         .15f*std::hypot(desired.x-before.x,desired.y-before.y))fall.velocity[0]=fall.velocity[1]=0;
     reaction.animation=reaction.dying?-1:fall.animation();
@@ -195,6 +197,7 @@ bool storylandAdvanceBulletKnockdown(StorylandPlayTestRuntime& runtime,
         (reaction.dying&&fall.grounded&&fall.time>=fall.fallDuration&&
             (!reaction.vehicleImpact||std::hypot(fall.velocity[0],fall.velocity[1])<.05f))) {
         reaction.knockdown=false;reaction.animation=-1;reaction.duration=0;
+        reaction.winterSlip=false;
         reaction.vehicleImpact=false;reaction.recoveryBlocked=false;
         reaction.sourceVehicleIdentity=0;
     }

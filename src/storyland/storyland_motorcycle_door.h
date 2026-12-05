@@ -4,6 +4,23 @@
 #include <cmath>
 #include <cstddef>
 
+inline bool storylandMotorcycleFrontDoorPosition(bool vcs,const std::array<float,16>& frame,
+    const std::array<float,3>& root,const std::array<float,3>& seat,
+    std::array<float,3>& result) {
+    const auto finite=[](const auto& values) {
+        return std::all_of(values.begin(),values.end(),[](float value){return std::isfinite(value);});
+    };
+    if(!finite(frame)||!finite(root)||!finite(seat))return false;
+    const std::array<float,3> local{seat[0]+(vcs?root[0]:-root[0]),
+        seat[1]+root[1],seat[2]+(vcs?root[2]:-root[2])};
+    std::array<float,3> point{};
+    for(size_t axis=0;axis<point.size();++axis)
+        point[axis]=((frame[axis]*local[0]+frame[4+axis]*local[1])+frame[8+axis]*local[2])+frame[12+axis];
+    if(!finite(point))return false;
+    result=point;
+    return true;
+}
+
 inline bool storylandMotorcycleDoorPosition(const std::array<float,16>& frame,
     const std::array<float,3>& root,const std::array<float,3>& seat,
     const std::array<float,3>& collisionMaximum,bool rightHandSide,

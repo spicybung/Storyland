@@ -6,6 +6,10 @@
 #include <map>
 #include <limits>
 
+inline bool storylandCoopPlayerInArea(bool connected, int32_t playerArea, int32_t worldArea) {
+    return connected && playerArea == worldArea;
+}
+
 class StorylandCoopAuthority {
 public:
     struct Entity {

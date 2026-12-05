@@ -1,5 +1,6 @@
 #pragma once
 #include "src/leeds/leeds_native_world.h"
+#include "src/re/reVCS/control/OpcodePlatform.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -199,7 +200,7 @@ bool storylandChoosePlayerRestart(StorylandMissionEnvironment& world,
     StorylandPlayerRestartPoint& point,std::string& error);
 bool storylandLoadPlayerRestartDefinitions(StorylandMissionEnvironment& world,
     const std::vector<uint8_t>& scm,uint32_t mainOffset,uint32_t mainEnd,bool vcs,
-    std::string& error);
+    std::string& error, StorylandVcsOpcodePlatform platform = StorylandVcsOpcodePlatform::Ps2);
 bool storylandApplyPlayerRestart(StorylandPlayTestRuntime& runtime,
     StorylandMissionEnvironment& world,std::vector<StorylandNativeTrafficActor>& vehicles,
     StorylandPlayerRestartState& state,const StorylandNativePoint& origin,bool vcs,

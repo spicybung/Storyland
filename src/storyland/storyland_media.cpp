@@ -5,6 +5,7 @@
 #include "src/storyland/storyland_vag_bank.h"
 #include "src/storyland/storyland_compressed_audio.h"
 #include "src/storyland/storyland_media.h"
+#include "src/storyland/storyland_audio_loop.h"
 #include "src/storyland/storyland_radio_position.h"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <mutex>
 #include "src/storyland/storyland_radio_vb.h"
 #include "src/storyland/storyland_pss_audio.h"
+#include "src/storyland/storyland_pmf_audio.h"
 #include "src/storyland/storyland_video_presentation.h"
 #include <chrono>
 
@@ -325,10 +327,12 @@ bool seekGameVideo(GameVideoDecoder* decoder, double targetSeconds, std::string&
 
 #include "src/storyland/storyland_radio_stream.inc"
 
-bool StorylandMediaFile::loadRadioStream(const std::wstring& filePath, std::string& errorMessage, double startSeconds) {
+bool StorylandMediaFile::loadRadioStream(const std::wstring& filePath, std::string& errorMessage, double startSeconds,
+    const std::shared_ptr<std::atomic<bool>>& cancelled) {
     close();
     auto stream=std::make_shared<StorylandRadioStream>();
-    if(!stream->open(filePath,errorMessage,videoPreparationCancelled)||!stream->seek(startSeconds,errorMessage))return false;
+    const auto& preparationCancelled=cancelled ? cancelled : videoPreparationCancelled;
+    if(!stream->open(filePath,errorMessage,preparationCancelled)||!stream->seek(startSeconds,errorMessage))return false;
     StorylandMediaClip clip;
     clip.name=std::filesystem::path(filePath).stem().u8string();
     std::error_code sizeError;
@@ -368,12 +372,30 @@ uint64_t StorylandMediaFile::videoFrameIndex() const {
     return uint64_t(std::llround(decodedVideoPosition * decodedVideoFrameRate));
 }
 uint64_t StorylandMediaFile::videoFrameCountEstimate() const {
+    if (exactVideoFrameCount != 0u) return exactVideoFrameCount;
     if (!std::isfinite(decodedVideoDuration) || !std::isfinite(decodedVideoFrameRate) ||
         decodedVideoDuration <= 0.0 || decodedVideoFrameRate <= 0.0) return 0u;
     const long double estimate = std::ceil(static_cast<long double>(decodedVideoDuration) * static_cast<long double>(decodedVideoFrameRate));
     if (estimate <= 0.0L) return 0u;
     if (estimate >= static_cast<long double>(std::numeric_limits<uint64_t>::max())) return std::numeric_limits<uint64_t>::max();
     return uint64_t(estimate);
+}
+
+bool StorylandMediaFile::setExactVideoFrameCount(uint64_t frames, std::string& errorMessage) {
+    if (mediaKind != StorylandMediaKind::Video || !videoReady || frames == 0u ||
+        !std::isfinite(decodedVideoFrameRate) || decodedVideoFrameRate <= 0.0) {
+        errorMessage = "Open a video with a valid frame rate before setting its frame count.";
+        return false;
+    }
+    const double duration = double(frames) / decodedVideoFrameRate;
+    if (!std::isfinite(duration) || duration <= 0.0) {
+        errorMessage = "The scanned video frame count is invalid.";
+        return false;
+    }
+    exactVideoFrameCount = frames;
+    decodedVideoDuration = duration;
+    errorMessage.clear();
+    return true;
 }
 
 bool StorylandMediaFile::currentVideoFrameIsOverridden() const {
@@ -394,6 +416,21 @@ bool StorylandMediaFile::replaceCurrentVideoFrame(const StorylandVideoFrame& rep
     stored.timestamp100ns = frame.timestamp100ns;
     videoFrameOverrides[videoFrameIndex()] = stored;
     frame = std::move(stored);
+    errorMessage.clear();
+    return true;
+}
+bool StorylandMediaFile::clearVideoFrameOverrides(uint64_t first, uint64_t lastExclusive,
+    std::string& errorMessage) {
+    if (first > lastExclusive) {
+        errorMessage = "The video frame range is invalid.";
+        return false;
+    }
+    const uint64_t current = videoFrameIndex();
+    const bool reloadCurrent = current >= first && current < lastExclusive &&
+        videoFrameOverrides.find(current) != videoFrameOverrides.end();
+    videoFrameOverrides.erase(videoFrameOverrides.lower_bound(first),
+        videoFrameOverrides.lower_bound(lastExclusive));
+    if (reloadCurrent) return seekVideoFrame(current, errorMessage);
     errorMessage.clear();
     return true;
 }
@@ -440,6 +477,7 @@ void StorylandMediaFile::close() {
     decodedVideoDuration = 0.0;
     decodedVideoPosition = 0.0;
     decodedVideoFrameRate = 30.0;
+    exactVideoFrameCount = 0;
     nextVideoDecodeTickMs = 0;
     videoPlaybackStartTickMs = 0;
     videoPlaybackStartPosition = 0;
@@ -803,6 +841,7 @@ bool StorylandMediaFile::selectClip(size_t index, std::string& errorMessage) {
         auto& destination=audioClips[index];
         destination.pcm=std::move(decoded.pcm);destination.sampleRate=decoded.sampleRate;
         destination.channels=decoded.channels;destination.durationSeconds=decoded.durationSeconds;
+        destination.loopStartFrame=decoded.loopStartFrame;destination.loopEndFrame=decoded.loopEndFrame;
     }
     if (!manhuntSounds.empty()) {
         for (auto& clip : audioClips) std::vector<int16_t>().swap(clip.pcm);
@@ -812,6 +851,26 @@ bool StorylandMediaFile::selectClip(size_t index, std::string& errorMessage) {
         audioClips[index].durationSeconds = double(audioClips[index].pcm.size()) / (audioClips[index].sampleRate * audioClips[index].channels);
     }
     selectedAudioClip = int(index);
+    errorMessage.clear();
+    return true;
+}
+
+bool StorylandMediaFile::replaceSelectedAudioClip(const StorylandMediaClip& replacement, std::string& errorMessage) {
+    if ((mediaKind != StorylandMediaKind::Audio && mediaKind != StorylandMediaKind::AudioArchive) ||
+        selectedAudioClip < 0 || size_t(selectedAudioClip) >= audioClips.size()) {
+        errorMessage = "Select a decoded audio clip first.";
+        return false;
+    }
+    if (replacement.sampleRate == 0u || replacement.channels == 0u || replacement.channels > 2u ||
+        replacement.pcm.size() % replacement.channels != 0u) {
+        errorMessage = "Replacement audio must contain complete mono or stereo sample frames.";
+        return false;
+    }
+    stop();
+    radioStream.reset();
+    audioClips[size_t(selectedAudioClip)] = replacement;
+    audioClips[size_t(selectedAudioClip)].durationSeconds =
+        double(replacement.pcm.size() / replacement.channels) / replacement.sampleRate;
     errorMessage.clear();
     return true;
 }
@@ -829,17 +888,13 @@ bool StorylandMediaFile::startPcmOutput(const StorylandMediaClip& clip, std::str
     }
     auto output=std::make_unique<StorylandAudioOutput>();
     if(!output->open(clip.sampleRate,clip.channels,errorMessage))return false;
-    size_t first=0, last=clip.pcm.size();
-    if (playbackLooping && clip.loopStartFrame>=0 && clip.loopEndFrame>clip.loopStartFrame &&
-        uint64_t(clip.loopEndFrame)*clip.channels<=clip.pcm.size()) {
-        first=size_t(clip.loopStartFrame)*clip.channels;
-        last=size_t(clip.loopEndFrame)*clip.channels;
-    }
+    const auto loop=storylandAudioLoopRegion(clip.pcm.size()/clip.channels,
+        clip.loopStartFrame,clip.loopEndFrame,playbackLooping);
     if(frontendAmbience==StorylandFrontendAmbience::None) {
-        pcmBytes.resize((last-first)*sizeof(int16_t));
-        std::memcpy(pcmBytes.data(),clip.pcm.data()+first,pcmBytes.size());
+        pcmBytes.resize(clip.pcm.size()*sizeof(int16_t));
+        std::memcpy(pcmBytes.data(),clip.pcm.data(),pcmBytes.size());
     } else {
-        std::vector<int16_t> samples(clip.pcm.begin()+first,clip.pcm.begin()+last);
+        std::vector<int16_t> samples(clip.pcm.begin(),clip.pcm.end());
         if(frontendAmbience==StorylandFrontendAmbience::Menu&&!playbackLooping)
             samples.resize(samples.size()+StorylandFrontendEcho::menuTailFrames(clip.sampleRate)*clip.channels,0);
         if(samples.size()>std::numeric_limits<DWORD>::max()/sizeof(int16_t)) {
@@ -852,8 +907,10 @@ bool StorylandMediaFile::startPcmOutput(const StorylandMediaClip& clip, std::str
         std::memcpy(pcmBytes.data(),samples.data(),pcmBytes.size());
     }
     output->gain(playbackGain);
+    output->worldReverb(playbackWorldReverb);
     output->pitch(playbackPitch);
-    if(!output->submit(pcmBytes.data(),uint32_t(pcmBytes.size()),playbackLooping)||
+    if(!output->submit(pcmBytes.data(),uint32_t(pcmBytes.size()),playbackLooping,
+        uint32_t(loop.firstFrame),uint32_t(loop.endFrame))||
         !output->pause(playbackPaused)) {
         output->close();pcmBytes.clear();
         errorMessage="Windows could not queue decoded audio.";return false;
@@ -880,8 +937,10 @@ void StorylandMediaFile::stopPcmOutput() {
 
 bool StorylandMediaFile::loadAudioTrackFromVideo(const std::wstring& filePath, std::string& errorMessage) {
     close();
-    if(!loadRadioStream(filePath,errorMessage))return false;
+    if (!loadCompressedAudio(filePath, errorMessage)) return false;
+    path = filePath;
     setPlaybackLooping(false);
+    errorMessage.clear();
     return true;
 }
 
@@ -1187,6 +1246,7 @@ bool StorylandMediaFile::loadVideo(const std::wstring& filePath, std::string& er
         AVFormatContext* format = avformat_alloc_context();
         if(!format) {errorMessage="Could not allocate the movie input.";return false;}
         if(extension==L".pss")format->video_codec_id=AV_CODEC_ID_MPEG2VIDEO;
+        if(extension==L".pmf")format->video_codec_id=AV_CODEC_ID_H264;
         if(videoPreparationCancelled) {
             format->interrupt_callback.callback=[](void* value) -> int {
                 return static_cast<std::atomic<bool>*>(value)->load(std::memory_order_acquire)?1:0;
@@ -1747,6 +1807,13 @@ std::string StorylandMediaFile::summary() const {
 void StorylandMediaFile::setFrontendAmbience(StorylandFrontendAmbience effect) {
     frontendAmbience=effect;
     if(radioStream)radioStream->setFrontendAmbience(effect);
+}
+
+void StorylandMediaFile::setPlaybackWorldReverb(bool enabled) {
+    playbackWorldReverb=enabled;
+#ifdef _WIN32
+    if(pcmOutput)static_cast<StorylandAudioOutput*>(pcmOutput)->worldReverb(enabled);
+#endif
 }
 
 void StorylandMediaFile::setPlaybackGain(float gain) {

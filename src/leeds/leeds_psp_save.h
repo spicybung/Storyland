@@ -160,7 +160,7 @@ inline bool describeUnsupportedImport(const std::filesystem::path& selected, std
         description = metadata.title + "\n" + metadata.saveTitle + "\n" + metadata.detail +
             "\nPSP savedata: " + metadata.directory + ". ";
         if (metadata.protectedData)
-            description += "Protected DATA.BIN decryption and PSP gameplay import are not implemented. ";
+            description += "Protected PSP gameplay import is not available yet. ";
         else description += "PSP gameplay import is not implemented. ";
         description += "The displayed details are savedata metadata; no game state was loaded.";
     } catch (const std::exception& error) {

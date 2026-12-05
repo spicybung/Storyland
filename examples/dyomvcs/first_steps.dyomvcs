@@ -1,0 +1,75 @@
+{
+  "format": "DYOMVCS",
+  "version": 1,
+  "game": "VCS",
+  "title": "First steps at Fort Baxter",
+  "author": "Storyland",
+  "description": "A short on-foot mission near the native VCS freeplay start. Open this project in Modding > DYOM, Play, and walk through the markers. No extra models are required.",
+  "player": {
+    "position": {
+      "x": -1592.25,
+      "y": -144.375,
+      "z": 13.6025715,
+      "heading": -90.0
+    },
+    "health": 100,
+    "armour": 0,
+    "weapon": 0,
+    "ammunition": 0
+  },
+  "hour": 12,
+  "minute": 0,
+  "weather": 0,
+  "reward": 100,
+  "timeLimitSeconds": 0.0,
+  "successText": "Mission passed",
+  "failureText": "Mission failed. Retry from the DYOM editor.",
+  "entities": [],
+  "objectives": [
+    {
+      "id": "walk_out",
+      "text": "Walk to the marker on foot.",
+      "kind": "reach_point_on_foot",
+      "position": {
+        "x": -1584.25,
+        "y": -144.375,
+        "z": 13.6025715,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "",
+      "durationSeconds": 5.0,
+      "timeLimitSeconds": 60.0
+    },
+    {
+      "id": "wait_here",
+      "text": "Stay alive for three seconds.",
+      "kind": "wait",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "heading": 0.0
+      },
+      "radius": 3.0,
+      "target": "",
+      "durationSeconds": 3.0,
+      "timeLimitSeconds": 0.0
+    },
+    {
+      "id": "return",
+      "text": "Return to the starting marker.",
+      "kind": "reach_point",
+      "position": {
+        "x": -1592.25,
+        "y": -144.375,
+        "z": 13.6025715,
+        "heading": -90.0
+      },
+      "radius": 3.0,
+      "target": "",
+      "durationSeconds": 5.0,
+      "timeLimitSeconds": 60.0
+    }
+  ]
+}

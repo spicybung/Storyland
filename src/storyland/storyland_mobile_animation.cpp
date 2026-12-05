@@ -1,4 +1,6 @@
 #include "src/storyland/storyland_mobile_animation.h"
+#include "src/leeds/leeds_vcs_psp_binding.h"
+#include "src/leeds/leeds_skin_binding.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,6 +20,55 @@ Matrix multiply(const Matrix& a, const Matrix& b) {
             for (size_t k=0; k<4; ++k) result[column*4+row] += a[k*4+row]*b[column*4+k];
     return result;
 }
+struct NormalTransform {
+    std::array<double, 9> cofactors{};
+    double determinant = 0;
+    bool invertible = false;
+};
+
+NormalTransform prepareNormalTransform(const Matrix& matrix) {
+    NormalTransform result;
+    result.determinant = matrix[0] * (matrix[5] * matrix[10] - matrix[9] * matrix[6]) -
+        matrix[4] * (matrix[1] * matrix[10] - matrix[9] * matrix[2]) +
+        matrix[8] * (matrix[1] * matrix[6] - matrix[5] * matrix[2]);
+    result.invertible = std::isfinite(result.determinant) && std::abs(result.determinant) > 1e-12;
+    if (result.invertible) {
+        result.cofactors = {
+            matrix[5] * matrix[10] - matrix[9] * matrix[6],
+            matrix[9] * matrix[2] - matrix[1] * matrix[10],
+            matrix[1] * matrix[6] - matrix[5] * matrix[2],
+            matrix[8] * matrix[6] - matrix[4] * matrix[10],
+            matrix[0] * matrix[10] - matrix[8] * matrix[2],
+            matrix[4] * matrix[2] - matrix[0] * matrix[6],
+            matrix[4] * matrix[9] - matrix[8] * matrix[5],
+            matrix[8] * matrix[1] - matrix[0] * matrix[9],
+            matrix[0] * matrix[5] - matrix[4] * matrix[1]
+        };
+    }
+    return result;
+}
+
+StorylandModelPoint transform(const Matrix& matrix, const StorylandModelPoint& point,
+    const NormalTransform& normal) {
+    StorylandModelPoint result{
+        float(matrix[0] * point.x + matrix[4] * point.y + matrix[8] * point.z + matrix[12]),
+        float(matrix[1] * point.x + matrix[5] * point.y + matrix[9] * point.z + matrix[13]),
+        float(matrix[2] * point.x + matrix[6] * point.y + matrix[10] * point.z + matrix[14])
+    };
+    storylandTransformPs2ModelNormal(result, point, matrix.data(), false);
+    if (point.hasNormal && normal.invertible) {
+        const auto& values = normal.cofactors;
+        result.nx = float((values[0] * point.nx + values[1] * point.ny + values[2] * point.nz) /
+            normal.determinant);
+        result.ny = float((values[3] * point.nx + values[4] * point.ny + values[5] * point.nz) /
+            normal.determinant);
+        result.nz = float((values[6] * point.nx + values[7] * point.ny + values[8] * point.nz) /
+            normal.determinant);
+        result.hasNormal = true;
+    }
+    return result;
+}
+
 StorylandModelPoint transform(const Matrix& m, const StorylandModelPoint& p) {
     StorylandModelPoint result{float(m[0]*p.x+m[4]*p.y+m[8]*p.z+m[12]),
         float(m[1]*p.x+m[5]*p.y+m[9]*p.z+m[13]),
@@ -95,14 +146,64 @@ float upperBodyBoneWeight(const StorylandModelBone& bone) {
 struct AnimationTracks {
     const std::vector<StorylandAnimTrack>* tracks=nullptr;
     std::vector<std::string> names;
+    std::map<uint32_t,const StorylandAnimTrack*> retailTracks;
+    bool strictRetail = false;
     explicit AnimationTracks(const StorylandAnimFile* value,
-        const std::vector<StorylandAnimTrack>* selected=nullptr) : tracks(selected?selected:value?&value->tracks():nullptr) {
+        const std::vector<StorylandAnimTrack>* selected=nullptr,
+        const StorylandModelFile* model=nullptr,bool viewer=false,bool canonical=false) : tracks(selected?selected:value?&value->tracks():nullptr) {
         if(!tracks)return;
+        const bool nativeModel = model && !model->isPspNativeDff() &&
+            !model->isDesktopRwDff() && !model->isMobileLcsDff() && !model->isManhuntModel();
+        // VCS PSP 0x68E70 selects canonical bone names by the clump's skin,
+        // so skinned cutscene actors use the same binding as pedestrians.
+        strictRetail = nativeModel && value && !canonical &&
+            ((viewer && model->modelKind()==StorylandModelKind::PedModel && value->nativeSequenceIdFlag()!=0) ||
+                (model->hasNativePspSkinPalette() && value->usesVcsNativeSequenceIds()));
+        if (strictRetail) {
+            const auto& bones=model->armatureBones();
+            std::vector<uint32_t> ids;
+            for (const auto& bone:bones) ids.push_back(bone.retailHierarchyId);
+            // Some custom CUT exports assign ID 0 to both the actual root and
+            // an unrelated scene frame. Retail's last-ID lookup would route
+            // root motion to the latter. Recover only an unambiguous named
+            // root; all correctly authored files retain the native lookup.
+            size_t namedCutRoot=ids.size();
+            if (model->modelKind()==StorylandModelKind::CutsceneModel &&
+                std::count(ids.begin(),ids.end(),0u)>1) {
+                const auto& bytes=model->rawBytes();
+                size_t matches=0;
+                for (size_t index=0; index<bones.size(); ++index) {
+                    if (ids[index]!=0u || uint64_t(bones[index].offset)+0xACu>bytes.size()) continue;
+                    const size_t field=size_t(bones[index].offset)+0xA8u;
+                    const uint32_t pointer=uint32_t(bytes[field]) | uint32_t(bytes[field+1])<<8u |
+                        uint32_t(bytes[field+2])<<16u | uint32_t(bytes[field+3])<<24u;
+                    if (!pointer || uint64_t(pointer)+5u>bytes.size()) continue;
+                    std::string name;
+                    for (size_t pos=pointer; pos<bytes.size() && name.size()<96u && bytes[pos]; ++pos)
+                        name.push_back(char(bytes[pos]));
+                    if (normalizedName(name)=="root") { namedCutRoot=index; ++matches; }
+                }
+                if (matches!=1u) namedCutRoot=ids.size();
+            }
+            for (const auto& track:*tracks) {
+                if (track.keys.empty()) continue;
+                const uint32_t id=(track.channelFlags & value->nativeSequenceIdFlag()) ?
+                    track.tag & 255u : StorylandVcsPsp::boneId(0u,track.tag);
+                const size_t ordinal=id==0u && namedCutRoot<ids.size() ? namedCutRoot :
+                    StorylandVcsPsp::lastOrdinal(ids,id);
+                if (ordinal<ids.size()) retailTracks[bones[ordinal].index]=&track;
+            }
+            return;
+        }
         names.reserve(tracks->size());
         for(const auto& track:*tracks)names.push_back(normalizedName(track.name));
     }
     const StorylandAnimTrack* find(const StorylandModelBone& bone,const std::string& name) const {
         if(!tracks)return nullptr;
+        if(strictRetail) {
+            const auto found=retailTracks.find(bone.index);
+            return found==retailTracks.end()?nullptr:found->second;
+        }
         if(bone.boneId!=0xFFFFFFFFu)for(const auto& track:*tracks)
             if(track.hasNativeBoneTag&&!track.keys.empty()&&track.boneId==bone.boneId)return &track;
         for(size_t index=0;index<tracks->size();++index)
@@ -206,13 +307,14 @@ Matrix poseLocal(const Matrix& bind,const StorylandAnimTrack& track,float second
 
 Matrix blendedPoseLocal(const Matrix& bind, const StorylandAnimTrack* first, float firstSeconds,
     const StorylandAnimTrack* second, float secondSeconds, float weight, bool lockTranslation,
-    const StorylandAnimTrack* upper = nullptr, float upperSeconds = 0, float upperWeight = 0) {
+    const StorylandAnimTrack* upper = nullptr, float upperSeconds = 0, float upperWeight = 0,
+    bool nativeSequenceClock = false) {
     if (!first && !second) return bind;
     if (!first) { first=second; firstSeconds=secondSeconds; }
     if (!second) { second=first; secondSeconds=firstSeconds; }
     weight=std::clamp(weight,0.0f,1.0f);
-    const StorylandAnimKey a = sample(*first, firstSeconds);
-    const StorylandAnimKey b = sample(*second, secondSeconds);
+    const StorylandAnimKey a = nativeSequenceClock ? sampleNativeSequenceKey(*first, firstSeconds) : sample(*first, firstSeconds);
+    const StorylandAnimKey b = nativeSequenceClock ? sampleNativeSequenceKey(*second, secondSeconds) : sample(*second, secondSeconds);
     StorylandAnimKey key;
     const auto lerp = [weight](float x, float y) { return x + (y - x) * weight; };
     key.tx = lerp(a.tx, b.tx); key.ty = lerp(a.ty, b.ty); key.tz = lerp(a.tz, b.tz);
@@ -237,7 +339,8 @@ Matrix blendedPoseLocal(const Matrix& bind, const StorylandAnimTrack* first, flo
     key.qx = float(quaternion[0] / length); key.qy = float(quaternion[1] / length);
     key.qz = float(quaternion[2] / length); key.qw = float(quaternion[3] / length);
     if (upper && (upper->channelFlags & 1u) && upperWeight > 0.0f) {
-        const StorylandAnimKey upperKey=sample(*upper, upperSeconds);
+        const StorylandAnimKey upperKey=nativeSequenceClock ?
+            sampleNativeSequenceKey(*upper, upperSeconds) : sample(*upper, upperSeconds);
         double destination[4]={upperKey.qx,upperKey.qy,upperKey.qz,upperKey.qw};
         double source[4]={key.qx,key.qy,key.qz,key.qw};
         double rotationDot=0;
@@ -421,7 +524,7 @@ Matrix nativeAssociationPose(const Matrix& bind,const StorylandModelBone& bone,
     const std::vector<StorylandAnimationPoseLayer>& associations,bool lockTranslation,
     const std::vector<AnimationTracks>* resolved=nullptr,const std::string* boneName=nullptr,
     bool upperBodyBone=true,const std::vector<uint16_t>* nativeRootFlags=nullptr,
-    bool nativeSequenceClock=false);
+    bool nativeSequenceClock=false,bool retailPsp=false);
 bool nativeAssociationHasPoseTrack(const StorylandModelBone& bone,
     const std::vector<StorylandAnimationPoseLayer>& associations, bool lockTranslation,
     const std::vector<AnimationTracks>* resolved=nullptr,const std::string* boneName=nullptr,
@@ -536,11 +639,12 @@ void nativePedLook(const std::vector<StorylandModelBone>& bones,std::vector<Matr
 
 static void storylandRelativeRootTranslation(Matrix& posed,const Matrix& bind,
     const StorylandAnimTrack* first,float firstSeconds,const StorylandAnimTrack* second,
-    float secondSeconds,float secondWeight,bool retainFirstRootOffset) {
-    const auto offset=[](const StorylandAnimTrack* track,float seconds) {
+    float secondSeconds,float secondWeight,bool retainFirstRootOffset,bool nativeSequenceClock=false) {
+    const auto offset=[nativeSequenceClock](const StorylandAnimTrack* track,float seconds) {
         std::array<double,3> result{};
         if(!track||track->keys.empty()||!(track->channelFlags&2u))return result;
-        const auto now=sample(*track,seconds);const auto& start=track->keys.front();
+        const auto now=nativeSequenceClock?sampleNativeSequenceKey(*track,seconds):sample(*track,seconds);
+        const auto& start=track->keys.front();
         return std::array<double,3>{now.tx-start.tx,now.ty-start.ty,now.tz-start.tz};
     };
     const auto firstOffset=offset(first,firstSeconds);
@@ -711,7 +815,7 @@ static bool storylandSampleMobileAnimationBlendedImpl(const StorylandModelFile& 
         animatedPoints=sourcePoints;
         for(size_t index=0;index<sourcePoints.size();++index){
             StorylandModelPoint result{}; double total=0.0;
-            if(index<skin.size()&&skin[index].valid)for(uint32_t influence=0;influence<std::min(4u,skin[index].influenceCount);++influence){const auto& item=skin[index].influences[influence];if(item.weight<=0.0f||item.boneIndex>=deltas.size())continue;const auto p=transform(deltas[item.boneIndex],sourcePoints[index]);result.x+=p.x*item.weight;result.y+=p.y*item.weight;result.z+=p.z*item.weight;
+            if(index<skin.size()&&skin[index].valid)for(uint32_t influence=0;influence<std::min(StorylandModelSkinWeights::MaxInfluences,skin[index].influenceCount);++influence){const auto& item=skin[index].influences[influence];if(item.weight<=0.0f||item.boneIndex>=deltas.size())continue;const auto p=transform(deltas[item.boneIndex],sourcePoints[index]);result.x+=p.x*item.weight;result.y+=p.y*item.weight;result.z+=p.z*item.weight;
                 if(p.hasNormal) {
                     result.nx+=p.nx*item.weight;result.ny+=p.ny*item.weight;result.nz+=p.nz*item.weight;
                     result.hasNormal=true;
@@ -754,6 +858,39 @@ Matrix nativeMatrix(const std::vector<uint8_t>& bytes, size_t offset) {
         for(size_t row=0; row<3; ++row) result[column*4+row]=readFloat(bytes,offset+column*16u+row*4u);
     return result;
 }
+size_t singleSkinAtomicOffset(const StorylandModelFile& model) {
+    const auto& bytes = model.rawBytes();
+    const auto& bones = model.armatureBones();
+    if ((model.modelKind() != StorylandModelKind::PedModel &&
+         model.modelKind() != StorylandModelKind::CutsceneModel) || model.isManhuntModel() ||
+        bytes.size() < 0x28u) return 0;
+    const uint32_t clump = model.modelKind() == StorylandModelKind::CutsceneModel ?
+        0x20u : nativeU32(bytes, 0x24u);
+    if (!clump || uint64_t(clump) + 0x10u > bytes.size()) return 0;
+    const uint32_t type = nativeU32(bytes, clump);
+    if (type != 0x00000002u && type != 0x0000AA02u) return 0;
+    const uint32_t sentinel = clump + 8u;
+    const uint32_t link = nativeU32(bytes, sentinel);
+    if (link < 0x1Cu || uint64_t(link) + 8u > bytes.size() || link == sentinel ||
+        nativeU32(bytes, size_t(sentinel) + 4u) != link ||
+        nativeU32(bytes, link) != sentinel) return 0;
+    const size_t atomic = size_t(link) - 0x1Cu;
+    if ((atomic & 3u) || atomic + 0x34u > bytes.size()) return 0;
+    const uint32_t tag = nativeU32(bytes, atomic);
+    if ((tag != 0x0004AA01u && tag != 0x0000AA01u && tag != 0x01050001u &&
+        (tag & 0xFFFF00FFu) != 0x00040001u) || nativeU32(bytes, atomic + 0x18u) != clump) return 0;
+    const uint32_t frame = nativeU32(bytes, atomic + 4u);
+    const uint32_t geometry = nativeU32(bytes, atomic + 0x14u);
+    const uint32_t hierarchy = nativeU32(bytes, atomic + 0x2Cu);
+    if (!frame || uint64_t(frame) + 0x90u > bytes.size() ||
+        !geometry || uint64_t(geometry) + 0x20u > bytes.size() ||
+        !hierarchy || uint64_t(hierarchy) + 0x38u > bytes.size() ||
+        nativeU32(bytes, hierarchy) != 0x3000u) return 0;
+    const uint32_t anchor = nativeU32(bytes, size_t(hierarchy) + 0x34u);
+    return std::any_of(bones.begin(), bones.end(),
+        [anchor](const StorylandModelBone& bone) { return bone.offset == anchor; }) ? atomic : 0;
+}
+
 std::vector<size_t> mirroredBoneSources(const std::vector<std::string>& names) {
     std::vector<size_t> sources(names.size());
     for(size_t index=0;index<names.size();++index) {
@@ -779,10 +916,10 @@ std::vector<Matrix> mirroredNativePose(const std::vector<Matrix>& bindWorld,
 }
 std::vector<StorylandAnimTrack> mirroredNativeAssociationTracks(const StorylandModelFile& model,
     const StorylandAnimationPoseLayer& association,bool lockRootMotion,
-    const std::vector<std::string>& names,const Matrix& reflection) {
+    const std::vector<std::string>& names,const Matrix& reflection,bool nativeSequenceClock) {
     const auto& bones=model.armatureBones();
     const auto& bytes=model.rawBytes();
-    const AnimationTracks tracks(association.animation,association.tracks);
+    const AnimationTracks tracks(association.animation,association.tracks,&model,false,association.canonicalTracks);
     std::vector<Matrix> bindWorld(bones.size()),poseWorld(bones.size());
     std::vector<const StorylandAnimTrack*> authored(bones.size(),nullptr);
     std::vector<uint8_t> state(bones.size(),0u);
@@ -794,7 +931,8 @@ std::vector<StorylandAnimTrack> mirroredNativeAssociationTracks(const StorylandM
         const Matrix bind=nativeMatrix(bytes,size_t(bone.offset)+(model.isManhuntModel()?0x40u:0x10u));
         authored[index]=tracks.find(bone,names[index]);
         const bool lock=lockRootMotion&&(bone.boneId==0u||(model.isManhuntModel()&&bone.boneId==1000u));
-        const Matrix pose=authored[index]?poseLocalKey(bind,sample(*authored[index],association.seconds),
+        const Matrix pose=authored[index]?poseLocalKey(bind,
+            nativeSequenceClock?sampleNativeSequenceKey(*authored[index],association.seconds):sample(*authored[index],association.seconds),
             authored[index]->channelFlags&3u,lock):bind;
         if(bone.parentIndex!=UINT32_MAX) {
             if(bone.parentIndex>=bones.size())throw std::runtime_error("Model bone parent is out of range.");
@@ -834,7 +972,7 @@ std::vector<StorylandAnimTrack> mirroredNativeRootAssociationTracks(const Storyl
     const StorylandAnimationPoseLayer& association,const std::vector<std::string>& names,
     bool nativeSequenceClock) {
     const auto& bones=model.armatureBones();
-    const AnimationTracks tracks(association.animation,association.tracks);
+    const AnimationTracks tracks(association.animation,association.tracks,&model,false,association.canonicalTracks);
     std::vector<StorylandAnimTrack> result;
     result.reserve(bones.size());
     for(size_t index=0;index<bones.size();++index) {
@@ -889,16 +1027,21 @@ bool nativeAssociationHasPoseTrack(const StorylandModelBone& bone,
 Matrix nativeAssociationPose(const Matrix& bind,const StorylandModelBone& bone,
     const std::vector<StorylandAnimationPoseLayer>& associations,bool lockTranslation,
     const std::vector<AnimationTracks>* resolved,const std::string* boneName,
-    bool upperBodyBone,const std::vector<uint16_t>* nativeRootFlags,bool nativeSequenceClock) {
+    bool upperBodyBone,const std::vector<uint16_t>* nativeRootFlags,bool nativeSequenceClock,bool retailPsp) {
     std::array<const StorylandAnimTrack*,11> tracks{};
     float partialRotationWeight=0;
     float partialTranslationWeight=0;
+    float partialSequenceWeight=0;
+    bool translatedSequence=false;
     for(size_t index=0;index<associations.size();++index) {
         const auto& association=associations[index];
         if(association.upperBodyOnly&&!upperBodyBone)continue;
         tracks[index]=resolved?(*resolved)[index].find(bone,*boneName):
             AnimationTracks(association.animation,association.tracks).find(bone,normalizedName(bone.name));
-        if(!tracks[index]||!association.partial)continue;
+        if(!tracks[index])continue;
+        translatedSequence=translatedSequence||(tracks[index]->channelFlags&2u)!=0;
+        if(!association.partial)continue;
+        partialSequenceWeight+=association.weight;
         if(tracks[index]->channelFlags&1u)partialRotationWeight+=association.weight;
         if(tracks[index]->channelFlags&2u)partialTranslationWeight+=association.weight;
     }
@@ -915,7 +1058,7 @@ Matrix nativeAssociationPose(const Matrix& bind,const StorylandModelBone& bone,
             if((*nativeRootFlags)[index]&0x80u)key.tx=0;
         }
         if(track->channelFlags&2u) {
-            const float weight=association.partial?
+            const float weight=retailPsp?association.weight*(association.partial?1.0f:1.0f-partialSequenceWeight):association.partial?
                 association.weight/std::max(1.0f,partialTranslationWeight):
                 association.weight*(1.0f-std::min(1.0f,partialTranslationWeight));
             translationWeight+=weight;
@@ -924,7 +1067,7 @@ Matrix nativeAssociationPose(const Matrix& bind,const StorylandModelBone& bone,
             translation[2]+=key.tz*weight;
         }
         if(track->channelFlags&1u) {
-            const float weight=association.partial?
+            const float weight=retailPsp?association.weight*(association.partial?1.0f:1.0f-partialSequenceWeight):association.partial?
                 association.weight/std::max(1.0f,partialRotationWeight):
                 association.weight*(1.0f-std::min(1.0f,partialRotationWeight));
             const float quaternion[]={key.qx*weight,key.qy*weight,key.qz*weight,key.qw*weight};
@@ -945,11 +1088,27 @@ Matrix nativeAssociationPose(const Matrix& bind,const StorylandModelBone& bone,
         result[0]=(1-2*(y*y+z*z))*scale[0];result[1]=2*(x*y+z*w)*scale[0];result[2]=2*(x*z-y*w)*scale[0];
         result[4]=2*(x*y-z*w)*scale[1];result[5]=(1-2*(x*x+z*z))*scale[1];result[6]=2*(y*z+x*w)*scale[1];
         result[8]=2*(x*z+y*w)*scale[2];result[9]=2*(y*z-x*w)*scale[2];result[10]=(1-2*(x*x+y*y))*scale[2];
+    } else if(retailPsp&&length==0) {
+        // PSP 0x49224/0x49BC8 write identity when no quaternion contributes.
+        const StorylandAnimKey identityRotation;
+        result=poseLocalKey(bind,identityRotation,1u,true);
     }
-    if(!lockTranslation)for(size_t axis=0;axis<3;++axis) {
-        const float bindWeight=nativeRootFlags?1.0f:1.0f-std::min(1.0f,translationWeight);
-        result[12+axis]=translation[axis]/std::max(1.0f,translationWeight)+
-            bindWeight*float(bind[12+axis]);
+    if(!lockTranslation) {
+        if(retailPsp) {
+            // PSP 0x48FFC uses one partial complement per bound sequence.
+            // A translated channel writes its weighted sum without a bind residual.
+            if(translatedSequence)for(size_t axis=0;axis<3;++axis)result[12+axis]=translation[axis];
+            if(nativeRootFlags) {
+                result[12]=translation[0]+bind[12];result[13]=translation[1]+bind[13];
+                const double height=translation[2];
+                const double bindWeight=height<-.8?0:height<-.4?2.5*height+2:1;
+                result[14]=height+bind[14]*bindWeight;
+            }
+        } else for(size_t axis=0;axis<3;++axis) {
+            const float bindWeight=nativeRootFlags?1.0f:1.0f-std::min(1.0f,translationWeight);
+            result[12+axis]=translation[axis]/std::max(1.0f,translationWeight)+
+                bindWeight*float(bind[12+axis]);
+        }
     }
     if(!std::all_of(result.begin(),result.end(),[](double value){return std::isfinite(value);}))
         throw std::runtime_error("Native animation associations produced a non-finite bone frame.");
@@ -1027,7 +1186,8 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
     bool staticBindPose=false,const std::vector<std::array<float,16>>* suppliedFrames=nullptr,
     const StorylandPedLookPose* look=nullptr,
     const std::vector<uint16_t>* nativeScriptRootFlags=nullptr,
-    unsigned rootVerticalMode=0,bool nativeSequenceClock=false,bool nativeLcsBoneTranslations=false) {
+    unsigned rootVerticalMode=0,bool nativeSequenceClock=false,bool nativeLcsBoneTranslations=false,bool strictViewer=false,
+    size_t requestedBone=SIZE_MAX,StorylandModelPoint* requestedPosition=nullptr) {
     if(animatedFrames)animatedFrames->clear();
     if(model.isMobileLcsDff()&&associations&&std::any_of(associations->begin(),associations->end(),
         [](const auto& association){return association.mirrored&&association.weight>0;})) {
@@ -1039,8 +1199,23 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
         const auto& bones=model.armatureBones();const auto& bytes=model.rawBytes();
         if(bytes.size()<4u || (nativeU32(bytes,0)!=0x006D646Cu && !model.isManhuntModel()) || bones.empty() || !std::isfinite(seconds))
             throw std::runtime_error("Open a Leeds model with a skeleton to preview this animation.");
+        const bool retailPsp=model.hasNativePspSkinPalette()&&animation.usesVcsNativeSequenceIds();
+        nativeSequenceClock=nativeSequenceClock||retailPsp;
+        const bool strictPed=strictViewer && model.modelKind()==StorylandModelKind::PedModel && !model.isManhuntModel() && !model.isPspNativeDff() && !model.isDesktopRwDff();
+        const bool nativePspCut = model.modelKind()==StorylandModelKind::CutsceneModel &&
+            model.hasNativePspSkinPalette() && !model.isPspNativeDff() &&
+            std::any_of(model.previewSkinWeights().begin(),model.previewSkinWeights().end(),[](const auto& w){return w.valid;});
+        const bool strictBind = strictPed || nativePspCut;
+        if(strictBind && !model.pspBindPoseError().empty())throw std::runtime_error(model.pspBindPoseError());
+        if(strictPed && !animation.rawBytes().empty()) {
+            if(!animation.nativeSequenceIdFlag() || animation.isIfp() || !animation.hasDecodedMotion())throw std::runtime_error("Select the source game before playing a native ANIM.");
+            for(const auto& track:animation.tracks()) {
+                const auto channels=track.channelFlags&7u;
+                if((channels!=1u&&channels!=3u)||track.keyStride!=(channels==3u?16u:10u))throw std::runtime_error("Unsupported native pedestrian ANIM flags or key stride.");
+            }
+        }
         Matrix atomic=identity();size_t paletteOffset=0u;uint32_t paletteCount=0u;
-        for(size_t offset=0;!model.isManhuntModel() && offset+0x34u<=bytes.size();offset+=4u){
+        for(size_t offset=singleSkinAtomicOffset(model);!model.isManhuntModel() && offset+0x34u<=bytes.size();offset+=4u){
             const uint32_t tag=nativeU32(bytes,offset);
             if(tag!=0x0004AA01u && tag!=0x0000AA01u && tag!=0x01050001u && (tag&0xFFFF00FFu)!=0x00040001u)continue;
             const uint32_t frame=nativeU32(bytes,offset+4u),geometry=nativeU32(bytes,offset+0x14u),hierarchy=nativeU32(bytes,offset+0x2Cu);
@@ -1048,7 +1223,22 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
             if(nativeU32(bytes,hierarchy)!=0x3000u)continue;
             const uint32_t anchor=nativeU32(bytes,hierarchy+0x34u);
             if(std::none_of(bones.begin(),bones.end(),[&](const StorylandModelBone& bone){return bone.offset==anchor;}))continue;
-            atomic=nativeMatrix(bytes,size_t(frame)+0x50u);
+            // PSP PED preview vertices are atomic-local. The mesh frame and
+            // skeleton anchor share a parent (or are the same frame in older
+            // exports). Retail resources can have a zero serialized world cache.
+            const bool nativePspPed = strictBind || (model.hasNativePspSkinPalette() && !model.isPspNativeDff() &&
+                model.modelKind()==StorylandModelKind::PedModel);
+            // A shared root in LCS is driven by the animation itself. Its local
+            // bind rotation is not a separate mesh mounting transform at runtime.
+            const bool sharedGameplayRoot = frame == anchor && !strictViewer && !cutsceneSpace &&
+                model.modelKind() == StorylandModelKind::PedModel && !animation.usesVcsNativeSequenceIds();
+            if (nativePspPed && !sharedGameplayRoot) {
+                std::array<float,16> attachment;
+                if (!storylandNativeFrameMatrixRelativeToParent(bytes, frame,
+                    nativeU32(bytes,size_t(anchor)+4u), attachment))
+                    throw std::runtime_error("The model's mesh is not attached to its bones.");
+                std::copy(attachment.begin(), attachment.end(), atomic.begin());
+            } else atomic=nativeMatrix(bytes,size_t(frame)+0x50u);
             const uint32_t auxiliary=nativeU32(bytes,size_t(geometry)+0x18u);
             if(auxiliary && uint64_t(auxiliary)+16u<=bytes.size()) {
                 const uint32_t skinBoneCount=nativeU32(bytes,auxiliary);
@@ -1063,6 +1253,7 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
             }
             break;
         }
+        if(strictBind && (!paletteOffset || paletteCount!=bones.size()))throw std::runtime_error("The model's rest-pose bone matrices are missing or incomplete.");
         const Matrix inverseAtomic=inverse(atomic);
         const Matrix outputFrame=cutsceneSpace?identity():inverseAtomic;
         std::vector<std::string> boneNames;
@@ -1071,32 +1262,34 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
         std::vector<StorylandAnimationPoseLayer> preparedAssociations;
         std::vector<std::vector<StorylandAnimTrack>> mirroredTracks;
         if(associations&&std::any_of(associations->begin(),associations->end(),
-            [](const auto& association){return association.mirrored&&association.weight>0;})) {
+            [retailPsp](const auto& association){return association.mirrored&&(association.weight>0||retailPsp);})) {
             Matrix reflection=identity();reflection[0]=-1;
             const Matrix nativeReflection=multiply(atomic,multiply(reflection,inverseAtomic));
             preparedAssociations=*associations;
             mirroredTracks.resize(associations->size());
             for(size_t index=0;index<preparedAssociations.size();++index) {
                 auto& association=preparedAssociations[index];
-                if(!association.mirrored||association.weight<=0)continue;
+                if(!association.mirrored||(association.weight<=0&&!retailPsp))continue;
                 // Mirror this association's authored channels before mixing.
                 // Missing partial tracks continue to use the unmirrored base.
                 mirroredTracks[index]=nativeScriptRootFlags?
                     mirroredNativeRootAssociationTracks(model,association,boneNames,nativeSequenceClock):
-                    mirroredNativeAssociationTracks(model,association,lockRootMotion,boneNames,nativeReflection);
+                    mirroredNativeAssociationTracks(model,association,lockRootMotion,boneNames,nativeReflection,nativeSequenceClock);
                 association.tracks=&mirroredTracks[index];association.mirrored=false;
+                association.canonicalTracks=true;
             }
             associations=&preparedAssociations;
         }
-        const AnimationTracks firstTracks(associations?nullptr:&animation);
-        const AnimationTracks secondTracks(associations?nullptr:secondary);
-        const AnimationTracks upperTracks(associations?nullptr:upper);
+        const AnimationTracks firstTracks(associations?nullptr:&animation,nullptr,&model,strictPed);
+        const AnimationTracks secondTracks(associations?nullptr:secondary,nullptr,&model);
+        const AnimationTracks upperTracks(associations?nullptr:upper,nullptr,&model);
         std::vector<AnimationTracks> associationTracks;
         const bool upperBodyMask=associations&&std::any_of(associations->begin(),associations->end(),
             [](const auto& association){return association.upperBodyOnly;});
         if(associations) {
             associationTracks.reserve(associations->size());
-            for(const auto& association:*associations)associationTracks.emplace_back(association.animation,association.tracks);
+            for(const auto& association:*associations)
+                associationTracks.emplace_back(association.animation,association.tracks,&model,false,association.canonicalTracks);
         }
         std::vector<Matrix> bindLocal(bones.size()),bindWorld(bones.size()),poseWorld(bones.size());
         std::vector<uint8_t> state(bones.size(),0u);
@@ -1116,7 +1309,7 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
                 hasPoseTrack=hasPoseTrack||nativeAssociationHasPoseTrack(bone,*associations,
                     lock,&associationTracks,&boneNames[index],upperBody);
                 local=nativeAssociationPose(bindLocal[index],bone,*associations,lock,&associationTracks,
-                    &boneNames[index],upperBody,scriptRoot?nativeScriptRootFlags:nullptr,nativeSequenceClock);
+                    &boneNames[index],upperBody,scriptRoot?nativeScriptRootFlags:nullptr,nativeSequenceClock,retailPsp);
             }
             else {
                 const auto* track=firstTracks.find(bone,boneNames[index]);
@@ -1130,22 +1323,26 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
                     activePoseTrack(other,secondaryWeight,lock)||
                     activePoseTrack(upperTrack,upperWeight*upperMask,lock);
                 local=(secondary||upper)?blendedPoseLocal(bindLocal[index],track,seconds,other,secondarySeconds,secondaryWeight,lock,
-                    upperTrack,upperSeconds,upperWeight*upperMask):
-                    (track?poseLocal(bindLocal[index],*track,seconds,lock):bindLocal[index]);
+                    upperTrack,upperSeconds,upperWeight*upperMask,nativeSequenceClock):
+                    (track?((strictPed||nativeSequenceClock)?poseLocalKey(bindLocal[index],sampleNativeSequenceKey(*track,seconds),track->channelFlags,lock):poseLocal(bindLocal[index],*track,seconds,lock)):bindLocal[index]);
                 if(nativePartialTracks) {
                     const auto* selected=upperTrack?upperTrack:track;
-                    local=selected?poseLocal(bindLocal[index],*selected,upperTrack?upperSeconds:seconds,lock):bindLocal[index];
+                    const float selectedTime=upperTrack?upperSeconds:seconds;
+                    local=selected?(nativeSequenceClock?poseLocalKey(bindLocal[index],
+                        sampleNativeSequenceKey(*selected,selectedTime),selected->channelFlags,lock):
+                        poseLocal(bindLocal[index],*selected,selectedTime,lock)):bindLocal[index];
                 }
                 if (rootVerticalMode && lock && bone.boneId == 0u && track &&
                     (track->channelFlags & 2u)) {
-                    const float firstHeight=rootVerticalMode==2u?0.0f:sample(*track,seconds).tz;
+                    const float firstHeight=rootVerticalMode==2u?0.0f:
+                        (nativeSequenceClock?sampleNativeSequenceKey(*track,seconds):sample(*track,seconds)).tz;
                     const float secondHeight=other&&(other->channelFlags&2u)?
-                        sample(*other,secondarySeconds).tz:firstHeight;
+                        (nativeSequenceClock?sampleNativeSequenceKey(*other,secondarySeconds):sample(*other,secondarySeconds)).tz:firstHeight;
                     local[14]=bindLocal[index][14]+firstHeight+
                         (secondHeight-firstHeight)*secondaryWeight;
                 }
                 if(relativeRoot&&bone.boneId==0)
-                    storylandRelativeRootTranslation(local,bindLocal[index],track,seconds,other,secondarySeconds,secondaryWeight,relativeRoot==2);
+                    storylandRelativeRootTranslation(local,bindLocal[index],track,seconds,other,secondarySeconds,secondaryWeight,relativeRoot==2,nativeSequenceClock);
             }
             if(bone.parentIndex!=0xFFFFFFFFu){
                 if(bone.parentIndex>=bones.size())throw std::runtime_error("Model bone parent is out of range.");
@@ -1153,6 +1350,25 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
             }else{bindWorld[index]=bindLocal[index];poseWorld[index]=local;}
             state[index]=2u;
         };
+        if(requestedPosition) {
+            if(requestedBone>=bones.size())throw std::runtime_error("The requested animation bone is out of range.");
+            compose(requestedBone);
+            Matrix pose=poseWorld[requestedBone];
+            if(mirror) {
+                const size_t source=mirroredBoneSources(boneNames)[requestedBone];
+                compose(source);
+                Matrix reflection=identity();reflection[0]=-1;
+                const Matrix nativeReflection=multiply(atomic,multiply(reflection,inverseAtomic));
+                const Matrix displacement=multiply(poseWorld[source],inverse(bindWorld[source]));
+                pose=multiply(nativeReflection,
+                    multiply(displacement,multiply(nativeReflection,bindWorld[requestedBone])));
+            }
+            if(hasPoseTrack) {
+                *requestedPosition=transform(outputFrame,{float(pose[12]),float(pose[13]),float(pose[14])});
+                animatedPoints.clear();animatedBones.clear();errorMessage.clear();
+                return true;
+            }
+        }
         for(size_t index=0;index<bones.size();++index)compose(index);
         if(suppliedFrames) {
             if(suppliedFrames->size()!=bones.size())throw std::runtime_error("Native look requires a complete sampled skeleton.");
@@ -1185,56 +1401,66 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
                 for(size_t cell=0;cell<16;++cell)(*animatedFrames)[index][cell]=float(frame[cell]);
             }
         }
+        if(requestedPosition)*requestedPosition=animatedBones[requestedBone];
+        if(sourcePoints.empty()) {
+            if(!hasPoseTrack&&!staticBindPose)
+                throw std::runtime_error("Animation has no active authored tracks matching the model skeleton.");
+            animatedPoints.clear();errorMessage.clear();
+            return true;
+        }
         // PS2 skin indices address HAnim node slots. PSP weights already use bone indices.
-        const bool jaw=std::find(boneNames.begin(),boneNames.end(),"jaw")!=boneNames.end();
-        static const uint32_t withJaw[]={0,1,2,3,4,5,8,31,32,33,34,35,21,22,23,24,25,41,42,43,54,51,52,53,55};
-        static const uint32_t withoutJaw[]={0,1,2,3,4,5,31,32,33,34,35,21,22,23,24,25,41,42,43,54,51,52,53,55};
         std::vector<Matrix> skinMatrices;
-        std::vector<uint32_t> paletteBones;
+        StorylandSkinBoneBinding skinBinding;
+        if(!storylandResolveSkinBoneBinding(model,skinBinding,errorMessage,strictBind,paletteCount))
+            throw std::runtime_error(errorMessage);
+        const auto& paletteBones=skinBinding.paletteBones;
         const bool direct=model.skinWeightsUseBoneIndices();
-        const size_t inferredPaletteCount=model.modelKind()==StorylandModelKind::CutsceneModel?bones.size():(jaw?25u:24u);
-        const size_t count=direct?bones.size():(paletteCount?paletteCount:inferredPaletteCount);
-        skinMatrices.reserve(count);paletteBones.reserve(count);
+        const size_t count=paletteBones.size();
+        skinMatrices.reserve(count);
         for(size_t index=0;index<count;++index) {
-            uint32_t boneIndex=0xFFFFFFFFu;
-            if(direct) boneIndex=uint32_t(index);
-            else {
-                for(uint32_t bone=0;bone<bones.size();++bone)
-                    if(bones[bone].nodeId==index) {boneIndex=bone;break;}
-                if(boneIndex==0xFFFFFFFFu&&index<(jaw?25u:24u)) {
-                    const uint32_t id=jaw?withJaw[index]:withoutJaw[index];
-                    for(uint32_t bone=0;bone<bones.size();++bone) if(bones[bone].boneId==id) {boneIndex=bone;break;}
-                }
-            }
-            const size_t matrixIndex=direct&&boneIndex<bones.size()?bones[boneIndex].nodeId:index;
+            const uint32_t boneIndex=paletteBones[index];
+            const size_t matrixIndex=strictBind?index:direct&&boneIndex<bones.size()?
+                (model.hasNativePspSkinPalette()&&!model.isPspNativeDff()?bones[boneIndex].retailHierarchyOrdinal:bones[boneIndex].nodeId):index;
             const bool nativeBind=paletteOffset&&matrixIndex<paletteCount;
             Matrix bind=nativeBind?nativeMatrix(bytes,paletteOffset+matrixIndex*64u):identity();
-            paletteBones.push_back(boneIndex);skinMatrices.push_back(identity());
+            skinMatrices.push_back(identity());
             if(boneIndex>=bones.size()) continue;
             if(!nativeBind) bind=multiply(inverse(bindWorld[boneIndex]),atomic);
             skinMatrices.back()=multiply(outputFrame,multiply(poseWorld[boneIndex],bind));
         }
+        std::vector<NormalTransform> skinNormals;
+        skinNormals.reserve(skinMatrices.size());
+        for (const auto& matrix : skinMatrices) skinNormals.push_back(prepareNormalTransform(matrix));
         animatedPoints=sourcePoints;
-        if(cutsceneSpace)for(auto& point:animatedPoints)point=transform(atomic,point);
         const auto& skin=model.previewSkinWeights();
+        if(strictBind && !sourcePoints.empty() && skin.size()!=sourcePoints.size())throw std::runtime_error("Native skin does not cover every vertex.");
         size_t skinnedVertices=0;
         uint32_t rigidBone=UINT32_MAX;
         bool rigidBinding=true;
         for(size_t index=0;index<sourcePoints.size() && index<skin.size();++index){
-            const auto& weights=skin[index];if(!weights.valid){rigidBinding=false;continue;}
+            const auto& weights=skin[index];
+            if(!weights.valid) {
+                if(strictBind)throw std::runtime_error("Missing native vertex weights.");
+                rigidBinding=false;
+                if(cutsceneSpace)animatedPoints[index]=transform(atomic,sourcePoints[index]);
+                continue;
+            }
             StorylandModelPoint result{};double total=0.0;
-            for(uint32_t influence=0;influence<std::min(4u,weights.influenceCount);++influence){
+            for(uint32_t influence=0;influence<std::min(StorylandModelSkinWeights::MaxInfluences,weights.influenceCount);++influence){
                 const auto& item=weights.influences[influence];
                 if(item.weight<=0.0f)continue;
-                if(item.boneIndex>=skinMatrices.size() || paletteBones[item.boneIndex]==0xFFFFFFFFu)
+                const uint32_t raw=item.rawMatrixIndex;
+                if(strictBind&&!model.hasNativePspSkinPalette()&&(raw&3u))throw std::runtime_error("Unaligned PS2 matrix token.");
+                const uint32_t matrixIndex=skinBinding.paletteIndex(item);
+                if(matrixIndex>=skinMatrices.size() || paletteBones[matrixIndex]==0xFFFFFFFFu)
                     throw std::runtime_error("Vertex "+std::to_string(index)+" references unresolved skin palette entry "+
                         std::to_string(item.boneIndex)+" of "+std::to_string(skinMatrices.size())+
                         " (native palette "+std::to_string(paletteCount)+", direct="+std::to_string(direct)+
                         ", skeleton="+std::to_string(bones.size())+").");
-                const uint32_t boundBone=paletteBones[item.boneIndex];
+                const uint32_t boundBone=paletteBones[matrixIndex];
                 if(rigidBone==UINT32_MAX)rigidBone=boundBone;
                 else if(rigidBone!=boundBone)rigidBinding=false;
-                const auto p=transform(skinMatrices[item.boneIndex],sourcePoints[index]);
+                const auto p=transform(skinMatrices[matrixIndex],sourcePoints[index],skinNormals[matrixIndex]);
                 result.x+=p.x*item.weight;result.y+=p.y*item.weight;result.z+=p.z*item.weight;
                 if(p.hasNormal) {
                     result.nx+=p.nx*item.weight;result.ny+=p.ny*item.weight;result.nz+=p.nz*item.weight;
@@ -1253,9 +1479,14 @@ static bool storylandSampleModelAnimationImpl(const StorylandModelFile& model,co
                 result.hasNormal=result.hasNormal&&std::isfinite(length)&&length>1e-6f;
                 if(result.hasNormal) {result.nx/=length;result.ny/=length;result.nz/=length;}
                 animatedPoints[index]=result;
+            } else if(cutsceneSpace) {
+                animatedPoints[index]=transform(atomic,sourcePoints[index]);
             }
             const auto& p=animatedPoints[index];if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))throw std::runtime_error("Animation produced an invalid vertex position.");
         }
+        if(cutsceneSpace&&skin.size()<sourcePoints.size())
+            for(size_t index=skin.size();index<sourcePoints.size();++index)
+                animatedPoints[index]=transform(atomic,sourcePoints[index]);
         const bool requiresSkin=model.modelKind()==StorylandModelKind::PedModel||
             model.modelKind()==StorylandModelKind::CutsceneModel;
         if(!sourcePoints.empty()&&(requiresSkin||paletteCount>0||direct)&&skinnedVertices==0)
@@ -1272,7 +1503,47 @@ bool storylandSampleModelAnimation(const StorylandModelFile& model,const Storyla
     float seconds,bool lockRootMotion,const std::vector<StorylandModelPoint>& sourcePoints,
     std::vector<StorylandModelPoint>& animatedPoints,std::vector<StorylandModelPoint>& animatedBones,std::string& errorMessage) {
     return storylandSampleModelAnimationImpl(model,animation,seconds,lockRootMotion,sourcePoints,
+        animatedPoints,animatedBones,errorMessage,nullptr,0,0,nullptr,0,0,
+        nullptr,false,false,false,nullptr,0,nullptr,nullptr,
+        (model.modelKind()==StorylandModelKind::PedModel ||
+         (model.modelKind()==StorylandModelKind::CutsceneModel && model.hasNativePspSkinPalette())) && animation.rawBytes().empty() &&
+            !animation.hasDecodedMotion(),nullptr,nullptr,nullptr,0,false,false,true);
+}
+
+bool storylandSampleGameModelAnimation(const StorylandModelFile& model,const StorylandAnimFile& animation,
+    float seconds,bool lockRootMotion,const std::vector<StorylandModelPoint>& sourcePoints,
+    std::vector<StorylandModelPoint>& animatedPoints,std::vector<StorylandModelPoint>& animatedBones,std::string& errorMessage) {
+    if(!animation.hasDecodedMotion()) {
+        errorMessage="The game animation has no readable movement.";
+        animatedPoints.clear();
+        animatedBones.clear();
+        return false;
+    }
+    // Game loading already selects LCS or VCS. Merged native banks use the
+    // decoded IFP storage, so the standalone file-preview checks do not apply.
+    return storylandSampleModelAnimationImpl(model,animation,seconds,lockRootMotion,sourcePoints,
         animatedPoints,animatedBones,errorMessage,nullptr,0,0,nullptr,0,0);
+}
+
+bool storylandSampleGameModelBonePosition(const StorylandModelFile& model,
+    const StorylandAnimFile& animation,float seconds,bool lockRootMotion,bool mirrored,
+    size_t boneIndex,StorylandModelPoint& position,std::string& error) {
+    position={};
+    if(!animation.hasDecodedMotion()||boneIndex>=model.armatureBones().size()) {
+        error="The game animation or requested bone is unavailable.";
+        return false;
+    }
+    std::vector<StorylandModelPoint> points,bones;
+    if(model.isMobileLcsDff()) {
+        if(mirrored) {error="Mirrored native VCS association requires a Leeds skeleton.";return false;}
+        if(!storylandSampleGameModelAnimation(model,animation,seconds,lockRootMotion,{},points,bones,error)||
+            boneIndex>=bones.size())return false;
+        position=bones[boneIndex];
+        return true;
+    }
+    return storylandSampleModelAnimationImpl(model,animation,seconds,lockRootMotion,{},points,bones,error,
+        nullptr,0,0,nullptr,0,0,nullptr,mirrored,false,false,nullptr,0,nullptr,nullptr,
+        false,nullptr,nullptr,nullptr,0,false,false,false,boneIndex,&position);
 }
 
 bool storylandSampleNativeRootAssociations(const StorylandModelFile& model,
@@ -1361,6 +1632,18 @@ bool storylandSampleVcsPedEntityPose(const StorylandModelFile& model,
         std::vector<int> parents;
         int parent=-1;
         size_t matchedTracks=0;
+        const bool retailPsp=model.hasNativePspSkinPalette();
+        std::vector<const StorylandAnimTrack*> bound(count,nullptr);
+        if(retailPsp) {
+            std::vector<uint32_t> ids;
+            for(size_t i=0;i<count;++i) ids.push_back(bytes[size_t(information)+i*8]);
+            for(const auto& track:animation.tracks()) {
+                if(track.keys.empty())continue;
+                const auto ordinal=StorylandVcsPsp::lastOrdinal(ids,
+                    StorylandVcsPsp::boneId(track.channelFlags,track.tag));
+                if(ordinal<count)bound[ordinal]=&track;
+            }
+        }
         frames.reserve(count);
         for(size_t index=0;index<count;++index) {
             const size_t node=size_t(information)+index*8;
@@ -1382,11 +1665,13 @@ bool storylandSampleVcsPedEntityPose(const StorylandModelFile& model,
                     local[12+row]=float(parentBind[row]*childOrigin[0]+parentBind[4+row]*childOrigin[1]+
                         parentBind[8+row]*childOrigin[2]+parentBind[12+row]);
             }
-            const auto track=std::find_if(animation.tracks().begin(),animation.tracks().end(),
-                [tag](const auto& value) {
-                    return (value.tag&0xFFFFu)==tag&&!value.keys.empty();
-                });
-            if(track!=animation.tracks().end()) {
+            const StorylandAnimTrack* track=bound[index];
+            if(!retailPsp) {
+                const auto found=std::find_if(animation.tracks().begin(),animation.tracks().end(),
+                    [tag](const auto& value) { return (value.tag&0xFFFFu)==tag&&!value.keys.empty(); });
+                if(found!=animation.tracks().end())track=&*found;
+            }
+            if(track) {
                 ++matchedTracks;
                 if((track->channelFlags&7u)!=1u&&(track->channelFlags&7u)!=3u)
                     throw std::runtime_error("Native pedestrian association has an unsupported channel layout.");
@@ -1409,9 +1694,9 @@ bool storylandSampleVcsPedEntityPose(const StorylandModelFile& model,
                 nativeFrames[index][component]=output.matrix[component];
             }
             frames.push_back(output);
-            if(flags&2u)parents.push_back(parent);
-            parent=int(index);
-            if(flags&1u) {
+            if(flags==2u || (!retailPsp && (flags&2u)))parents.push_back(parent);
+            if(flags!=3u || !retailPsp)parent=int(index);
+            if(flags==1u || (!retailPsp && (flags&1u))) {
                 if(parents.empty()) {
                     if(index+1!=count)
                         throw std::runtime_error("Native pedestrian HAnim parent stack underflowed.");
@@ -1427,6 +1712,23 @@ bool storylandSampleVcsPedEntityPose(const StorylandModelFile& model,
     } catch(const std::exception& exception) {
         frames.clear();error=exception.what();return false;
     }
+}
+
+bool storylandSkinSampledBoneFrames(const StorylandModelFile& model,
+    const std::vector<std::array<float,16>>& frames,
+    std::vector<StorylandModelPoint>& points,std::string& error) {
+    if(frames.size()!=model.armatureBones().size()||frames.empty()||
+        std::any_of(frames.begin(),frames.end(),[](const auto& frame) {
+            return std::any_of(frame.begin(),frame.end(),[](float value){return !std::isfinite(value);});
+        })) {
+        error="A physical pose requires a complete finite native skeleton.";
+        points.clear();return false;
+    }
+    StorylandAnimFile unusedAnimation;
+    std::vector<StorylandModelPoint> bones;
+    return storylandSampleModelAnimationImpl(model,unusedAnimation,0,true,
+        model.previewPoints(),points,bones,error,nullptr,0,0,nullptr,0,0,nullptr,
+        false,false,false,nullptr,0,nullptr,nullptr,true,&frames);
 }
 
 bool storylandApplyNativePedLook(const StorylandModelFile& model,const StorylandPedLookPose& look,
@@ -1480,11 +1782,13 @@ bool storylandSampleLcsAnimationAssociations(const StorylandModelFile& model,
 bool storylandSampleNativeWeaponAssociations(const StorylandModelFile& model,
     const std::vector<StorylandAnimationPoseLayer>& associations,const StorylandPedAimPose& aim,
     const std::vector<StorylandModelPoint>& sourcePoints,std::vector<StorylandModelPoint>& points,
-    std::vector<StorylandModelPoint>& bones,std::string& error,std::vector<std::array<float,16>>* frames) {
+    std::vector<StorylandModelPoint>& bones,std::string& error,std::vector<std::array<float,16>>* frames,
+    const std::vector<uint16_t>* nativeRootFlags) {
     if(frames)frames->clear();
     if(associations.empty()||associations.size()>11||!std::isfinite(aim.yaw)||!std::isfinite(aim.pitch)||
         !std::isfinite(aim.seconds)||aim.seconds<0||!std::isfinite(aim.modelForwardAngle)||
-        !std::isfinite(aim.weight)||aim.weight<0||aim.weight>1) {
+        !std::isfinite(aim.weight)||aim.weight<0||aim.weight>1||
+        (nativeRootFlags&&nativeRootFlags->size()!=associations.size())) {
         error="Native weapon animation requires finite aim parameters and decoded associations.";return false;
     }
     for(const auto& association:associations)
@@ -1496,7 +1800,8 @@ bool storylandSampleNativeWeaponAssociations(const StorylandModelFile& model,
         }
     const auto& first=associations.front();
     return storylandSampleModelAnimationImpl(model,*first.animation,first.seconds,true,sourcePoints,
-        points,bones,error,nullptr,0,0,nullptr,0,0,frames,false,false,false,&associations,0,&aim);
+        points,bones,error,nullptr,0,0,nullptr,0,0,frames,false,false,false,&associations,0,&aim,
+        nullptr,false,nullptr,nullptr,nativeRootFlags);
 }
 
 bool storylandSampleModelAnimationPartial(const StorylandModelFile& model,
@@ -1602,7 +1907,7 @@ bool storylandPlantRetargetedCrouchFeet(const StorylandModelFile& model,
         const auto& weights=skin[vertex];
         if(!weights.valid)continue;
         double total=0,footWeight=0;
-        for(unsigned index=0;index<std::min(4u,weights.influenceCount);++index) {
+        for(unsigned index=0;index<std::min(StorylandModelSkinWeights::MaxInfluences,weights.influenceCount);++index) {
             const auto& influence=weights.influences[index];
             if(influence.weight<=0)continue;
             total+=influence.weight;
@@ -1750,9 +2055,9 @@ static bool storylandSampleNativeCutsceneFrames(const StorylandModelFile& model,
                 if (std::find(nativeFrameOrder.begin(), nativeFrameOrder.end(), owner) == nativeFrameOrder.end())
                     throw std::runtime_error("The native cutscene vertex frame is outside its clump hierarchy.");
             for (const auto& track : animation.tracks()) {
-                // VCS association Init uses the channel's low-byte HAnim ID
-                // when bit 0x8 is set; it cannot match a rigid frame's -1.
-                if ((track.channelFlags & 8u) || track.keys.empty()) continue;
+                const uint32_t directIdFlag = animation.nativeSequenceIdFlag()
+                    ? animation.nativeSequenceIdFlag() : 8u;
+                if ((track.channelFlags & directIdFlag) || track.keys.empty()) continue;
                 const auto target = framesByHash.find(track.tag);
                 if (target != framesByHash.end()) nativeBindings[target->second] = &track;
             }
@@ -1780,6 +2085,13 @@ static bool storylandSampleNativeCutsceneFrames(const StorylandModelFile& model,
             const Matrix local = nativeMatrix(bytes, size_t(offset) + 0x10);
             const uint32_t parent = nativeU32(bytes, size_t(offset) + 4);
             Matrix posed = track ? poseLocal(local, *track, seconds, false) : local;
+            if (replaceRigidClumpRoot && animation.isIfp() && parent && track &&
+                (track->channelFlags & 2u)) {
+                // LCS's non-skinned frame callback adds the frame's saved
+                // reset position after evaluating the animation channel.
+                for (size_t axis = 0; axis < 3; ++axis)
+                    posed[12 + axis] += local[12 + axis];
+            }
             if (nativeRigidAnimation && parent) {
                 // Native rigid frame updates normalize a zero accumulator to
                 // identity and add the saved bind translation. An unbound

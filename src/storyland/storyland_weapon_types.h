@@ -1,5 +1,6 @@
 #pragma once
 #include "src/leeds/leeds_native_world.h"
+#include "src/storyland/storyland_melee_data.h"
 #include <string>
 #include <array>
 #include <algorithm>
@@ -12,6 +13,8 @@ struct StorylandMeleeAttack {
     uint32_t sequence=0;
     float elapsed=0,duration=.55f,contactTime=.22f,recovery=1;
     size_t weapon=0;
+    float heading=0;
+    int targetKind=0;
     int target=-1;
     int32_t missionTarget=-1;
 };
@@ -24,6 +27,9 @@ struct StorylandWeaponDefinition {
     std::array<float,3> meleeDurations{.55f,.55f,.55f},meleeContactTimes{.22f,.22f,.22f};
     float runningMeleeDuration=.6f,runningMeleeContactTime=.22f;
     bool meleeTimingFromMotion=false;
+    std::array<StorylandNativeFightMove,3> nativeFightMoves{};
+    StorylandNativeFightMove nativeRunningFightMove{};
+    std::vector<StorylandNativeFightMove> nativePairedMoves;
     int nativeId=-1,modelId=-1,slot=0,fireType=0;
     std::string name="Fists";
     float targetRange=0; // Authored CWeaponInfo range; separate from melee contact reach.
@@ -35,6 +41,22 @@ struct StorylandWeaponDefinition {
     float lifetime=4;
     size_t visual=SIZE_MAX,projectileVisual=SIZE_MAX;
 };
+inline const StorylandNativeFightMove& storylandWeaponFightMove(const StorylandWeaponDefinition& weapon,
+    uint32_t sequence,bool moving) {
+    return moving?weapon.nativeRunningFightMove:weapon.nativeFightMoves[(sequence?sequence-1:0)%3];
+}
+inline float storylandMeleeDamage(const StorylandWeaponDefinition& weapon,const StorylandMeleeAttack& attack) {
+    const auto& move=storylandWeaponFightMove(weapon,attack.sequence,attack.moving);
+    return move.valid?float(move.damage):weapon.damage;
+}
+inline bool storylandIsNativeMeleeWeapon(const std::vector<StorylandWeaponDefinition>& weapons,int32_t nativeWeapon) {
+    return nativeWeapon>=0&&std::any_of(weapons.begin(),weapons.end(),[&](const auto& weapon) {
+        return weapon.nativeId==nativeWeapon&&weapon.fireType==0;
+    });
+}
+inline void storylandCancelMelee(StorylandMeleeAttack& attack) {
+    attack.active=false;attack.contactApplied=true;attack.recovery=1;
+}
 struct StorylandWeaponInventory {
     int ammunition=0,magazine=0;
     float cooldown=0,reloading=0;
@@ -184,7 +206,7 @@ inline bool storylandMineTouchesBounds(const StorylandNativePoint& point,
 enum class StorylandMuzzleOwner : uint8_t { None, Player, AmbientPed, MissionPed, Vehicle };
 
 enum class StorylandParticleKind { Flame, Smoke, Exhaust, EngineSmoke, Gas, Steam, Water, Flash, Spark, Debris, Leaves, Blood, BloodPool, Headlight, Taillight,
-    MuzzleFlash, Explosion, Dollar, PickupGlow, WheelDirt, FootDust };
+    MuzzleFlash, Explosion, Dollar, PickupGlow, WheelDirt, FootDust, Fly };
 
 struct StorylandNativeParticlePresentation {
     bool enabled=false;
@@ -195,6 +217,18 @@ struct StorylandNativeParticlePresentation {
     int32_t rotationError=0;
     float fractionalTicks=0,trailLength=1;
     std::array<float,2> textureStretch{};
+    std::array<uint8_t,3> initialColor{},destinationColor{};
+    uint32_t colorFadeMilliseconds=0;
+    float colorAgeMilliseconds=0,updateSeconds=0;
+    mutable std::array<float,2> previousScreen{};
+    mutable bool screenTrailValid=false;
+};
+
+struct StorylandNativeParticleOrbit {
+    uint16_t angle=0,angleTime=0,radiusTime=0,angleCounter=0,radiusCounter=0;
+    int16_t angleStep=0;
+    float radius=0,radiusStep=0;
+    StorylandNativePoint previousOffset{};
 };
 
 struct StorylandRuntimeParticle {
@@ -207,14 +241,18 @@ struct StorylandRuntimeParticle {
     float nativeAnimationTicks=0;
     int32_t nativeType=-1;
     std::array<uint8_t,4> nativeColor{255,255,255,255};
-    float nativeExpansion=0,nativeGravity=0;
+    float nativeExpansion=0,nativeGravity=0,nativeWindFactor=0;
     uint32_t nativeFriction=1;
+    float nativeGroundZ=0;
+    bool nativeGroundValid=false;
     uint16_t nativeFrameThreshold=0;
     uint8_t nativeLastFrame=0;
     bool nativeFrameLoop=false;
     uint8_t betaFeature=0;
     // Presentation events are sent once. Received particles never echo to their owner.
     bool coopSent=false;
+    // Local-only link for a script particle object following its emitted root.
+    uint64_t emitterIdentity=0;
     StorylandMuzzleOwner muzzleOwner=StorylandMuzzleOwner::None;
     int32_t muzzleHandle=-1,muzzleWeapon=-1;
     uint64_t muzzleIdentity=0;
@@ -224,43 +262,58 @@ struct StorylandRuntimeParticle {
     float bloodSurfaceRotation=0,bloodPoolTargetSize=0;
     int bloodSurfaceArea=-1;
     bool corpseBloodPool=false;
+    // Render-only source motion for flames attached to a moving vehicle.
+    StorylandNativePoint fireSourceVelocity{};
+    float fireVortex=0;
     StorylandNativeParticlePresentation nativePresentation;
+    StorylandNativeParticleOrbit nativeOrbit;
 };
 
 struct StorylandNativeParticleDescriptor {
     int32_t type=-1;
     StorylandParticleKind kind=StorylandParticleKind::Smoke;
-    float size=0,expansion=0,gravity=0;
+    float size=0,expansion=0,gravity=0,createRangeSquared=0,windFactor=0;
+    float positionRandomError=0,velocityRandomError=0,expansionRandomError=0;
     uint32_t lifetime=0,friction=1;
+    uint32_t lifetimeErrorShape=0;
+    uint8_t initialColorVariation=0;
     std::array<uint8_t,4> color{};
     uint8_t firstFrame=0,lastFrame=0;
     uint16_t frameThreshold=0;
     bool frameLoop=false;
     StorylandNativeParticlePresentation nativePresentation;
+    StorylandNativeParticleOrbit nativeOrbit;
 };
 
 // GAME.DTZ +0xBC points at 90 native CParticleSystemData records, stride0x84.
 // The host renders the supported sprite families and consumes their actual
 // size, colour, lifetime, gravity, friction and frame configuration.
-inline bool storylandNativeParticleKind(int32_t type,StorylandParticleKind& kind) {
+inline bool storylandNativeParticleKind(int32_t type,StorylandParticleKind& kind,bool vcs=true) {
+    if(type<0||type>=(vcs?90:82))return false;
     if(type>=0&&type<=2)kind=StorylandParticleKind::Spark;
     else if(type==3||type==4)kind=StorylandParticleKind::WheelDirt;
-    else if(type==9||type==10||type==25||type==62||type==63||type==64)kind=StorylandParticleKind::Debris;
+    else if(type==9||type==10||type==11||type==25||(type>=62&&type<=64)||
+        (type>=69&&type<=72))kind=StorylandParticleKind::Debris;
     else if(type==51)kind=StorylandParticleKind::FootDust;
     else if(type==60)kind=StorylandParticleKind::Leaves;
     else if(type>=6&&type<=8)kind=StorylandParticleKind::Blood;
-    else if(type==13||type==14||type==27||type==74)kind=StorylandParticleKind::Flame;
+    else if(type==13||type==14||type==27||(vcs&&type==74))kind=StorylandParticleKind::Flame;
     else if(type==15||type==16)kind=StorylandParticleKind::MuzzleFlash;
     else if(type==55||type==56)kind=StorylandParticleKind::EngineSmoke;
     else if(type==65)kind=StorylandParticleKind::Exhaust;
     else if((type>=17&&type<=21)||type==52||type==53||type==57||type==58||type==59||type==61||
-        type==66||type==67||type==68||type==73||type==86||type==89)kind=StorylandParticleKind::Smoke;
-    else if(type==22||(type>=28&&type<=33)||type==49||type==88)kind=StorylandParticleKind::Steam;
+        type==66||type==67||type==68||type==73||
+        (vcs&&(type==81||type==86||type==89))||(!vcs&&(type==74||type==79)))
+        kind=StorylandParticleKind::Smoke;
+    else if(type==22||(type>=28&&type<=33)||type==49||(vcs&&type==88)||(!vcs&&type==81))
+        kind=StorylandParticleKind::Steam;
     else if(type==23||type==24)kind=StorylandParticleKind::Gas;
-    else if((type>=40&&type<=43)||type==79)kind=StorylandParticleKind::Explosion;
-    else if(type==54||type==80||type==87)kind=StorylandParticleKind::Flash;
+    else if((type>=40&&type<=43)||(vcs&&type==79))kind=StorylandParticleKind::Explosion;
+    else if(type==54||type==80||(vcs&&type==87))kind=StorylandParticleKind::Flash;
+    else if((vcs&&(type==82||type==84))||(!vcs&&(type==75||type==77)))kind=StorylandParticleKind::Debris;
     else if(type==5||type==12||type==26||(type>=34&&type<=39)||(type>=44&&type<=48)||
-        type==50||(type>=75&&type<=78))kind=StorylandParticleKind::Water;
+        type==50||(vcs&&((type>=75&&type<=78)||type==83||type==85))||
+        (!vcs&&(type==76||type==78)))kind=StorylandParticleKind::Water;
     else return false;
     return true;
 }
@@ -290,7 +343,7 @@ inline int32_t storylandRetailParticleType(StorylandParticleKind kind) {
 inline bool storylandReadNativeParticleDescriptor(const std::vector<uint8_t>& bytes,
     int32_t type,StorylandNativeParticleDescriptor& result) {
     StorylandNativeParticleDescriptor value;
-    if(type<0||type>=90||!storylandNativeParticleKind(type,value.kind)||bytes.size()<0xC0)return false;
+    if(type<0||type>=90||bytes.size()<0xC0)return false;
     const auto word=[&](size_t offset) {return uint32_t(bytes[offset])|(uint32_t(bytes[offset+1])<<8)|
         (uint32_t(bytes[offset+2])<<16)|(uint32_t(bytes[offset+3])<<24);};
     // Retail CParticleSystemData is not identical between the two games.
@@ -310,14 +363,28 @@ inline bool storylandReadNativeParticleDescriptor(const std::vector<uint8_t>& by
     } else if(validRecord(0xB8,0x94)) {
         table=word(0xB8);stride=0x94;extra=0x10;
     } else return false;
+    if(!storylandNativeParticleKind(type,value.kind,extra==0))return false;
     const size_t record=table+size_t(type)*stride;
     const auto real=[&](size_t offset) {const uint32_t bits=word(record+offset);float value=0;
         std::memcpy(&value,&bits,sizeof(value));return value;};
     const auto half=[&](size_t offset) {return uint16_t(bytes[record+offset])|
         (uint16_t(bytes[record+offset+1])<<8);};
-    value.type=type;value.size=real(0x1C);value.expansion=real(0x20);
+    value.type=type;value.createRangeSquared=real(0x18);
+    value.size=real(0x1C);value.expansion=real(0x20);
+    if(extra) {
+        value.nativeOrbit.angle=half(0x24);value.nativeOrbit.angleStep=int16_t(half(0x26));
+        value.nativeOrbit.angleTime=half(0x28);value.nativeOrbit.radiusTime=half(0x2A);
+        value.nativeOrbit.radius=real(0x2C);value.nativeOrbit.radiusStep=real(0x30);
+        if(!std::isfinite(value.nativeOrbit.radius)||!std::isfinite(value.nativeOrbit.radiusStep))return false;
+    }
     value.gravity=real(0x38+extra);
+    value.windFactor=real(0x78+extra);
     value.friction=word(record+0x3C+extra);value.lifetime=word(record+0x40+extra);
+    value.positionRandomError=real(0x44+extra);
+    value.velocityRandomError=real(0x48+extra);
+    value.expansionRandomError=real(0x4C+extra);
+    value.lifetimeErrorShape=word(record+0x54+extra);
+    value.initialColorVariation=bytes[record+0x64+extra];
     value.firstFrame=bytes[record+0x30+extra];
     value.lastFrame=bytes[record+0x31+extra];
     value.frameThreshold=uint16_t(bytes[record+0x32+extra])|
@@ -325,10 +392,7 @@ inline bool storylandReadNativeParticleDescriptor(const std::vector<uint8_t>& by
     value.frameLoop=(word(record+0x5C+extra)&0x40u)!=0;
     value.color={bytes[record+0x60+extra],bytes[record+0x61+extra],
         bytes[record+0x62+extra],bytes[record+0x26+extra]};
-    const bool nativeWater=value.kind==StorylandParticleKind::Water&&(extra==0||type<75);
-    const bool nativeVehicleEffect=type==13||type==14||type==27||type==33||
-        (type>=40&&type<=43)||(type>=55&&type<=58)||(type>=65&&type<=67)||(extra==0&&type==74);
-    if(nativeWater||nativeVehicleEffect) {
+    {
         auto& presentation=value.nativePresentation;
         presentation.enabled=true;presentation.flags=word(record+0x5C+extra);
         presentation.intensity=bytes[record+0x26+extra];presentation.alpha=bytes[record+0x2A+extra];
@@ -341,42 +405,50 @@ inline bool storylandReadNativeParticleDescriptor(const std::vector<uint8_t>& by
         presentation.rotationError=int32_t(word(record+0x50+extra));
         presentation.trailLength=real(0x58+extra);
         presentation.textureStretch={real(0x70+extra),real(0x74+extra)};
+        presentation.initialColor={value.color[0],value.color[1],value.color[2]};
+        presentation.destinationColor={bytes[record+0x68+extra],bytes[record+0x69+extra],
+            bytes[record+0x6A+extra]};
+        presentation.colorFadeMilliseconds=word(record+0x6C+extra);
         value.color[3]=presentation.alpha;
         if(!std::isfinite(presentation.trailLength)||!std::isfinite(presentation.textureStretch[0])||
             !std::isfinite(presentation.textureStretch[1])||presentation.rotationError<0||
             presentation.rotationError>32767)return false;
     }
-    if(!std::isfinite(value.size)||!std::isfinite(value.expansion)||!std::isfinite(value.gravity)||
+    if(!std::isfinite(value.createRangeSquared)||value.createRangeSquared<0||
+        !std::isfinite(value.positionRandomError)||!std::isfinite(value.velocityRandomError)||
+        !std::isfinite(value.expansionRandomError)||!std::isfinite(value.windFactor)||
+        !std::isfinite(value.size)||!std::isfinite(value.expansion)||!std::isfinite(value.gravity)||
         value.size<0||value.lifetime==0||value.lifetime>3600000||value.firstFrame>value.lastFrame)return false;
     result=value;return true;
 }
 
 inline void storylandInitializeNativeParticlePresentation(StorylandRuntimeParticle& particle,
-    const StorylandNativeParticleDescriptor& descriptor) {
+    const StorylandNativeParticleDescriptor& descriptor,bool useDescriptorColor=true) {
     auto& presentation=particle.nativePresentation;
     presentation=descriptor.nativePresentation;
-    if(!presentation.enabled||(!presentation.rotationStep&&!presentation.rotationError))return;
-    uint32_t seed=uint32_t(particle.nativeType)*0x9E3779B9u;
-    for(float component:{particle.position.x,particle.position.y,particle.position.z,
-        particle.velocity.x,particle.velocity.y,particle.velocity.z,particle.lifetime}) {
-        uint32_t bits=0;std::memcpy(&bits,&component,sizeof(bits));
-        seed^=bits+0x9E3779B9u+(seed<<6)+(seed>>2);
-    }
-    seed^=seed>>16;seed*=0x7FEB352Du;seed^=seed>>15;seed*=0x846CA68Bu;seed^=seed>>16;
-    if(seed&1u)presentation.rotationStep=int16_t(-presentation.rotationStep);
-    if(presentation.rotationError)
-        presentation.rotationStep=int16_t(int(presentation.rotationStep)+
-            int((seed>>1)%uint32_t(presentation.rotationError*2))-presentation.rotationError);
+    particle.nativeOrbit=descriptor.nativeOrbit;
+    if(!useDescriptorColor)presentation.colorFadeMilliseconds=0;
 }
 
 inline void storylandAdvanceNativeParticlePresentation(StorylandRuntimeParticle& particle,float seconds) {
     auto& presentation=particle.nativePresentation;
-    if(!presentation.enabled||!std::isfinite(seconds)||seconds<=0)return;
-    presentation.fractionalTicks+=std::min(seconds,60.0f)*50.0f;
+    presentation.updateSeconds=std::isfinite(seconds)&&seconds>0?std::min(seconds,.25f):0;
+    if(!presentation.enabled||presentation.updateSeconds<=0)return;
+    if(presentation.colorFadeMilliseconds) {
+        presentation.colorAgeMilliseconds=std::min(float(presentation.colorFadeMilliseconds),
+            presentation.colorAgeMilliseconds+seconds*1000.0f);
+        const float fraction=presentation.colorAgeMilliseconds/float(presentation.colorFadeMilliseconds);
+        for(unsigned channel=0;channel<3;++channel)
+            particle.nativeColor[channel]=uint8_t(std::clamp(int(presentation.initialColor[channel])+
+                int(float(int(presentation.destinationColor[channel])-int(presentation.initialColor[channel]))*fraction),0,255));
+    }
+    presentation.fractionalTicks+=std::min(seconds,60.0f)*30.0f;
     const unsigned ticks=unsigned(presentation.fractionalTicks+.00001f);
     presentation.fractionalTicks=std::max(0.0f,presentation.fractionalTicks-float(ticks));
     presentation.intensity=uint8_t(std::clamp(int(presentation.intensity)-int(ticks)*presentation.intensityStep,0,255));
     presentation.alpha=uint8_t(std::clamp(int(presentation.alpha)-int(ticks)*presentation.alphaStep,0,255));
+    if(ticks&&presentation.alphaStep&&particle.nativeVcs&&particle.nativeType==58)
+        presentation.alpha=std::min<uint8_t>(100,presentation.alpha);
     presentation.rotation=int16_t(uint16_t(int(presentation.rotation)+int(ticks)*presentation.rotationStep));
     if(presentation.alpha==0)particle.remaining=0;
 }
@@ -390,7 +462,7 @@ inline void storylandAdvanceParticleTexture(StorylandRuntimeParticle& particle,f
         if(!particle.nativeFrameThreshold||!std::isfinite(deltaSeconds)||deltaSeconds<=0)return;
         // Native VCS 0x1EAC70 compares the old counter and advances at most
         // once per simulation update; it is a tick count, not milliseconds.
-        particle.nativeAnimationTicks+=std::min(deltaSeconds,.25f)*50.0f;
+        particle.nativeAnimationTicks+=std::min(deltaSeconds,.25f)*30.0f;
         const unsigned ticks=unsigned(particle.nativeAnimationTicks+0.00001f);
         particle.nativeAnimationTicks=std::max(0.0f,particle.nativeAnimationTicks-float(ticks));
         for(unsigned tick=0;tick<ticks;++tick) {
@@ -422,22 +494,58 @@ inline void storylandAdvanceParticleTexture(StorylandRuntimeParticle& particle,f
 
 // Missing frames can use a related native sprite before the procedural fallback.
 inline std::array<const char*,3> storylandParticleTextureCandidates(StorylandParticleKind kind,unsigned frame,
-    int32_t nativeType=-1,bool vcs=false) {
-    // VCS 0x1E8D20 selects the five rubber textures loaded at 0x1E8358.
-    // Other smoke descriptors retain their existing texture selection.
+    int32_t nativeType=-1,bool vcs=false,bool psp=false) {
+    if(kind==StorylandParticleKind::Fly)return {"beastie",nullptr,nullptr};
     static const char* rubberFrames[]={"rubber1","rubber2","rubber3","rubber4","rubber5"};
+    // LCS particle raster assignments are documented in reLCS Particle.cpp.
+    // The corresponding VCS families share these texture names in GAME.DTZ.
+    static const char* birdFrames[]={"birdf_01","birdf_02","birdf_03","birdf_04"};
+    static const char* shipFrames[]={"boats_01","boats_02","boats_03","boats_04",
+        "boats_05","boats_06","boats_07","boats_08"};
+    static const char* debrisFrames[]={"cardebris_01","cardebris_02","cardebris_03","cardebris_04"};
+    static const char* smokeFrames[]={"smoke1","smoke2","smoke3","smoke4","smoke5"};
+    if(nativeType==17)return {nullptr,nullptr,nullptr};
+    if(nativeType==0||nativeType==1||nativeType==54||(vcs&&nativeType==89))
+        return {"rainsmall",nullptr,nullptr};
+    if(nativeType==2||(vcs&&nativeType==80))return {"spark",nullptr,nullptr};
+    if(nativeType==3||nativeType==4||(nativeType>=29&&nativeType<=32)||
+        nativeType==51||nativeType==52)return {"smokeii_3",nullptr,nullptr};
+    if(nativeType==6)return {"blood",nullptr,nullptr};
+    if(nativeType==7||nativeType==8)return {"bloodsplat2",nullptr,nullptr};
+    if(nativeType==9||nativeType==60)return frame?std::array<const char*,3>{"letter",nullptr,nullptr}:
+        std::array<const char*,3>{"gameleaf01_64",nullptr,nullptr};
+    if(nativeType==10)return {"gunge",nullptr,nullptr};
+    if(nativeType==18)return {rubberFrames[std::min(4u,frame)],nullptr,nullptr};
+    if(nativeType==19)return {"gunsmoke3",nullptr,nullptr};
+    if(nativeType==23)return {vcs&&psp?"smoke4":"heathaze",nullptr,nullptr};
+    if((nativeType>=20&&nativeType<=22)||nativeType==24||nativeType==28||
+        nativeType==53||nativeType==59||nativeType==68)
+        return {smokeFrames[std::min(4u,frame)],nullptr,nullptr};
+    if(nativeType==25)return {"raindrop4",nullptr,nullptr};
+    if(nativeType==61)return {"collisionsmoke",nullptr,nullptr};
+    if(nativeType==73)return {"cloudmasked",nullptr,nullptr};
+    if(nativeType==11)return vcs?std::array<const char*,3>{"newspaper01_64","ballot_paper",nullptr}:
+        std::array<const char*,3>{"ballot_paper",nullptr,nullptr};
+    if(nativeType>=69&&nativeType<=72)return {"gunshell",nullptr,nullptr};
+    if(nativeType>=62&&nativeType<=64)return {debrisFrames[std::min(3u,frame)],nullptr,nullptr};
+    if((vcs&&nativeType==81)||(!vcs&&nativeType==74))return {"cloudmasked",nullptr,nullptr};
+    if((vcs&&nativeType==82)||(!vcs&&nativeType==75))return {birdFrames[std::min(3u,frame)],nullptr,nullptr};
+    if((vcs&&nativeType==83)||(!vcs&&nativeType==76))return {shipFrames[std::min(7u,frame)],nullptr,nullptr};
+    if((vcs&&nativeType==84)||(!vcs&&nativeType==77))return {"beastie",nullptr,nullptr};
+    if((vcs&&nativeType==85)||(!vcs&&nativeType==78))return {"raindrop4",nullptr,nullptr};
+    if((vcs&&nativeType==86)||(!vcs&&nativeType==79))return {smokeFrames[std::min(4u,frame)],nullptr,nullptr};
+    if((vcs&&nativeType==87)||(!vcs&&nativeType==80))return {"mphit",nullptr,nullptr};
+    if((vcs&&nativeType==88)||(!vcs&&nativeType==81))return {"smokeii_3",nullptr,nullptr};
+    // VCS 0x1E8D20 selects the five rubber textures loaded at 0x1E8358.
     if(nativeType==66)return {rubberFrames[std::min(4u,frame)],nullptr,nullptr};
     // VCS 0x1E8D18 maps EXHAUST_FUMES to the smokeII_3 raster.
     if(nativeType==33||nativeType==65)return {"smokeii_3",nullptr,nullptr};
     if(nativeType>=55&&nativeType<=58)return {"cloudmasked",nullptr,nullptr};
     if(nativeType==67)return {"collisionsmoke",nullptr,nullptr};
     if(nativeType==13||nativeType==27)return {"flame1",nullptr,nullptr};
-    if(nativeType==14||(vcs&&nativeType==74))return {"flame5",nullptr,nullptr};
+    if(nativeType==14||(vcs&&nativeType==74))return {psp||!vcs?"flame1":"flame5",nullptr,nullptr};
     // VCS 0x1E8CA4 selects the smoke1..5 raster array for EXTINGUISH_STEAM.
-    if(vcs&&nativeType==49) {
-        static const char* smokeFrames[]={"smoke1","smoke2","smoke3","smoke4","smoke5"};
-        return {smokeFrames[std::min(4u,frame)],nullptr,nullptr};
-    }
+    if(nativeType==49)return {smokeFrames[std::min(4u,frame)],nullptr,nullptr};
     if(nativeType==5||nativeType==12||nativeType==48||(vcs&&nativeType==78)) {
         static const char* waterSmokeFrames[]={"smoke1","smoke2","smoke3","smoke4","smoke5"};
         return {waterSmokeFrames[vcs&&nativeType==78?4u:std::min(4u,frame)],nullptr,nullptr};
@@ -494,12 +602,23 @@ inline std::array<const char*,3> storylandParticleTextureCandidates(StorylandPar
     if(kind==StorylandParticleKind::Dollar)return {"dollar",nullptr,nullptr};
     return {nullptr,nullptr,nullptr};
 }
+enum class StorylandPowerFireTarget : uint8_t { None, AmbientPed, MissionPed };
+
+// Transient identity of the entity captured when vehicle fire first starts.
+struct StorylandVehicleFireSource {
+    uint8_t kind=0;
+    int32_t handle=-1;
+    uint64_t identity=0;
+    bool captured=false;
+};
+
 struct StorylandRuntimeEffect {
     StorylandNativePoint position,direction;
     StorylandParticleKind kind=StorylandParticleKind::Smoke;
     float remaining=1,radius=1,damage=0,emission=0,damageClock=0,age=0;
     int owner=-1;
     int vehicle=-1; // Source vehicle for fire or explosion presentation.
+    StorylandVehicleFireSource vehicleFireSource;
     bool permanent=false;
     int32_t scriptFireHandle=-1;
     int32_t nativeWeapon=17; // Native fire damage; emitted weapon effects override this.
@@ -508,6 +627,13 @@ struct StorylandRuntimeEffect {
     int32_t vehicleExplosionType=-1;
     uint32_t explosionTick=0,explosionRandom=1,explosionNextFlashMilliseconds=0;
     double explosionFractionalTicks=0;
+    // Nonzero only for the transient Water is Lava play option.
+    uint8_t lavaTargetKind=0;
+    int32_t lavaTarget=-1;
+    uint64_t lavaIdentity=0;
+    StorylandPowerFireTarget powerTargetKind=StorylandPowerFireTarget::None;
+    int32_t powerTarget=-1;
+    uint64_t powerIdentity=0;
 };
 inline bool storylandWorldParticleKind(int subtype,StorylandParticleKind& kind) {
     if(subtype==9||subtype==10||subtype==15||subtype==18)kind=StorylandParticleKind::Flame;

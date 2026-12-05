@@ -25,7 +25,7 @@ bool leedsBuildNativePs2Rgba(
     if (!rgba || !rgbaBytes || rgbaBytes % 4u ||
         (alphaBytes && (!ps2Alpha || alphaBytes != rgbaBytes / 4u)) ||
         (ps2FiveBitColor && !alphaBytes)) {
-        errorMessage = "Native PS2 upload metadata does not match the RGBA raster.";
+        errorMessage = "The PS2 texture settings do not match its pixel data.";
         return false;
     }
     std::vector<uint8_t> pixels(rgba, rgba + rgbaBytes);
@@ -218,7 +218,7 @@ static bool dimensionsReasonable(int width, int height) {
 }
 
 static bool bppReasonablePsp(uint32_t bpp) {
-    return bpp == 4 || bpp == 8 || bpp == 32;
+    return bpp == 4 || bpp == 8 || bpp == 16 || bpp == 32;
 }
 
 static bool bppReasonablePs2(uint32_t bpp) {
@@ -241,6 +241,10 @@ static bool parsePspHeader(const std::vector<uint8_t>& data, uint32_t offset, Le
     int height = safePow2(heightPow2);
     if (!dimensionsReasonable(width, height) || !bppReasonablePsp(bpp)) return false;
     if (rasterOffset == 0 || rasterOffset >= data.size()) return false;
+    const uint16_t nativeFormat = readU16(data, offset + 14u);
+    unsigned colorFormat = 0;
+    if (!swizzleWidth || !storylandPspNativeTextureFormat(bpp, nativeFormat, colorFormat)) return false;
+    entry.flags = nativeFormat;
     entry.kind = TextureKind::Psp;
     entry.textureHeaderOffset = offset;
     entry.rasterOffset = rasterOffset;
@@ -396,143 +400,82 @@ static bool parseDdsHeader(const std::vector<uint8_t>& data, uint32_t offset, Le
     return true;
 }
 
-#include "src/storyland/storyland_manhunt_ps2_texture.inl"
-#include "src/storyland/storyland_manhunt_texture.inl"
-
-static bool parseTcdtContainerAt(const std::vector<uint8_t>& data, uint32_t base, LeedsTextureEntry& entry) {
-    if (!checkedTextureRange(size_t(base), 0x68u, data.size())) return false;
-    std::string name = readCString(data, size_t(base) + 8u, 64u);
-    if (!isPrintableName(name)) return false;
-
-    uint32_t height = readU32(data, size_t(base) + 0x48u);
-    uint32_t width = readU32(data, size_t(base) + 0x4Cu);
-    uint32_t bitDepth = readU32(data, size_t(base) + 0x50u);
-    uint16_t mipCount = readU16(data, size_t(base) + 0x5Cu);
-    uint32_t textureHeader = readU32(data, size_t(base) + 0x60u);
-
-    LeedsTextureEntry parsed;
-    bool valid = false;
-    std::vector<uint32_t> headerCandidates;
-    auto addHeaderCandidate = [&](uint64_t value) {
-        if (value <= UINT32_MAX && value < data.size()) headerCandidates.push_back(uint32_t(value));
-    };
-    addHeaderCandidate(textureHeader);
-    addHeaderCandidate(uint64_t(base) + uint64_t(textureHeader));
-
-    const size_t initialCandidateCount = headerCandidates.size();
-    for (size_t candidateIndex = 0; candidateIndex < initialCandidateCount; ++candidateIndex) {
-        const uint32_t candidate = headerCandidates[candidateIndex];
-        if (!checkedTextureRange(candidate, 4u, data.size())) continue;
-        const uint32_t indirect = readU32(data, candidate);
-        addHeaderCandidate(indirect);
-        addHeaderCandidate(uint64_t(base) + uint64_t(indirect));
+static bool validateManhuntTextureHeader(const std::vector<uint8_t>& data, std::string& error) {
+    if (data.size() < 0x30u || readU32(data, 0) != 0x54444354u) {
+        error = "Invalid Manhunt TCDT header."; return false;
     }
-
-    std::sort(headerCandidates.begin(), headerCandidates.end());
-    headerCandidates.erase(std::unique(headerCandidates.begin(), headerCandidates.end()), headerCandidates.end());
-    for (uint32_t candidate : headerCandidates) {
-        if (parseDdsHeader(data, candidate, parsed)) {
-            valid = true;
-            break;
+    const uint64_t end = readU32(data, 0x10), count = readU32(data, 0x14);
+    if (end < 0x30u || (end & 3u) || readU32(data, 8) != data.size() || end + count * 4 != data.size()) {
+        error = "Manhunt TCDT size or relocation table is invalid."; return false;
+    }
+    std::set<uint32_t> fields;
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t field = readU32(data, size_t(end) + i * 4);
+        if (field < 0x20 || (field & 3u) || uint64_t(field) + 4 > end || !fields.insert(field).second) {
+            error = "Manhunt TCDT relocation field is invalid or duplicated."; return false;
+        }
+        const uint32_t target = readU32(data, field);
+        if (target && (target < 0x20 || target >= end)) {
+            error = "Manhunt TCDT relocation target is outside the payload."; return false;
         }
     }
-    if (!valid) return false;
-    // Manhunt 2 PC loading-screen TEX resources retain 256x256 dimensions in
-    // the Leeds container even when the embedded DDS is a widescreen image.
-    // The DDS header and payload have already been independently validated.
-    const bool loadingScreen = name == "picload";
-    if (!loadingScreen &&
-        ((width != 0u && uint32_t(parsed.width) != width) ||
-         (height != 0u && uint32_t(parsed.height) != height))) return false;
-    if (bitDepth != 0u && bitDepth != parsed.reserved1 && bitDepth != parsed.bpp && bitDepth != 4u && bitDepth != 8u) {
-        return false;
-    }
-
-    parsed.name = name;
-    parsed.containerBase = base;
-    if (mipCount != 0u) parsed.mipCount = uint8_t(std::min<uint16_t>(mipCount, 255u));
-    entry = parsed;
     return true;
 }
 
-static bool parseTcdtCollection(const std::vector<uint8_t>& data, std::vector<LeedsTextureEntry>& entries, std::string& errorMessage) {
-    if (data.size() < 0x30u || readU32(data, 0u) != 0x54444354u) return false;
-    uint32_t declaredSize = readU32(data, 8u);
-    if (declaredSize != 0u && declaredSize > data.size()) {
-        errorMessage = "Texture collection declares a size beyond the input file.";
-        return false;
+static bool manhuntTcdtHasDds(const std::vector<uint8_t>& data) {
+    const uint32_t end = readU32(data, 0x10), count = readU32(data, 0x20);
+    uint32_t offset = readU32(data, 0x24);
+    std::set<uint32_t> visited;
+    for (uint32_t i = 0; i < count && i < 65536; ++i) {
+        if (offset < 0x30 || !checkedTextureRange(offset, 0x68, end) || !visited.insert(offset).second) break;
+        const uint32_t raster = readU32(data, offset + 0x60);
+        if (checkedTextureRange(raster, 4, end) && readU32(data, raster) == LeedsDdsMagic) return true;
+        offset = readU32(data, offset);
     }
+    return false;
+}
 
-    uint32_t expectedCount = data[0x20u];
-    if (expectedCount == 0u && data.size() >= 0x34u &&
-        readU32(data, 0x24u) == 0x24u && readU32(data, 0x28u) == 0x24u) {
-        errorMessage.clear();
-        return true;
-    }
-    if (expectedCount == 0u || expectedCount > 4096u) {
-        errorMessage = "Texture collection has an invalid container count.";
-        return false;
-    }
+#include "src/storyland/storyland_manhunt_ps2_texture.inl"
+#include "src/storyland/storyland_manhunt_texture.inl"
 
-    std::vector<uint32_t> rawPointers;
-    auto addPointer = [&](uint32_t value) {
-        if (value != 0u && value < data.size()) rawPointers.push_back(value);
-    };
-    addPointer(readU32(data, 0x24u));
-    addPointer(readU32(data, 0x28u));
-
-    uint32_t globalOffset = readU32(data, 0x0Cu);
-    uint32_t globalCount = readU32(data, 0x14u);
-    if (globalCount <= 1'000'000u && checkedTextureRange(globalOffset, size_t(globalCount) * 4u, data.size())) {
-        for (uint32_t i = 0; i < globalCount; ++i) addPointer(readU32(data, size_t(globalOffset) + size_t(i) * 4u));
-    }
-
-    const size_t initialPointerCount = rawPointers.size();
-    for (size_t i = 0; i < initialPointerCount; ++i) {
-        uint32_t pointer = rawPointers[i];
-        if (checkedTextureRange(pointer, 4u, data.size())) addPointer(readU32(data, pointer));
-    }
-
-    std::sort(rawPointers.begin(), rawPointers.end());
-    rawPointers.erase(std::unique(rawPointers.begin(), rawPointers.end()), rawPointers.end());
-
-    std::set<uint32_t> acceptedBases;
-    const uint32_t shifts[] = {0u, 4u, 8u, 12u, 16u};
-    for (uint32_t pointer : rawPointers) {
-        for (uint32_t shift : shifts) {
-            if (pointer < shift) continue;
-            uint32_t base = pointer - shift;
-            if (acceptedBases.count(base) != 0u) continue;
-            LeedsTextureEntry entry;
-            if (parseTcdtContainerAt(data, base, entry)) {
-                acceptedBases.insert(base);
-                entries.push_back(std::move(entry));
-            }
+static bool parseTcdtCollection(const std::vector<uint8_t>& data, std::vector<LeedsTextureEntry>& entries, std::string& error) {
+    if (!validateManhuntTextureHeader(data, error)) return false;
+    const uint32_t end = readU32(data, 0x10), count = readU32(data, 0x20);
+    const uint32_t last = readU32(data, 0x28);
+    uint32_t offset = readU32(data, 0x24), previous = 0x24;
+    std::set<uint32_t> visited;
+    std::vector<LeedsTextureEntry> parsed;
+    if (count > 65536) { error = "Manhunt TCDT texture count is invalid."; return false; }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (offset < 0x30 || !checkedTextureRange(offset, 0x6C, end) || !visited.insert(offset).second ||
+            readU32(data, offset + 4) != previous) { error = "Invalid PC TCDT linked list."; return false; }
+        const uint32_t dds = readU32(data, offset + 0x60), size = readU32(data, offset + 0x68);
+        LeedsTextureEntry entry;
+        if (dds < 0x30 || size < 128 || !checkedTextureRange(dds, size, end) || !parseDdsHeader(data, dds, entry)) {
+            error = "PC TCDT DDS header or payload is invalid."; return false;
         }
-    }
-
-    if (entries.size() < expectedCount) {
-        size_t scanLimit = std::min<size_t>(data.size(), 64u * 1024u * 1024u);
-        for (size_t base = 0x30u; base + 0x68u <= scanLimit && entries.size() < expectedCount; base += 4u) {
-            if (acceptedBases.count(uint32_t(base)) != 0u) continue;
-            LeedsTextureEntry entry;
-            if (parseTcdtContainerAt(data, uint32_t(base), entry)) {
-                acceptedBases.insert(uint32_t(base));
-                entries.push_back(std::move(entry));
-            }
+        entry.name = readCString(data, offset + 8, 64);
+        entry.containerBase = offset;
+        const uint32_t width = readU32(data, offset + 0x48), height = readU32(data, offset + 0x4C);
+        if (entry.name != "picload" && (width != uint32_t(entry.width) || height != uint32_t(entry.height))) {
+            error = "PC TCDT and DDS dimensions disagree."; return false;
         }
+        const uint32_t mips = std::max(1u, readU32(data, dds + 28));
+        uint32_t maximum = 1, dimension = uint32_t(std::max(entry.width, entry.height));
+        while (dimension > 1) { dimension >>= 1; ++maximum; }
+        if (mips > maximum) { error = "DDS mip count exceeds the image dimensions."; return false; }
+        uint64_t expected = 128;
+        for (uint32_t level = 0; level < mips; ++level) {
+            const uint64_t w = std::max(1, entry.width >> level), h = std::max(1, entry.height >> level);
+            expected += (entry.reserved0 & 4u) ? ((w + 3) / 4) * ((h + 3) / 4) * (entry.flags == LeedsDxt1 ? 8 : 16)
+                                                : w * h * (entry.reserved1 / 8);
+        }
+        if (expected != size) { error = "PC TCDT DDS mip payload size disagrees with the header."; return false; }
+        parsed.push_back(entry);
+        previous = offset; offset = readU32(data, offset);
     }
-
-    if (entries.empty()) {
-        errorMessage = "Texture collection contained no supported texture records.";
-        return false;
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const LeedsTextureEntry& a, const LeedsTextureEntry& b) {
-        return a.containerBase < b.containerBase;
-    });
-    if (entries.size() > expectedCount) entries.resize(expectedCount);
-    return true;
+    if (offset != 0x24 || previous != last) { error = "PC TCDT list count or tail does not match."; return false; }
+    entries = std::move(parsed); error.clear(); return true;
 }
 
 static void decodeRgb565(uint16_t value, uint8_t& red, uint8_t& green, uint8_t& blue) {
@@ -595,7 +538,7 @@ static bool decodeDdsDxt(const std::vector<uint8_t>& data, const LeedsTextureEnt
     const bool dxt3 = entry.flags == LeedsDxt3;
     const bool dxt5 = entry.flags == LeedsDxt5;
     if (!dxt1 && !dxt3 && !dxt5) {
-        errorMessage = "Unsupported DDS block-compression format.";
+        errorMessage = "Storyland cannot read this DDS compression format.";
         return false;
     }
 
@@ -603,17 +546,17 @@ static bool decodeDdsDxt(const std::vector<uint8_t>& data, const LeedsTextureEnt
     const size_t blocksWide = (size_t(entry.width) + 3u) / 4u;
     const size_t blocksHigh = (size_t(entry.height) + 3u) / 4u;
     if (blocksWide != 0u && blocksHigh > (std::numeric_limits<size_t>::max)() / blocksWide) {
-        errorMessage = "DDS block count overflows address space.";
+        errorMessage = "The DDS file contains too many compressed blocks to load.";
         return false;
     }
     const size_t blockCount = blocksWide * blocksHigh;
     if (blockCount > (std::numeric_limits<size_t>::max)() / blockBytes) {
-        errorMessage = "DDS payload size overflows address space.";
+        errorMessage = "The DDS image data is too large to load.";
         return false;
     }
     const size_t payloadBytes = blockCount * blockBytes;
     if (!checkedTextureRange(entry.rasterOffset, payloadBytes, data.size())) {
-        errorMessage = "DDS block payload points outside the file.";
+        errorMessage = "The DDS compressed image data points outside the file.";
         return false;
     }
 
@@ -685,18 +628,18 @@ static bool decodeDdsDxt(const std::vector<uint8_t>& data, const LeedsTextureEnt
 static bool decodeDdsRgb(const std::vector<uint8_t>& data, const LeedsTextureEntry& entry, RgbaImage& image, std::string& errorMessage) {
     const uint32_t rgbBits = entry.reserved1;
     if (rgbBits != 24u && rgbBits != 32u) {
-        errorMessage = "Unsupported DDS RGB bit depth.";
+        errorMessage = "Storyland cannot read this DDS color depth.";
         return false;
     }
     const size_t bytesPerPixel = rgbBits / 8u;
     const size_t rowBytes = size_t(entry.width) * bytesPerPixel;
     if (rowBytes > (std::numeric_limits<size_t>::max)() / size_t(entry.height)) {
-        errorMessage = "DDS RGB payload size overflows address space.";
+        errorMessage = "The DDS color data is too large to load.";
         return false;
     }
     const size_t payloadBytes = rowBytes * size_t(entry.height);
     if (!checkedTextureRange(entry.rasterOffset, payloadBytes, data.size())) {
-        errorMessage = "DDS RGB payload points outside the file.";
+        errorMessage = "The DDS color data points outside the file.";
         return false;
     }
 
@@ -855,24 +798,24 @@ static bool parseLcsBetaRwTxd(
 
     const uint32_t rootPayloadSize = readU32(data, 4u);
     if (uint64_t(rootPayloadSize) + 12ull > data.size()) {
-        errorMessage = "LCS beta TXD root chunk exceeds the file.";
+        errorMessage = "The LCS beta TXD file is incomplete.";
         return false;
     }
     const size_t rootEnd = 12u + size_t(rootPayloadSize);
 
     size_t cursor = 12u;
     if (!rwChunkHeaderValid(data, cursor, rootEnd, 0x01u)) {
-        errorMessage = "LCS beta TXD dictionary Struct is invalid.";
+        errorMessage = "The LCS beta TXD archive header is invalid.";
         return false;
     }
     const uint32_t dictionaryStructSize = readU32(data, cursor + 4u);
     if (dictionaryStructSize < 4u || dictionaryStructSize > 32u) {
-        errorMessage = "LCS beta TXD dictionary Struct size is invalid.";
+        errorMessage = "The LCS beta TXD archive header has an invalid size.";
         return false;
     }
     const uint32_t textureCount = readU16(data, cursor + 12u);
     if (textureCount > 4096u) {
-        errorMessage = "LCS beta TXD texture count is unreasonable.";
+        errorMessage = "The LCS beta TXD archive contains too many textures to load.";
         return false;
     }
     cursor += 12u + size_t(dictionaryStructSize);
@@ -886,7 +829,7 @@ static bool parseLcsBetaRwTxd(
     entriesOut.reserve(textureCount);
     for (uint32_t textureIndex = 0u; textureIndex < textureCount; ++textureIndex) {
         if (!rwChunkHeaderValid(data, cursor, rootEnd, 0x15u)) {
-            errorMessage = "LCS beta TXD ended before all native textures were parsed.";
+            errorMessage = "The LCS beta TXD file ended before all textures could be read.";
             entriesOut.clear();
             return false;
         }
@@ -895,14 +838,14 @@ static bool parseLcsBetaRwTxd(
         size_t child = cursor + 12u;
 
         if (!rwChunkHeaderValid(data, child, nativeEnd, 0x01u)) {
-            errorMessage = "LCS beta native texture Struct is invalid.";
+            errorMessage = "An LCS beta texture header is invalid.";
             entriesOut.clear();
             return false;
         }
         const uint32_t structSize = readU32(data, child + 4u);
         const size_t payload = child + 12u;
         if (structSize < 0x5Cu || payload > nativeEnd || structSize > nativeEnd - payload) {
-            errorMessage = "LCS beta native texture Struct is truncated.";
+            errorMessage = "An LCS beta texture header is incomplete.";
             entriesOut.clear();
             return false;
         }
@@ -914,7 +857,7 @@ static bool parseLcsBetaRwTxd(
         // +54 depth/mips/flags, +58 base raster byte count, +5C raster.
         const uint32_t platformId = readU32(data, payload + 0x00u);
         if (platformId != 8u) {
-            errorMessage = "LCS beta TXD contains a non-PSP native texture.";
+            errorMessage = "The LCS beta TXD archive contains a texture for a different platform.";
             entriesOut.clear();
             return false;
         }
@@ -931,7 +874,7 @@ static bool parseLcsBetaRwTxd(
         if (!dimensionsReasonable(int(width), int(height)) ||
             (bpp != 4u && bpp != 8u && bpp != 16u && bpp != 32u) ||
             mipCount > 16u) {
-            errorMessage = "LCS beta TXD texture dimensions/BPP/mip count are unsupported.";
+            errorMessage = "Storyland cannot read this LCS beta texture size, color depth or number of smaller image levels.";
             entriesOut.clear();
             return false;
         }
@@ -944,7 +887,7 @@ static bool parseLcsBetaRwTxd(
                          uint64_t(width) * uint64_t(height) * 4ull;
         if (rasterBytes < minimumBaseBytes ||
             uint64_t(rasterOffset) + uint64_t(rasterBytes) > uint64_t(payload) + uint64_t(structSize)) {
-            errorMessage = "LCS beta TXD raster payload is truncated.";
+            errorMessage = "The LCS beta TXD pixel data is incomplete.";
             entriesOut.clear();
             return false;
         }
@@ -998,27 +941,27 @@ static bool parseDesktopRwTxd(
 
     const uint64_t rootEnd64 = 12ull + readU32(data, 4u);
     if (rootEnd64 > data.size()) {
-        errorMessage = "PC RenderWare TXD root is truncated.";
+        errorMessage = "The PC RenderWare TXD file is incomplete.";
         return false;
     }
     const size_t rootEnd = size_t(rootEnd64);
     size_t cursor = 12u;
 
     if (!rwChunkHeaderValid(data, cursor, rootEnd, 0x01u)) {
-        errorMessage = "PC RenderWare TXD has an invalid dictionary header.";
+        errorMessage = "The PC RenderWare TXD archive header is invalid.";
         return false;
     }
 
     const uint32_t dictionaryStructSize = readU32(data, cursor + 4u);
     if (dictionaryStructSize < 4u ||
         cursor + 12u + dictionaryStructSize > rootEnd) {
-        errorMessage = "PC RenderWare TXD dictionary header is truncated.";
+        errorMessage = "The PC RenderWare TXD archive header is incomplete.";
         return false;
     }
 
     const uint32_t textureCount = readU16(data, cursor + 12u);
     if (textureCount > 4096u) {
-        errorMessage = "PC RenderWare TXD texture count is unreasonable.";
+        errorMessage = "The PC RenderWare TXD archive contains too many textures to load.";
         return false;
     }
 
@@ -1049,7 +992,7 @@ static bool parseDesktopRwTxd(
         const size_t payload = child + 12u;
         if (structSize < 88u ||
             payload + size_t(structSize) > nativeEnd) {
-            errorMessage = "PC RenderWare texture header is truncated.";
+            errorMessage = "The PC RenderWare texture header is incomplete.";
             entriesOut.clear();
             return false;
         }
@@ -1073,7 +1016,7 @@ static bool parseDesktopRwTxd(
             // D3D8 stores hasAlpha at +76 and compression 0..5 at +87.
             // D3D9 stores D3DFORMAT at +76 and raster flags at +87.
             if (flags > 5u) {
-                errorMessage = "Invalid D3D8 texture compression.";
+                errorMessage = "The Direct3D 8 texture uses an invalid compression format.";
                 entriesOut.clear();
                 return false;
             }
@@ -1085,7 +1028,7 @@ static bool parseDesktopRwTxd(
 
         if (!dimensionsReasonable(int(width), int(height)) ||
             mipCount == 0u || mipCount > 16u) {
-            errorMessage = "PC RenderWare texture dimensions or mip count are invalid.";
+            errorMessage = "The PC RenderWare texture has an invalid size or number of smaller image levels.";
             entriesOut.clear();
             return false;
         }
@@ -1097,7 +1040,7 @@ static bool parseDesktopRwTxd(
         const bool pal4 = (rasterFormat & 0x4000u) != 0u;
         if (pal8) {
             if (rasterCursor + 256u * 4u > payload + structSize) {
-                errorMessage = "PC RenderWare texture palette is truncated.";
+                errorMessage = "The PC RenderWare texture color palette is incomplete.";
                 entriesOut.clear();
                 return false;
             }
@@ -1106,7 +1049,7 @@ static bool parseDesktopRwTxd(
             // GTA SA PC PAL4 data is uncommon. Reserve the conventional
             // 32-entry PC palette so unsupported PAL4 files fail safely later.
             if (rasterCursor + 32u * 4u > payload + structSize) {
-                errorMessage = "PC RenderWare texture palette is truncated.";
+                errorMessage = "The PC RenderWare texture color palette is incomplete.";
                 entriesOut.clear();
                 return false;
             }
@@ -1114,7 +1057,7 @@ static bool parseDesktopRwTxd(
         }
 
         if (rasterCursor + 4u > payload + structSize) {
-            errorMessage = "PC RenderWare texture has no raster payload.";
+            errorMessage = "The PC RenderWare texture has no pixel data.";
             entriesOut.clear();
             return false;
         }
@@ -1123,7 +1066,7 @@ static bool parseDesktopRwTxd(
         rasterCursor += 4u;
         if (uint64_t(rasterCursor) + uint64_t(rasterBytes) >
             uint64_t(payload) + uint64_t(structSize)) {
-            errorMessage = "PC RenderWare texture raster payload is truncated.";
+            errorMessage = "The PC RenderWare texture pixel data is incomplete.";
             entriesOut.clear();
             return false;
         }
@@ -1132,13 +1075,13 @@ static bool parseDesktopRwTxd(
         size_t mipCursor = rasterCursor + rasterBytes;
         for (uint32_t mip = 1u; mip < mipCount; ++mip) {
             if (mipCursor + 4u > payload + structSize) {
-                errorMessage = "PC RenderWare texture mip header is truncated.";
+                errorMessage = "A smaller image level in the PC RenderWare texture has an incomplete header.";
                 entriesOut.clear(); return false;
             }
             const uint32_t size = readU32(data, mipCursor);
             mipCursor += 4u;
             if (uint64_t(mipCursor) + size > uint64_t(payload) + structSize) {
-                errorMessage = "PC RenderWare texture mip data is truncated.";
+                errorMessage = "A smaller image level in the PC RenderWare texture has incomplete pixel data.";
                 entriesOut.clear(); return false;
             }
             mipCursor += size;
@@ -1356,7 +1299,7 @@ static bool decodeCtwPvrtcTexture(const std::vector<uint8_t>& data, const LeedsT
     uint32_t blocksY = uint32_t((uint32_t(height) + blockHeight - 1u) / blockHeight);
     uint64_t need = uint64_t(blocksX) * uint64_t(blocksY) * 8ull;
     if (uint64_t(entry.rasterOffset) + need > uint64_t(data.size())) {
-        errorMessage = "CTW TEX PVRTC payload is truncated.";
+        errorMessage = "The CTW TEX compressed pixel data is incomplete.";
         return false;
     }
 
@@ -1841,7 +1784,7 @@ static void applyKnownOffsetShift(std::vector<uint8_t>& data, const std::vector<
 
 static bool writeTextureHeaderDimensions(std::vector<uint8_t>& data, const LeedsTextureEntry& entry, int width, int height, uint32_t rasterOffset, std::string& errorMessage) {
     if (!isPowerOfTwoInt(width) || !isPowerOfTwoInt(height)) {
-        errorMessage = "Replacement image dimensions must be powers of two between 4 and 4096.";
+        errorMessage = "The replacement image width and height must each be 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096 pixels.";
         return false;
     }
 
@@ -1854,13 +1797,16 @@ static bool writeTextureHeaderDimensions(std::vector<uint8_t>& data, const Leeds
             return false;
         }
         writeU32(data, entry.textureHeaderOffset + 4, rasterOffset);
-        uint16_t swizzleWidth = entry.swizzleWidth ? uint16_t(entry.bpp == 4 ? std::max(1, width / 2) : width) : 0;
+        uint16_t swizzleWidth = uint16_t(std::max(16, (width * int(entry.bpp) + 7) / 8));
         data[entry.textureHeaderOffset + 8] = uint8_t(swizzleWidth & 0xFF);
         data[entry.textureHeaderOffset + 9] = uint8_t((swizzleWidth >> 8) & 0xFF);
         data[entry.textureHeaderOffset + 10] = widthPow2;
         data[entry.textureHeaderOffset + 11] = heightPow2;
         data[entry.textureHeaderOffset + 12] = entry.bpp;
-        data[entry.textureHeaderOffset + 13] = 1;
+        data[entry.textureHeaderOffset + 13] = uint8_t((entry.mipCount & 0xC0u) | 1u);
+        const uint16_t format = entry.bpp == 4u ? 0x4500u : entry.bpp == 8u ? 0x2500u : entry.bpp == 16u ? 0x0100u : 0x0500u;
+        data[entry.textureHeaderOffset + 14] = uint8_t(format);
+        data[entry.textureHeaderOffset + 15] = uint8_t(format >> 8u);
         return true;
     }
 
@@ -1905,7 +1851,7 @@ static bool writeTextureHeaderDimensions(std::vector<uint8_t>& data, const Leeds
         return true;
     }
 
-    errorMessage = "Unknown texture kind.";
+    errorMessage = "Storyland does not recognize this texture format.";
     return false;
 }
 
@@ -2243,11 +2189,11 @@ static bool buildLcsBetaRwNativeTextureChunk(
 ) {
     nativeChunk.clear();
     if (bpp != 4u && bpp != 8u) {
-        errorMessage = "LCS beta TXD authoring currently supports 4bpp or 8bpp indexed PSP textures.";
+        errorMessage = "LCS beta TXD editing supports PSP textures with 16 or 256 palette colors.";
         return false;
     }
     if (name.empty() || name.size() > 31u || !isPrintableName(name)) {
-        errorMessage = "LCS beta TXD texture names must be 1-31 printable ASCII characters.";
+        errorMessage = "LCS beta TXD texture names must contain 1 to 31 standard English letters, numbers, punctuation or spaces.";
         return false;
     }
 
@@ -2290,14 +2236,14 @@ static bool buildLcsBetaRwNativeTextureChunk(
         bpp == 4u ? 2 : 1);
 
     if (swizzledRaster.size() != linearRaster.size()) {
-        errorMessage = "Could not swizzle the PSP TXD raster safely.";
+        errorMessage = "Could not arrange the texture pixels in the format the PSP requires.";
         return false;
     }
 
     std::vector<uint8_t> rasterBlock = std::move(swizzledRaster);
     rasterBlock.insert(rasterBlock.end(), palette.begin(), palette.end());
     if (rasterBlock.size() > 0xFFFFFFFFu) {
-        errorMessage = "PSP TXD raster block is too large.";
+        errorMessage = "The PSP TXD pixel data is too large.";
         return false;
     }
 
@@ -2374,7 +2320,7 @@ static bool collectLcsBetaTxdTopLevelChunks(
     size_t cursor = 12u;
     while (cursor < rootEnd) {
         if (rootEnd - cursor < 12u) {
-            errorMessage = "LCS beta TXD has a truncated top-level chunk header.";
+            errorMessage = "The LCS beta TXD archive has an incomplete section header.";
             return false;
         }
 
@@ -2384,7 +2330,7 @@ static bool collectLcsBetaTxdTopLevelChunks(
         const uint64_t totalSize64 = 12ull + uint64_t(payloadSize);
         if (version != 0x1003FFFFu ||
             totalSize64 > uint64_t(rootEnd - cursor)) {
-            errorMessage = "LCS beta TXD contains an invalid top-level chunk.";
+            errorMessage = "The LCS beta TXD archive contains an invalid section.";
             return false;
         }
 
@@ -2397,7 +2343,7 @@ static bool collectLcsBetaTxdTopLevelChunks(
     }
 
     if (cursor != rootEnd || chunks.empty() || chunks.front().type != 0x01u) {
-        errorMessage = "LCS beta TXD top-level layout is invalid.";
+        errorMessage = "The LCS beta TXD archive sections are arranged incorrectly.";
         return false;
     }
     return true;
@@ -2422,7 +2368,7 @@ static bool rebuildLcsBetaTxdFromNativeChunks(
     const StorylandRwTopLevelChunk& dictionaryStruct = top.front();
     if (dictionaryStruct.totalSize < 16u ||
         readU32(original, dictionaryStruct.offset + 0u) != 0x01u) {
-        errorMessage = "LCS beta TXD dictionary Struct is missing.";
+        errorMessage = "The LCS beta TXD archive header is missing.";
         return false;
     }
 
@@ -2430,7 +2376,7 @@ static bool rebuildLcsBetaTxdFromNativeChunks(
         original.begin() + dictionaryStruct.offset,
         original.begin() + dictionaryStruct.offset + dictionaryStruct.totalSize);
     if (dictionaryBytes.size() < 16u) {
-        errorMessage = "LCS beta TXD dictionary Struct is truncated.";
+        errorMessage = "The LCS beta TXD archive header is incomplete.";
         return false;
     }
     writeU16Le(dictionaryBytes, 12u, uint16_t(nativeChunks.size()));
@@ -2446,7 +2392,7 @@ static bool rebuildLcsBetaTxdFromNativeChunks(
             readU32(native, 0u) != 0x15u ||
             readU32(native, 8u) != 0x1003FFFFu ||
             uint64_t(readU32(native, 4u)) + 12ull != native.size()) {
-            errorMessage = "Attempted to serialize an invalid LCS beta native-texture chunk.";
+            errorMessage = "An invalid LCS beta texture could not be saved.";
             return false;
         }
         rootPayload.insert(rootPayload.end(), native.begin(), native.end());
@@ -2476,12 +2422,12 @@ static bool rebuildLcsBetaTxdFromNativeChunks(
             LeedsPlatform::Auto,
             trialError,
             L"storyland-authored.txd")) {
-        errorMessage = "Rebuilt LCS beta TXD failed parse verification: " + trialError;
+        errorMessage = "Storyland could not read back the rebuilt LCS beta TXD: " + trialError;
         rebuilt.clear();
         return false;
     }
     if (trial.textures().size() != nativeChunks.size()) {
-        errorMessage = "Rebuilt LCS beta TXD texture count did not round-trip.";
+        errorMessage = "The rebuilt LCS beta TXD contains a different number of textures.";
         rebuilt.clear();
         return false;
     }
@@ -2515,20 +2461,20 @@ static bool patchLcsBetaNativeChunkName(
     std::string& errorMessage
 ) {
     if (name.empty() || name.size() > 31u || !isPrintableName(name)) {
-        errorMessage = "LCS beta TXD texture names must be 1-31 printable ASCII characters.";
+        errorMessage = "LCS beta TXD texture names must contain 1 to 31 standard English letters, numbers, punctuation or spaces.";
         return false;
     }
     if (nativeChunk.size() < 44u ||
         readU32(nativeChunk, 0u) != 0x15u ||
         readU32(nativeChunk, 12u) != 0x01u) {
-        errorMessage = "LCS beta native texture chunk has an invalid Struct layout.";
+        errorMessage = "The LCS beta texture header is arranged incorrectly.";
         return false;
     }
 
     // Native +0x0C child Struct header, then Struct payload +0x08 name[32].
     const size_t nameOffset = 12u + 12u + 8u;
     if (nameOffset + 32u > nativeChunk.size()) {
-        errorMessage = "LCS beta native texture name field is truncated.";
+        errorMessage = "The LCS beta texture name is incomplete.";
         return false;
     }
     std::fill(
@@ -2564,24 +2510,24 @@ bool leedsEncodeCanonicalPs2TextureBlock(
     paletteOut.clear();
 
     if (bpp != 4u && bpp != 8u) {
-        errorMessage = "PS2 Stories direct textures support 4bpp or 8bpp replacement.";
+        errorMessage = "Replacing PS2 Stories textures requires 16 or 256 palette colors.";
         return false;
     }
     if (!isPowerOfTwoInt(image.width) || !isPowerOfTwoInt(image.height) ||
         image.width < 4 || image.height < 4 || image.width > 4096 || image.height > 4096) {
-        errorMessage = "Replacement texture dimensions must be powers of two between 4 and 4096.";
+        errorMessage = "The replacement texture width and height must each be 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096 pixels.";
         return false;
     }
     const size_t pixelCount = size_t(image.width) * size_t(image.height);
     if (image.rgba.size() != pixelCount * 4u) {
-        errorMessage = "Replacement texture RGBA buffer is invalid.";
+        errorMessage = "The replacement texture has invalid pixel data.";
         return false;
     }
 
     const int paletteEntries = bpp == 4u ? 16 : 256;
     paletteOut = buildPaletteFromReplacementImage(image, paletteEntries, true);
     if (paletteOut.size() != size_t(paletteEntries) * 4u) {
-        errorMessage = "PS2 texture palette encoder produced an invalid palette size.";
+        errorMessage = "The PS2 texture was converted with the wrong number of palette colors.";
         rasterOut.clear();
         paletteOut.clear();
         return false;
@@ -2610,7 +2556,7 @@ bool leedsEncodeCanonicalPs2TextureBlock(
 
     const size_t expectedRaster = bpp == 4u ? (pixelCount + 1u) / 2u : pixelCount;
     if (rasterOut.size() != expectedRaster) {
-        errorMessage = "PS2 direct texture encoder produced an invalid raster size.";
+        errorMessage = "The converted PS2 texture has the wrong amount of pixel data.";
         rasterOut.clear();
         paletteOut.clear();
         return false;
@@ -2646,7 +2592,7 @@ bool LeedsTextureArchive::loadFromFile(const std::wstring& filePath, LeedsPlatfo
 
     if (_fseeki64(file, 0, SEEK_END) != 0) {
         fclose(file);
-        errorMessage = "Could not seek input file.";
+        errorMessage = "Could not move to the required position in the input file.";
         return false;
     }
 
@@ -2666,7 +2612,7 @@ bool LeedsTextureArchive::loadFromFile(const std::wstring& filePath, LeedsPlatfo
 
     if (_fseeki64(file, 0, SEEK_SET) != 0) {
         fclose(file);
-        errorMessage = "Could not rewind input file.";
+        errorMessage = "Could not return to the start of the input file.";
         return false;
     }
 
@@ -2824,8 +2770,8 @@ bool LeedsTextureArchive::saveToFile(const std::wstring& filePath, std::string& 
         std::string normalizationError;
         if (!canonical.normalizePs2RuntimeLayout(normalizationReport, normalizationError)) {
             errorMessage =
-                "Could not rebuild PS2 Stories XTX into the retail runtime skeleton. "
-                "Original validation failure: " + validationError +
+                "Could not rebuild the PS2 Stories XTX in the format the game requires. "
+                "Problem in the original file: " + validationError +
                 "\nRebuild failure: " + normalizationError;
             return false;
         }
@@ -2834,7 +2780,7 @@ bool LeedsTextureArchive::saveToFile(const std::wstring& filePath, std::string& 
         std::string canonicalReport;
         std::string canonicalError;
         if (!canonical.validateStructure(canonicalReport, canonicalError)) {
-            errorMessage = "Rebuilt PS2 Stories XTX failed runtime validation: " + canonicalError;
+            errorMessage = "The rebuilt PS2 Stories XTX failed the file check: " + canonicalError;
             return false;
         }
         return storylandWriteFilesTransaction(
@@ -2857,13 +2803,17 @@ bool LeedsTextureArchive::saveToFile(const std::wstring& filePath, std::string& 
 }
 
 bool LeedsTextureArchive::parse(LeedsPlatform platform, std::string& errorMessage) {
+    // Desktop D3D8 and early PSP dictionaries can share both the platform ID
+    // and RW build stamp. A caller loading a known PC distribution can specify it.
+    if (platform == LeedsPlatform::DesktopRw)
+        return parseDesktopRwTxd(dataBytes, entries, errorMessage);
     entries.clear();
     mobileLayoutCache.clear();
     gimImages.clear();
     if (dataBytes.size() >= 128u && readU32(dataBytes, 0u) == LeedsDdsMagic) {
         LeedsTextureEntry entry;
         if (!parseDdsHeader(dataBytes, 0u, entry)) {
-            errorMessage = "Standalone DDS header or first mip is invalid.";
+            errorMessage = "The DDS header or full-size image is invalid.";
             return false;
         }
         entry.name = path.empty() ? "texture" : std::filesystem::path(path).stem().string();
@@ -2945,14 +2895,14 @@ bool LeedsTextureArchive::parse(LeedsPlatform platform, std::string& errorMessag
         return false;
     }
     if (sig == "TCDT") {
-        if (parseManhuntPspTextures(dataBytes, entries, errorMessage)) {
-            if (platform == LeedsPlatform::Ps2 || (platform == LeedsPlatform::Auto && manhuntTcdtIsPs2(dataBytes)))
-                for (auto& entry : entries) entry.kind = TextureKind::ManhuntPs2;
-            return true;
-        }
-        entries.clear();
-        return parseTcdtCollection(dataBytes, entries, errorMessage);
+        if (!validateManhuntTextureHeader(dataBytes, errorMessage)) return false;
+        if (manhuntTcdtHasDds(dataBytes)) return parseTcdtCollection(dataBytes, entries, errorMessage);
+        const bool ps2 = platform == LeedsPlatform::Ps2 || (platform == LeedsPlatform::Auto && manhuntTcdtIsPs2(dataBytes));
+        return parseManhuntPspTextures(dataBytes, entries, errorMessage, ps2);
     }
+
+    // Original PSP and PS2 dictionaries share object markers, including 0x0106
+    // and 0xCC06. Use the selected source platform or the actual raster layout.
 
     uint32_t collectionSize = readU32(dataBytes, 0x08);
     uint32_t global1 = readU32(dataBytes, 0x0C);
@@ -2986,7 +2936,7 @@ bool LeedsTextureArchive::parse(LeedsPlatform platform, std::string& errorMessag
 
         uint32_t texOff = readU32(dataBytes, base + 0x00);
         uint32_t nextSlot = readU32(dataBytes, base + 0x0C);
-        std::string name = readCString(dataBytes, base + 0x10, 64);
+        std::string name = readCString(dataBytes, base + 0x10, platform == LeedsPlatform::Psp ? 32 : 64);
         if (texOff >= 0x30 && texOff + 16 <= dataBytes.size() && isPrintableName(name)) {
             LeedsTextureEntry psp;
             LeedsTextureEntry ps2;
@@ -3026,7 +2976,7 @@ bool LeedsTextureArchive::parse(LeedsPlatform platform, std::string& errorMessag
     }
 
     if (entries.empty()) {
-        errorMessage = "No decodable texture containers were found.";
+        errorMessage = "No readable textures were found.";
         return false;
     }
 
@@ -3073,7 +3023,7 @@ static bool decodeDesktopPcTexture(
     const uint32_t rasterFormat = entry.reserved0;
     const uint8_t depth = uint8_t(entry.reserved1 & 0xFFu);
     if (!checkedTextureRange(entry.rasterOffset, entry.blockSize, data.size())) {
-        errorMessage = "PC RenderWare raster allocation is truncated."; return false;
+        errorMessage = "The PC RenderWare pixel data is incomplete."; return false;
     }
 
     if (entry.width <= 0 || entry.height <= 0) {
@@ -3093,7 +3043,7 @@ static bool decodeDesktopPcTexture(
         const size_t required = ((size_t(entry.width) + 3u) / 4u) *
             ((size_t(entry.height) + 3u) / 4u) * (d3dFormat == LeedsDxt1 ? 8u : 16u);
         if (entry.blockSize < required) {
-            errorMessage = "PC RenderWare compressed mip is truncated."; return false;
+            errorMessage = "A smaller image level in the PC RenderWare texture has incomplete compressed data."; return false;
         }
         return decodeDdsTexture(data, dds, image, errorMessage);
     }
@@ -3120,7 +3070,7 @@ static bool decodeDesktopPcTexture(
                 (pal8 ? pixelCount : (pixelCount + 1u) / 2u),
                 data.size()) ||
             entry.blockSize < (pal8 ? pixelCount : (pixelCount + 1u) / 2u)) {
-            errorMessage = "PC RenderWare paletted texture data is truncated.";
+            errorMessage = "The PC RenderWare palette-based texture has incomplete pixel data.";
             return false;
         }
 
@@ -3141,7 +3091,7 @@ static bool decodeDesktopPcTexture(
         const size_t required = pixelCount * 2u;
         if (entry.blockSize < required ||
             !checkedTextureRange(entry.rasterOffset, required, data.size())) {
-            errorMessage = "PC RenderWare alpha-luminance texture data is truncated.";
+            errorMessage = "The PC RenderWare texture has incomplete brightness and transparency data.";
             return false;
         }
         for (size_t index = 0; index < pixelCount; ++index) {
@@ -3163,7 +3113,7 @@ static bool decodeDesktopPcTexture(
                 entry.rasterOffset,
                 need,
                 data.size())) {
-            errorMessage = "PC RenderWare 32-bit texture data is truncated.";
+            errorMessage = "The PC RenderWare 32-bit texture has incomplete pixel data.";
             return false;
         }
 
@@ -3188,7 +3138,7 @@ static bool decodeDesktopPcTexture(
         (depth == 8u && baseFormat == 0x0400u)) {
         const size_t stride = depth / 8u;
         if (entry.blockSize < pixelCount * stride) {
-            errorMessage = "PC RenderWare mip pixel data is truncated."; return false;
+            errorMessage = "A smaller image level in the PC RenderWare texture has incomplete pixel data."; return false;
         }
         auto expand = [](uint32_t value, uint32_t maximum) {
             return uint8_t((value * 255u + maximum / 2u) / maximum);
@@ -3228,11 +3178,14 @@ static bool decodeDesktopPcTexture(
 }
 
 bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, std::string& errorMessage) const {
+    image.pspRaster = false;
+    image.pspClampU = false;
+    image.pspClampV = false;
     image.mipLevels.clear();
     image.ps2Alpha.clear();
     image.ps2FiveBitColor = false;
     if (textureIndex >= entries.size()) {
-        errorMessage = "Texture index is out of range.";
+        errorMessage = "The selected texture does not exist.";
         return false;
     }
     const LeedsTextureEntry& entry = entries[textureIndex];
@@ -3254,7 +3207,32 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
     }
 
     if (entry.kind == TextureKind::RwPc) {
-        return decodeDesktopPcTexture(dataBytes, entry, image, errorMessage);
+        RgbaImage decoded;
+        if (!decodeDesktopPcTexture(dataBytes, entry, decoded, errorMessage)) return false;
+        LeedsTextureEntry level = entry;
+        size_t decodedBytes = decoded.rgba.size();
+        for (unsigned index = 1; index < entry.mipCount; ++index) {
+            const size_t next = size_t(level.rasterOffset) + level.blockSize;
+            if (!checkedTextureRange(next, 4, dataBytes.size()) || next + 4 > UINT32_MAX) {
+                errorMessage = "The PC texture mip header is truncated.";
+                return false;
+            }
+            level.rasterOffset = uint32_t(next + 4);
+            level.blockSize = readU32(dataBytes, next);
+            level.width = std::max(1, level.width / 2);
+            level.height = std::max(1, level.height / 2);
+            const size_t bytes = size_t(level.width) * size_t(level.height) * 4;
+            if (bytes > LeedsMaxDecodedTextureBytes - decodedBytes) {
+                errorMessage = "The PC texture mip chain exceeds the decoded size limit.";
+                return false;
+            }
+            RgbaImage pixels;
+            if (!decodeDesktopPcTexture(dataBytes, level, pixels, errorMessage)) return false;
+            decoded.mipLevels.push_back({level.width, level.height, std::move(pixels.rgba), {}, false});
+            decodedBytes += bytes;
+        }
+        image = std::move(decoded);
+        return true;
     }
 
     if (entry.width <= 0 || entry.height <= 0 ||
@@ -3267,22 +3245,21 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
         size_t dataEnd = dataBytes.size();
         if (entry.blockSize) {
             if (entry.rasterOffset > dataEnd || entry.blockSize > dataEnd - entry.rasterOffset) {
-                errorMessage = "PSP raster allocation points outside the file.";
+                errorMessage = "The PSP texture pixel data points outside the file.";
                 return false;
             }
             dataEnd = size_t(entry.rasterOffset) + entry.blockSize;
         }
         StorylandPspTextureLayout layout;
-        const unsigned mipCount = std::max(1u, unsigned(entry.mipCount & 63u));
-        if (!storylandResolvePspTextureLayout(entry.rasterOffset, entry.widthPow2,
-                entry.heightPow2, entry.bpp, mipCount, entry.swizzleWidth,
-                entry.swizzleWidth != 0u, dataEnd, layout)) {
-            errorMessage = "PSP mip chain or shared palette is outside the raster allocation.";
+        if (!storylandResolvePspNativeTextureLayout(entry.rasterOffset, entry.widthPow2,
+                entry.heightPow2, entry.bpp, entry.mipCount, entry.swizzleWidth,
+                entry.flags, dataEnd, layout)) {
+            errorMessage = "The PSP texture smaller image levels or shared color palette point outside its pixel data.";
             return false;
         }
         image = storylandDecodePspTexture(dataBytes, layout, size_t(LeedsMaxDecodedTextureBytes));
         if (image.rgba.empty()) {
-            errorMessage = "PSP authored mip levels could not be decoded within their native allocation.";
+            errorMessage = "The PSP texture smaller image levels could not be read from the saved data.";
             return false;
         }
         return finishDecodedTexture(image);
@@ -3294,11 +3271,11 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
     else if (entry.bpp == 16) baseBytes = pixelCount * 2;
     else if (entry.bpp == 32) baseBytes = pixelCount * 4;
     else {
-        errorMessage = "Unsupported BPP.";
+        errorMessage = "Storyland cannot read textures with this color depth.";
         return false;
     }
     if (size_t(entry.rasterOffset) + baseBytes > dataBytes.size()) {
-        errorMessage = "Raster data points outside the file.";
+        errorMessage = "The texture pixel data points outside the file.";
         return false;
     }
 
@@ -3334,7 +3311,7 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
             ? size_t(entry.rasterOffset) + entry.blockSize : dataBytes.size();
         if (!payloadBytes || allocationEnd > dataBytes.size() ||
             !checkedTextureRange(entry.rasterOffset, payloadBytes, allocationEnd)) {
-            errorMessage = "PS2 authored mip levels exceed the raster allocation.";
+            errorMessage = "The PS2 texture smaller image levels need more pixel data than the file contains.";
             return false;
         }
         uint64_t decodedBytes = 0;
@@ -3342,7 +3319,7 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
             decodedBytes += uint64_t(std::max(1, entry.width >> level)) *
                 uint64_t(std::max(1, entry.height >> level)) * 5u;
         if (decodedBytes > LeedsMaxDecodedTextureBytes) {
-            errorMessage = "PS2 mip levels and native alpha exceed the decode limit.";
+            errorMessage = "The PS2 texture smaller image levels and transparency data are too large to load.";
             return false;
         }
         std::vector<uint8_t> palette;
@@ -3352,7 +3329,7 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
             if (!findPaletteStartForEntry(dataBytes, entry, paletteEntries, paletteStart) ||
                 paletteStart < size_t(entry.rasterOffset) + payloadBytes ||
                 !checkedTextureRange(paletteStart, size_t(paletteEntries) * 4u, allocationEnd)) {
-                errorMessage = "PS2 authored mip levels have no complete shared palette.";
+                errorMessage = "The PS2 texture smaller image levels have an incomplete shared color palette.";
                 return false;
             }
             palette.assign(dataBytes.begin() + paletteStart,
@@ -3414,10 +3391,78 @@ bool LeedsTextureArchive::decodeTexture(size_t textureIndex, RgbaImage& image, s
         return finishDecodedTexture(image);
     }
 
-    errorMessage = "Unknown texture kind.";
+    errorMessage = "Storyland does not recognize this texture format.";
     return false;
 }
 
+
+struct PspRawTextureItem {
+    std::string name;
+    std::string mask;
+    std::vector<uint8_t> header;
+    std::vector<uint8_t> raster;
+};
+
+static bool collectPspRawTextures(const std::vector<uint8_t>& bytes,
+    const std::vector<LeedsTextureEntry>& entries, std::vector<PspRawTextureItem>& items,
+    std::string& error);
+
+static bool encodePspRawTexture(const std::string& name, const RgbaImage& image,
+    uint8_t bpp, PspRawTextureItem& item, std::string& error,
+    const PspRawTextureItem* original = nullptr);
+
+static bool commitPspTextures(LeedsTextureArchive& archive, const std::vector<PspRawTextureItem>& items,
+    const std::wstring& path, std::string& error);
+
+static bool preparePspTextureReplacement(const RgbaImage& source, const LeedsTextureEntry& original,
+    RgbaImage& replacement, std::string& error) {
+    replacement = source;
+    replacement.pspRaster = true;
+    replacement.pspClampU = (original.mipCount & 0x40u) != 0u;
+    replacement.pspClampV = (original.mipCount & 0x80u) != 0u;
+    const size_t levels = std::max<size_t>(original.mipCount & 63u, 1u + source.mipLevels.size());
+    const unsigned widthLog = log2ExactInt(source.width), heightLog = log2ExactInt(source.height);
+    if (levels > std::min<size_t>(8u, size_t(std::min(widthLog, heightLog)) + 1u)) {
+        error = "This replacement is too small to keep every image level.";
+        return false;
+    }
+    for (size_t level = 1; level <= replacement.mipLevels.size(); ++level) {
+        const auto& mip = replacement.mipLevels[level - 1u];
+        if (mip.width != std::max(1, source.width >> level) ||
+            mip.height != std::max(1, source.height >> level) ||
+            mip.rgba.size() != size_t(mip.width) * size_t(mip.height) * 4u) {
+            error = "A smaller image level has the wrong size.";
+            return false;
+        }
+    }
+    while (replacement.mipLevels.size() + 1u < levels) {
+        const size_t previousLevel = replacement.mipLevels.size();
+        const int width = std::max(1, source.width >> previousLevel);
+        const int height = std::max(1, source.height >> previousLevel);
+        const auto& pixels = previousLevel ? replacement.mipLevels.back().rgba : replacement.rgba;
+        RgbaMipLevel mip;
+        mip.width = std::max(1, width / 2);
+        mip.height = std::max(1, height / 2);
+        mip.rgba.resize(size_t(mip.width) * size_t(mip.height) * 4u);
+        for (int y = 0; y < mip.height; ++y) {
+            for (int x = 0; x < mip.width; ++x) {
+                for (unsigned channel = 0; channel < 4u; ++channel) {
+                    unsigned total = 0, samples = 0;
+                    for (int dy = 0; dy < 2 && y * 2 + dy < height; ++dy) {
+                        for (int dx = 0; dx < 2 && x * 2 + dx < width; ++dx) {
+                            total += pixels[(size_t(y * 2 + dy) * size_t(width) + size_t(x * 2 + dx)) * 4u + channel];
+                            ++samples;
+                        }
+                    }
+                    mip.rgba[(size_t(y) * size_t(mip.width) + size_t(x)) * 4u + channel] =
+                        uint8_t((total + samples / 2u) / samples);
+                }
+            }
+        }
+        replacement.mipLevels.push_back(std::move(mip));
+    }
+    return true;
+}
 
 bool LeedsTextureArchive::replaceTexture(size_t textureIndex, const RgbaImage& image, std::string& errorMessage) {
     return replaceTextureAsBpp(textureIndex, image, 0, errorMessage);
@@ -3430,22 +3475,22 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     }
 
     if (textureIndex >= entries.size()) {
-        errorMessage = "Texture index is out of range.";
+        errorMessage = "The selected texture does not exist.";
         return false;
     }
     if (entries[textureIndex].kind != TextureKind::Gim && (!isPowerOfTwoInt(image.width) || !isPowerOfTwoInt(image.height))) {
-        errorMessage = "Replacement image width and height must both be powers of two between 4 and 4096.";
+        errorMessage = "The replacement image width and height must each be 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096 pixels.";
         return false;
     }
     if (image.rgba.size() != size_t(image.width) * size_t(image.height) * 4u) {
-        errorMessage = "Replacement image RGBA buffer is invalid.";
+        errorMessage = "The replacement image has invalid pixel data.";
         return false;
     }
 
     LeedsTextureEntry entry = entries[textureIndex];
     LeedsTextureEntry oldEntry = entry;
     if (entry.kind == TextureKind::Gim) {
-        if (textureIndex >= gimImages.size()) { errorMessage = "GIM image metadata is missing."; return false; }
+        if (textureIndex >= gimImages.size()) { errorMessage = "The GIM image settings are missing."; return false; }
         const auto& gim = gimImages[textureIndex];
         if (image.width != entry.width || image.height != entry.height) { errorMessage = "GIM replacement must match the original dimensions."; return false; }
         if (targetBpp && targetBpp != entry.bpp) { errorMessage = "GIM replacement keeps the original pixel format."; return false; }
@@ -3463,7 +3508,7 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     }
 
     if (entry.kind == TextureKind::Dds || entry.kind == TextureKind::ManhuntPsp || entry.kind == TextureKind::ManhuntPs2) {
-        errorMessage = "Manhunt textures can be viewed and exported; raster replacement is not available.";
+        errorMessage = "You can view and export Manhunt textures. Replacing them is not supported yet.";
         return false;
     }
 
@@ -3471,14 +3516,13 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
 
     const bool storiesEditableTexture =
         entry.kind == TextureKind::Ps2 ||
-        entry.kind == TextureKind::Psp ||
         entry.kind == TextureKind::RwPsp;
     if (storiesEditableTexture && targetBpp > 8u) {
         targetBpp = 8u;
     }
 
     if (targetBpp != 4 && targetBpp != 8 && targetBpp != 16 && targetBpp != 32) {
-        errorMessage = "Target BPP must be 4 or 8 for Stories textures.";
+        errorMessage = "Choose 16 colors (4-bit) or 256 colors (8-bit) for Stories textures.";
         return false;
     }
     if (entry.kind == TextureKind::CtwTex) {
@@ -3487,11 +3531,11 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     }
     if (entry.kind == TextureKind::RwPsp) {
         if (!isLcsBetaRwTxdBytes(dataBytes)) {
-            errorMessage = "This RenderWare TXD variant is read-only. Editable TXD authoring currently targets the LCS beta 0x1003FFFF layout.";
+            errorMessage = "You can view and export this RenderWare TXD. Editing is supported only for the LCS beta TXD format (0x1003FFFF).";
             return false;
         }
         if (targetBpp != 4u && targetBpp != 8u) {
-            errorMessage = "Editable LCS beta TXD textures currently support 4bpp or 8bpp.";
+            errorMessage = "LCS beta TXD editing supports 16 or 256 palette colors.";
             return false;
         }
 
@@ -3504,7 +3548,7 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
         }
         if (nativeChunks.size() != entries.size() ||
             textureIndex >= nativeChunks.size()) {
-            errorMessage = "LCS beta TXD native-texture list does not match the parsed texture table.";
+            errorMessage = "The LCS beta TXD contains two texture lists that do not match.";
             return false;
         }
 
@@ -3531,9 +3575,27 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
         loadedPlatform = LeedsPlatform::Auto;
         return parse(loadedPlatform, errorMessage);
     }
-    if (entry.kind == TextureKind::Psp && targetBpp == 16) {
-        errorMessage = "PSP texture replacement does not support 16bpp in this archive path. Use 4, 8, or 32.";
-        return false;
+    if (entry.kind == TextureKind::Psp) {
+        std::vector<PspRawTextureItem> items;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage)) return false;
+        RgbaImage replacement;
+        if (!preparePspTextureReplacement(image, entry, replacement, errorMessage)) return false;
+        RgbaImage previous;
+        if (!decodeTexture(textureIndex, previous, errorMessage)) return false;
+        bool unchanged = targetBpp == entry.bpp && replacement.width == previous.width &&
+            replacement.height == previous.height && replacement.rgba == previous.rgba &&
+            replacement.mipLevels.size() == previous.mipLevels.size();
+        for (size_t level = 0; unchanged && level < replacement.mipLevels.size(); ++level)
+            unchanged = replacement.mipLevels[level].rgba == previous.mipLevels[level].rgba;
+        if (unchanged) {
+            errorMessage.clear();
+            return true;
+        }
+        PspRawTextureItem encoded;
+        if (!encodePspRawTexture(entry.name, replacement, targetBpp, encoded, errorMessage,
+                &items[textureIndex])) return false;
+        items[textureIndex] = std::move(encoded);
+        return commitPspTextures(*this, items, path, errorMessage);
     }
 
     uint32_t oldRasterBytes = rasterStoredBytesForEntry(oldEntry);
@@ -3542,11 +3604,11 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     if (oldPaletteBytes != 0) {
         int oldPaletteEntries = oldEntry.bpp == 4 ? 16 : 256;
         if (!findPaletteStartForEntry(dataBytes, oldEntry, oldPaletteEntries, oldPaletteStart)) {
-            errorMessage = "Could not locate the original indexed texture palette.";
+            errorMessage = "Could not find the original texture color palette.";
             return false;
         }
         if (size_t(oldPaletteStart) + oldPaletteBytes > dataBytes.size()) {
-            errorMessage = "Original indexed texture palette points outside the file.";
+            errorMessage = "The original texture color palette points outside the file.";
             return false;
         }
         uint32_t immediatePaletteStart = oldEntry.rasterOffset + oldRasterBytes;
@@ -3574,13 +3636,13 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     uint32_t oldSegmentBytes = oldRasterBytes + oldPaletteBytes;
     uint32_t oldEnd = entry.rasterOffset + oldSegmentBytes;
     if (oldRasterBytes == 0 || oldEnd > dataBytes.size() || oldEnd < entry.rasterOffset) {
-        errorMessage = "Replacement target raster block is invalid.";
+        errorMessage = "The texture being replaced has invalid pixel data.";
         return false;
     }
 
     uint32_t newBaseBytes = rasterBaseBytesForDimensions(image.width, image.height, entry.bpp);
     if (newBaseBytes == 0) {
-        errorMessage = "Unsupported BPP for replacement.";
+        errorMessage = "Replacing textures with this color depth is not supported.";
         return false;
     }
 
@@ -3649,7 +3711,7 @@ bool LeedsTextureArchive::replaceTextureAsBpp(size_t textureIndex, const RgbaIma
     }
 
     if (encodedRaster.size() != newBaseBytes) {
-        errorMessage = "Replacement encoder produced an unexpected raster byte count.";
+        errorMessage = "The converted replacement has the wrong amount of pixel data.";
         return false;
     }
 
@@ -3855,15 +3917,15 @@ static bool encodeCanonicalPs2Texture(
     rasterOut.clear();
     paletteOut.clear();
     if (!isPowerOfTwoInt(item.image.width) || !isPowerOfTwoInt(item.image.height)) {
-        errorMessage = "Texture dimensions must be powers of two between 4 and 4096.";
+        errorMessage = "The texture width and height must each be 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096 pixels.";
         return false;
     }
     if (item.image.rgba.size() != size_t(item.image.width) * size_t(item.image.height) * 4u) {
-        errorMessage = "Texture RGBA buffer size is invalid.";
+        errorMessage = "The texture has the wrong amount of pixel data.";
         return false;
     }
     if (item.bpp != 4u && item.bpp != 8u && item.bpp != 16u && item.bpp != 32u) {
-        errorMessage = "PS2 texture BPP must be 4, 8, 16, or 32.";
+        errorMessage = "Choose 4-bit, 8-bit, 16-bit or 32-bit color for the PS2 texture.";
         return false;
     }
 
@@ -3922,7 +3984,7 @@ static bool buildCanonicalPs2Xet(
     bool vcsXtxProfile = false
 ) {
     if (items.size() > 4096u) {
-        errorMessage = "Too many textures for a Leeds texture dictionary.";
+        errorMessage = "This Leeds texture archive contains too many textures.";
         return false;
     }
 
@@ -4060,12 +4122,12 @@ static bool collectRawPs2BuildItems(
     itemsOut.reserve(sourceEntries.size());
     for (const LeedsTextureEntry& e : sourceEntries) {
         if (e.kind != TextureKind::Ps2) {
-            errorMessage = "Raw-preserving texture editing is currently available for PS2 Leeds XTX/CHK entries only.";
+            errorMessage = "Editing textures while keeping their original file data is supported only for PS2 Leeds XTX and CHK files.";
             return false;
         }
         if (e.textureHeaderOffset + 16u > source.size() || e.rasterOffset >= source.size() || e.blockSize == 0u ||
             uint64_t(e.rasterOffset) + uint64_t(e.blockSize) > uint64_t(source.size())) {
-            errorMessage = "A PS2 texture has an invalid header or raster block range.";
+            errorMessage = "A PS2 texture header or pixel data points outside the file.";
             return false;
         }
         StorylandPs2RawBuildItem item;
@@ -4090,7 +4152,7 @@ static bool buildPs2XetPreservingRawTextureData(
     const std::vector<uint8_t>* sourceTemplate = nullptr
 ) {
     if (items.size() > 4096u) {
-        errorMessage = "Too many textures for a Leeds texture dictionary.";
+        errorMessage = "This Leeds texture archive contains too many textures.";
         return false;
     }
 
@@ -4124,7 +4186,7 @@ static bool buildPs2XetPreservingRawTextureData(
 
     for (size_t i = 0; i < items.size(); ++i) {
         if (items[i].headerBytes.size() != 16u || items[i].rasterBlock.empty()) {
-            errorMessage = "Raw PS2 texture item is incomplete.";
+            errorMessage = "The saved PS2 texture data is incomplete.";
             return false;
         }
         alignVector16(bytesOut);
@@ -4203,12 +4265,12 @@ static bool buildPs2XetPreservingRawTextureData(
 bool LeedsTextureArchive::normalizePs2RuntimeLayout(std::string& report, std::string& errorMessage) {
     report.clear();
     if (entries.empty()) {
-        errorMessage = "Texture archive has no PS2 textures to normalize.";
+        errorMessage = "The archive has no PS2 textures to rebuild.";
         return false;
     }
     for (const LeedsTextureEntry& entry : entries) {
         if (entry.kind != TextureKind::Ps2) {
-            errorMessage = "Runtime XTX normalization is only available for PS2 Leeds texture archives.";
+            errorMessage = "Rebuilding textures in the format the game requires is supported only for PS2 Leeds texture archives.";
             return false;
         }
     }
@@ -4216,7 +4278,7 @@ bool LeedsTextureArchive::normalizePs2RuntimeLayout(std::string& report, std::st
     std::vector<StorylandPs2RawBuildItem> items;
     if (!collectRawPs2BuildItems(dataBytes, entries, items, errorMessage)) return false;
     if (items.size() != entries.size()) {
-        errorMessage = "PS2 XTX normalization lost texture-entry correspondence.";
+        errorMessage = "The rebuilt PS2 XTX texture list no longer matches the original.";
         return false;
     }
 
@@ -4231,7 +4293,7 @@ bool LeedsTextureArchive::normalizePs2RuntimeLayout(std::string& report, std::st
         StorylandPs2RawBuildItem& item = items[i];
         const LeedsTextureEntry& entry = entries[i];
         if (item.headerBytes.size() != 16u) {
-            errorMessage = "PS2 XTX contains a truncated texture header.";
+            errorMessage = "The PS2 XTX contains an incomplete texture header.";
             return false;
         }
 
@@ -4287,6 +4349,295 @@ bool LeedsTextureArchive::normalizePs2RuntimeLayout(std::string& report, std::st
     return true;
 }
 
+
+static bool validPspTextureName(const std::string& name, bool allowEmpty = false) {
+    return (allowEmpty || !name.empty()) && name.size() <= 31u &&
+        std::all_of(name.begin(), name.end(), [](unsigned char c) {
+            return c >= 32u && c < 127u && c != '/' && c != '\\';
+        });
+}
+
+static bool collectPspRawTextures(const std::vector<uint8_t>& bytes,
+    const std::vector<LeedsTextureEntry>& entries, std::vector<PspRawTextureItem>& items,
+    std::string& error) {
+    items.clear();
+    for (const auto& entry : entries) {
+        StorylandPspTextureLayout layout;
+        if (entry.kind != TextureKind::Psp ||
+            !checkedTextureRange(entry.containerBase, 0x54u, bytes.size()) ||
+            !checkedTextureRange(entry.textureHeaderOffset, 16u, bytes.size()) ||
+            !storylandResolvePspNativeTextureLayout(entry.rasterOffset, entry.widthPow2,
+                entry.heightPow2, entry.bpp, entry.mipCount, entry.swizzleWidth,
+                entry.flags, size_t(entry.rasterOffset) + entry.blockSize, layout) ||
+            !checkedTextureRange(entry.rasterOffset, layout.storageBytes, bytes.size())) {
+            error = "Cannot preserve invalid PSP raster: " + entry.name;
+            return false;
+        }
+        PspRawTextureItem item;
+        item.name = entry.name;
+        item.mask = readCString(bytes, entry.containerBase + 0x30u, 32u);
+        item.header.assign(bytes.begin() + entry.textureHeaderOffset,
+            bytes.begin() + entry.textureHeaderOffset + 16u);
+        item.raster.assign(bytes.begin() + entry.rasterOffset,
+            bytes.begin() + entry.rasterOffset + layout.storageBytes);
+        items.push_back(std::move(item));
+    }
+    return true;
+}
+
+static bool encodePspRawTexture(const std::string& name, const RgbaImage& image,
+    uint8_t bpp, PspRawTextureItem& item, std::string& error,
+    const PspRawTextureItem* original) {
+    if (!validPspTextureName(name)) {
+        error = "PSP texture names must be 1 to 31 printable ASCII characters without a path.";
+        return false;
+    }
+    if (image.width < 4 || image.height < 4 || image.width > 512 || image.height > 512 ||
+        !isPowerOfTwoInt(image.width) || !isPowerOfTwoInt(image.height) ||
+        (bpp != 4u && bpp != 8u && bpp != 16u && bpp != 32u) ||
+        image.rgba.size() != size_t(image.width) * size_t(image.height) * 4u) {
+        error = "PSP textures need power-of-two sizes from 4 to 512 and 4, 8, 16 or 32 bits per pixel.";
+        return false;
+    }
+    const auto widthLog = log2ExactInt(image.width), heightLog = log2ExactInt(image.height);
+    const size_t levels = 1u + image.mipLevels.size();
+    if (levels > std::min<size_t>(8u, size_t(std::min(widthLog, heightLog)) + 1u)) {
+        error = "This PSP texture has too many smaller image levels.";
+        return false;
+    }
+    const bool preserveFormat = original && original->header.size() == 16u && original->header[12] == bpp;
+    uint16_t formatFlags = bpp == 4u ? 0x4500u : bpp == 8u ? 0x2500u : bpp == 16u ? 0x0100u : 0x0500u;
+    if (preserveFormat) formatFlags = readU16(original->header, 14u);
+    size_t pitch = std::max<size_t>(16u, (size_t(image.width) * bpp + 7u) / 8u);
+    if (preserveFormat && original->header[10] == widthLog && original->header[11] == heightLog)
+        pitch = readU16(original->header, 8u);
+    const uint8_t mipFlags = uint8_t(levels | (image.pspClampU ? 0x40u : 0u) | (image.pspClampV ? 0x80u : 0u));
+    StorylandPspTextureLayout layout;
+    if (!storylandResolvePspNativeTextureLayout(0u, widthLog, heightLog, bpp, mipFlags, pitch,
+            formatFlags, std::numeric_limits<size_t>::max(), layout)) {
+        error = "The PSP texture's saved image settings are not supported.";
+        return false;
+    }
+    const auto pack5551 = [](const uint8_t* rgba) {
+        return uint16_t((rgba[0] * 31u + 127u) / 255u) |
+            uint16_t(((rgba[1] * 31u + 127u) / 255u) << 5u) |
+            uint16_t(((rgba[2] * 31u + 127u) / 255u) << 10u) |
+            uint16_t(rgba[3] >= 128u ? 0x8000u : 0u);
+    };
+    RgbaImage combined;
+    if (bpp <= 8u) combined.rgba = image.rgba;
+    for (size_t level = 1; level < levels; ++level) {
+        const auto& mip = image.mipLevels[level - 1u];
+        if (mip.width != std::max(1, image.width >> level) ||
+            mip.height != std::max(1, image.height >> level) ||
+            mip.rgba.size() != size_t(mip.width) * size_t(mip.height) * 4u) {
+            error = "A smaller image level has the wrong size.";
+            return false;
+        }
+        if (bpp <= 8u) combined.rgba.insert(combined.rgba.end(), mip.rgba.begin(), mip.rgba.end());
+    }
+    std::vector<uint8_t> palette;
+    if (bpp <= 8u) {
+        if (layout.paletteFormat == 1u) {
+            for (size_t offset = 0; offset < combined.rgba.size(); offset += 4u) {
+                const auto color = storylandPspDecodeColor(pack5551(combined.rgba.data() + offset), 1u);
+                std::copy(color.begin(), color.end(), combined.rgba.begin() + offset);
+            }
+        }
+        const int count = bpp == 4u ? 16 : 256;
+        std::set<uint32_t> unique;
+        for (size_t offset = 0; offset < combined.rgba.size(); offset += 4u)
+            unique.insert(readU32(combined.rgba, offset));
+        if (unique.size() <= size_t(count)) {
+            palette.assign(size_t(count) * 4u, 0u);
+            size_t offset = 0;
+            for (uint32_t color : unique) {
+                writeU32(palette, offset, color);
+                offset += 4u;
+            }
+        } else {
+            combined.width = int(combined.rgba.size() / 4u);
+            combined.height = 1;
+            palette = buildPaletteFromReplacementImage(combined, count, false);
+        }
+        if (layout.paletteFormat == 1u) {
+            for (size_t offset = 0; offset < palette.size(); offset += 4u) {
+                const auto color = storylandPspDecodeColor(pack5551(palette.data() + offset), 1u);
+                std::copy(color.begin(), color.end(), palette.begin() + offset);
+            }
+        }
+    }
+    item = original ? *original : PspRawTextureItem{};
+    item.name = name;
+    if (item.header.size() != 16u) item.header.assign(16u, 0u);
+    writeU16Le(item.header, 8u, uint16_t(pitch));
+    item.header[10] = widthLog;
+    item.header[11] = heightLog;
+    item.header[12] = bpp;
+    item.header[13] = mipFlags;
+    writeU16Le(item.header, 14u, formatFlags);
+    item.raster.assign(layout.storageBytes, 0u);
+    std::vector<uint8_t> assigned(layout.storageBytes, 0u);
+    const auto storeByte = [&](size_t offset, uint8_t value, uint8_t mask = 0xFFu) {
+        if (offset >= item.raster.size()) {
+            error = "A smaller image level extends past this PSP texture.";
+            return false;
+        }
+        if (((item.raster[offset] ^ value) & assigned[offset] & mask) != 0u) {
+            error = "These image levels share bytes in the PSP file and cannot store this edit.";
+            return false;
+        }
+        item.raster[offset] = uint8_t((item.raster[offset] & ~mask) | (value & mask));
+        assigned[offset] |= mask;
+        return true;
+    };
+    for (size_t index = 0; index < palette.size() / 4u; ++index) {
+        if (layout.paletteFormat == 1u) {
+            const uint16_t value = pack5551(palette.data() + index * 4u);
+            if (!storeByte(layout.paletteOffset + index * 2u, uint8_t(value)) ||
+                !storeByte(layout.paletteOffset + index * 2u + 1u, uint8_t(value >> 8u))) return false;
+        } else {
+            for (size_t channel = 0; channel < 4u; ++channel)
+                if (!storeByte(layout.paletteOffset + index * 4u + channel, palette[index * 4u + channel])) return false;
+        }
+    }
+    size_t base = 0u;
+    for (size_t level = 0; level < levels; ++level) {
+        const int width = std::max(1, image.width >> level);
+        const int height = std::max(1, image.height >> level);
+        const size_t rowPitch = std::max<size_t>(16u, pitch >> level);
+        const auto& rgba = level == 0 ? image.rgba : image.mipLevels[level - 1u].rgba;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const size_t byteX = size_t(x) * bpp / 8u;
+                const size_t destination = base + size_t(y / 8) * rowPitch * 8u +
+                    (byteX / 16u) * 128u + size_t(y % 8) * 16u + byteX % 16u;
+                const auto* color = rgba.data() + (size_t(y) * size_t(width) + size_t(x)) * 4u;
+                if (bpp == 32u) {
+                    for (size_t channel = 0; channel < 4u; ++channel)
+                        if (!storeByte(destination + channel, color[channel])) return false;
+                } else if (bpp == 16u) {
+                    const uint16_t packed = pack5551(color);
+                    if (!storeByte(destination, uint8_t(packed)) ||
+                        !storeByte(destination + 1u, uint8_t(packed >> 8u))) return false;
+                } else {
+                    std::array<uint8_t, 4> quantized;
+                    if (layout.paletteFormat == 1u) {
+                        quantized = storylandPspDecodeColor(pack5551(color), 1u);
+                        color = quantized.data();
+                    }
+                    const uint8_t index = uint8_t(nearestPaletteIndex(palette, bpp == 4u ? 16 : 256,
+                        color[0], color[1], color[2], color[3]));
+                    if (bpp == 4u) {
+                        const unsigned shift = (unsigned(x) & 1u) * 4u;
+                        if (!storeByte(destination, uint8_t(index << shift), uint8_t(15u << shift))) return false;
+                    } else if (!storeByte(destination, index)) return false;
+                }
+            }
+        }
+        base += rowPitch * size_t(height);
+    }
+    return true;
+}
+
+static bool buildPspXet(const std::vector<PspRawTextureItem>& items,
+    std::vector<uint8_t>& bytes, std::string& error) {
+    if (items.size() > 4096u) { error = "Too many PSP textures."; return false; }
+    bytes.assign(0x30u, 0u);
+    bytes[0] = 'x'; bytes[1] = 'e'; bytes[2] = 't';
+    writeU32(bytes, 0x20u, 0x0106u);
+    writeU32(bytes, 0x28u, 0x28u); writeU32(bytes, 0x2Cu, 0x28u);
+    std::vector<uint32_t> nodes, relocations{0x28u, 0x2Cu};
+    for (const auto& item : items) {
+        if (!validPspTextureName(item.name) || !validPspTextureName(item.mask, true) ||
+            item.header.size() != 16u || item.raster.empty() ||
+            uint64_t(bytes.size()) + item.raster.size() + 0x1000u > UINT32_MAX) {
+            error = "Invalid or oversized PSP texture: " + item.name; return false;
+        }
+        bytes.resize((bytes.size() + 15u) & ~size_t(15u), 0u);
+        const uint32_t raster = uint32_t(bytes.size());
+        bytes.insert(bytes.end(), item.raster.begin(), item.raster.end());
+        bytes.resize((bytes.size() + 3u) & ~size_t(3u), 0u);
+        const uint32_t header = uint32_t(bytes.size());
+        bytes.insert(bytes.end(), item.header.begin(), item.header.end());
+        writeU32(bytes, header + 4u, raster);
+        const uint32_t node = uint32_t(bytes.size());
+        nodes.push_back(node);
+        bytes.resize(bytes.size() + 0x54u, 0u);
+        writeU32(bytes, node, header); writeU32(bytes, node + 4u, 0x20u);
+        writeU32(bytes, node + 0x50u, 1u); // Native texture reference count.
+        std::copy(item.name.begin(), item.name.end(), bytes.begin() + node + 0x10u);
+        std::copy(item.mask.begin(), item.mask.end(), bytes.begin() + node + 0x30u);
+        relocations.insert(relocations.end(), {node, node + 4u, node + 8u, node + 12u, header + 4u});
+    }
+    if (!nodes.empty()) {
+        writeU32(bytes, 0x28u, nodes.back() + 8u); writeU32(bytes, 0x2Cu, nodes.front() + 8u);
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            writeU32(bytes, nodes[i] + 8u, i ? nodes[i - 1u] + 8u : 0x28u);
+            writeU32(bytes, nodes[i] + 12u, i + 1u < nodes.size() ? nodes[i + 1u] + 8u : 0x28u);
+        }
+    }
+    const uint32_t relocationOffset = uint32_t(bytes.size());
+    for (uint32_t field : relocations) { bytes.resize(bytes.size() + 4u); writeU32(bytes, bytes.size() - 4u, field); }
+    writeU32(bytes, 8u, uint32_t(bytes.size()));
+    writeU32(bytes, 12u, relocationOffset); writeU32(bytes, 16u, relocationOffset);
+    writeU32(bytes, 20u, uint32_t(relocations.size()));
+    bytes.resize((bytes.size() + 2047u) & ~size_t(2047u), 0u);
+    return true;
+}
+
+static bool commitPspTextures(LeedsTextureArchive& archive, const std::vector<PspRawTextureItem>& items,
+    const std::wstring& path, std::string& error) {
+    std::vector<uint8_t> bytes;
+    if (!buildPspXet(items, bytes, error)) return false;
+    LeedsTextureArchive trial;
+    std::string report;
+    if (!trial.loadFromMemory(bytes, LeedsPlatform::Psp, error, path) ||
+        trial.textures().size() != items.size() || !trial.validateStructure(report, error)) {
+        if (error.empty()) error = "PSP texture archive failed read-back verification.";
+        return false;
+    }
+    archive = std::move(trial);
+    return true;
+}
+
+bool LeedsTextureArchive::isNativePspDictionary() const {
+    if (dataBytes.size() < 0x30u || readU32(dataBytes, 0u) != 0x00746578u) return false;
+    const uint32_t marker = readU32(dataBytes, 0x20u);
+    return (marker == 0x0106u || marker == 0xCC06u) &&
+        (entries.empty() ? loadedPlatform == LeedsPlatform::Psp :
+            std::all_of(entries.begin(), entries.end(), [](const LeedsTextureEntry& entry) {
+                return entry.kind == TextureKind::Psp;
+            }));
+}
+
+bool LeedsTextureArchive::createEmptyPsp(const std::wstring& virtualPath, std::string& errorMessage) {
+    return commitPspTextures(*this, {}, virtualPath, errorMessage);
+}
+
+bool LeedsTextureArchive::convertToPsp(LeedsTextureArchive& output, std::string& errorMessage) const {
+    if (isNativePspDictionary()) { output = *this; return true; }
+    if (dataBytes.size() < 0x30u || readU32(dataBytes, 0u) != 0x00746578u ||
+        !isPs2StoriesXetRuntimeMarker(readU32(dataBytes, 0x20u))) {
+        errorMessage = "Only native Stories PS2 dictionaries can be converted to PSP here."; return false;
+    }
+    std::vector<PspRawTextureItem> items;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& entry = entries[i];
+        RgbaImage image;
+        if (entry.kind != TextureKind::Ps2 || !decodeTexture(i, image, errorMessage)) return false;
+        // Refuse to discard authored levels silently if the source decoder did not return them.
+        if (std::max<unsigned>(1u, entry.mipCount) != 1u + image.mipLevels.size()) {
+            errorMessage = "Cannot convert all original mip levels of " + entry.name + "."; return false;
+        }
+        PspRawTextureItem item;
+        if (!encodePspRawTexture(entry.name, image, entry.bpp, item, errorMessage)) return false;
+        if (checkedTextureRange(entry.containerBase + 0x30u, 32u, dataBytes.size()))
+            item.mask = readCString(dataBytes, entry.containerBase + 0x30u, 32u);
+        items.push_back(std::move(item));
+    }
+    return commitPspTextures(output, items, path, errorMessage);
+}
 
 bool LeedsTextureArchive::createEmptyPs2(const std::wstring& virtualPath, std::string& errorMessage) {
     manhuntCompressed = false;
@@ -4352,13 +4703,13 @@ bool LeedsTextureArchive::createLcsBetaTxd(
             LeedsPlatform::Auto,
             trialError,
             virtualPath)) {
-        errorMessage = "New LCS beta TXD failed parse verification: " + trialError;
+        errorMessage = "Storyland could not read back the new LCS beta TXD: " + trialError;
         return false;
     }
     if (trial.textures().size() != 1u ||
         trial.textures()[0].kind != TextureKind::RwPsp ||
         trial.textures()[0].bpp != bpp) {
-        errorMessage = "New LCS beta TXD did not round-trip the initial texture slot.";
+        errorMessage = "The first texture in the new LCS beta TXD could not be read back correctly.";
         return false;
     }
 
@@ -4377,7 +4728,7 @@ bool LeedsTextureArchive::createLcsMobileTxd(
 ) {
     if ((bpp != 4u && bpp != 8u) || firstName.empty() ||
         firstName.size() > 31u || !isPrintableName(firstName)) {
-        errorMessage = "Mobile LCS TXD requires a printable texture name and 4bpp or 8bpp.";
+        errorMessage = "Mobile LCS TXD needs a texture name using standard English letters, numbers, punctuation or spaces, and 16 or 256 palette colors.";
         return false;
     }
 
@@ -4451,13 +4802,13 @@ bool LeedsTextureArchive::createLcsMobileTxd(
     if (!trial.loadFromMemory(fresh, LeedsPlatform::Auto, trialError, virtualPath) ||
         !trial.isMobileLcs() || trial.textures().size() != 1u ||
         trial.textures()[0].bpp != bpp) {
-        errorMessage = "Mobile LCS TXD did not pass readback: " + trialError;
+        errorMessage = "Storyland could not read back the Mobile LCS TXD: " + trialError;
         return false;
     }
     RgbaImage decoded;
     if (!trial.decodeTextureMip(0u, 0u, decoded, trialError, MobileTextureLayout::Stored) ||
         decoded.width != image.width || decoded.height != image.height) {
-        errorMessage = "Mobile LCS TXD raster readback failed: " + trialError;
+        errorMessage = "Storyland could not read back the Mobile LCS TXD pixel data: " + trialError;
         return false;
     }
 
@@ -4484,17 +4835,31 @@ bool LeedsTextureArchive::addTexture(const std::string& name, const RgbaImage& i
         return false;
     }
 
+    if (isNativePspDictionary()) {
+        for (const auto& existing : entries) {
+            if (lowerAsciiTextureName(existing.name) == lowerAsciiTextureName(name)) {
+                errorMessage = "A texture with that name already exists.";
+                return false;
+            }
+        }
+        std::vector<PspRawTextureItem> items;
+        PspRawTextureItem added;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage) ||
+            !encodePspRawTexture(name, image, bpp, added, errorMessage)) return false;
+        items.push_back(std::move(added));
+        return commitPspTextures(*this, items, path, errorMessage);
+    }
     if (bpp != 4u && bpp != 8u) {
-        errorMessage = "New CHK/XTX/TXD materials currently support 4bpp or 8bpp.";
+        errorMessage = "New CHK, XTX and TXD textures support 16 or 256 palette colors.";
         return false;
     }
     if (name.empty() || name.size() > 63u || !isPrintableName(name)) {
-        errorMessage = "Texture name must be 1-63 printable ASCII characters.";
+        errorMessage = "Texture names must contain 1 to 63 standard English letters, numbers, punctuation or spaces.";
         return false;
     }
     if (isLcsBetaRwTxdBytes(dataBytes)) {
         if (name.size() > 31u) {
-            errorMessage = "LCS beta TXD texture names are limited to 31 printable ASCII characters.";
+            errorMessage = "LCS beta TXD texture names allow up to 31 standard English letters, numbers, punctuation or spaces.";
             return false;
         }
         for (const LeedsTextureEntry& entry : entries) {
@@ -4549,7 +4914,7 @@ bool LeedsTextureArchive::addTexture(const std::string& name, const RgbaImage& i
             return false;
         }
         if (entry.kind != TextureKind::Ps2) {
-            errorMessage = "Adding textures is currently enabled for PS2 Leeds CHK/XTX archives only.";
+            errorMessage = "Adding textures is supported only for PS2 Leeds CHK and XTX archives.";
             return false;
         }
     }
@@ -4622,11 +4987,18 @@ bool LeedsTextureArchive::swapTextureData(size_t firstTextureIndex, size_t secon
     }
 
     if (firstTextureIndex >= entries.size() || secondTextureIndex >= entries.size()) {
-        errorMessage = "Texture swap index is out of range.";
+        errorMessage = "A texture selected for swapping does not exist.";
         return false;
     }
     if (firstTextureIndex == secondTextureIndex) return true;
 
+    if (isNativePspDictionary()) {
+        std::vector<PspRawTextureItem> items;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage)) return false;
+        std::swap(items[firstTextureIndex].header, items[secondTextureIndex].header);
+        std::swap(items[firstTextureIndex].raster, items[secondTextureIndex].raster);
+        return commitPspTextures(*this, items, path, errorMessage);
+    }
     if (isLcsBetaRwTxdBytes(dataBytes)) {
         std::vector<std::vector<uint8_t>> nativeChunks;
         if (!collectLcsBetaTxdNativeChunks(
@@ -4636,7 +5008,7 @@ bool LeedsTextureArchive::swapTextureData(size_t firstTextureIndex, size_t secon
             return false;
         }
         if (nativeChunks.size() != entries.size()) {
-            errorMessage = "LCS beta TXD native-texture list does not match the parsed texture table.";
+            errorMessage = "The LCS beta TXD contains two texture lists that do not match.";
             return false;
         }
 
@@ -4711,11 +5083,11 @@ bool LeedsTextureArchive::duplicateTexture(size_t textureIndex, const std::strin
     }
 
     if (textureIndex >= entries.size()) {
-        errorMessage = "Texture duplicate index is out of range.";
+        errorMessage = "The texture selected for copying does not exist.";
         return false;
     }
     if (newName.empty() || newName.size() > 63u || !isPrintableName(newName)) {
-        errorMessage = "Texture name must be 1-63 printable ASCII characters.";
+        errorMessage = "Texture names must contain 1 to 63 standard English letters, numbers, punctuation or spaces.";
         return false;
     }
     for (const LeedsTextureEntry& entry : entries) {
@@ -4728,9 +5100,17 @@ bool LeedsTextureArchive::duplicateTexture(size_t textureIndex, const std::strin
         }
     }
 
+    if (isNativePspDictionary()) {
+        std::vector<PspRawTextureItem> items;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage)) return false;
+        auto copy = items[textureIndex];
+        copy.name = newName;
+        items.insert(items.begin() + std::ptrdiff_t(textureIndex + 1u), std::move(copy));
+        return commitPspTextures(*this, items, path, errorMessage);
+    }
     if (isLcsBetaRwTxdBytes(dataBytes)) {
         if (newName.size() > 31u) {
-            errorMessage = "LCS beta TXD texture names are limited to 31 printable ASCII characters.";
+            errorMessage = "LCS beta TXD texture names allow up to 31 standard English letters, numbers, punctuation or spaces.";
             return false;
         }
 
@@ -4743,7 +5123,7 @@ bool LeedsTextureArchive::duplicateTexture(size_t textureIndex, const std::strin
         }
         if (nativeChunks.size() != entries.size() ||
             textureIndex >= nativeChunks.size()) {
-            errorMessage = "LCS beta TXD native-texture list does not match the parsed texture table.";
+            errorMessage = "The LCS beta TXD contains two texture lists that do not match.";
             return false;
         }
 
@@ -4802,10 +5182,16 @@ bool LeedsTextureArchive::removeTexture(size_t textureIndex, std::string& errorM
     }
 
     if (textureIndex >= entries.size()) {
-        errorMessage = "Texture remove index is out of range.";
+        errorMessage = "The texture selected for removal does not exist.";
         return false;
     }
 
+    if (isNativePspDictionary()) {
+        std::vector<PspRawTextureItem> items;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage)) return false;
+        items.erase(items.begin() + std::ptrdiff_t(textureIndex));
+        return commitPspTextures(*this, items, path, errorMessage);
+    }
     if (isLcsBetaRwTxdBytes(dataBytes)) {
         std::vector<std::vector<uint8_t>> nativeChunks;
         if (!collectLcsBetaTxdNativeChunks(
@@ -4816,7 +5202,7 @@ bool LeedsTextureArchive::removeTexture(size_t textureIndex, std::string& errorM
         }
         if (nativeChunks.size() != entries.size() ||
             textureIndex >= nativeChunks.size()) {
-            errorMessage = "LCS beta TXD native-texture list does not match the parsed texture table.";
+            errorMessage = "The LCS beta TXD contains two texture lists that do not match.";
             return false;
         }
         nativeChunks.erase(
@@ -4849,16 +5235,26 @@ bool LeedsTextureArchive::removeTexture(size_t textureIndex, std::string& errorM
 }
 
 bool LeedsTextureArchive::validateStructure(std::string& report, std::string& errorMessage) const {
+    if (isManhuntPc()) {
+        std::vector<LeedsTextureEntry> checked;
+        if (!parseTcdtCollection(dataBytes, checked, errorMessage)) return false;
+        for (const auto& entry : checked) {
+            RgbaImage image;
+            if (!decodeDdsTexture(dataBytes, entry, image, errorMessage)) return false;
+        }
+        report = "Manhunt 2 PC TCDT: DDS headers, mip sizes and base-level decoding checked | Textures: " + std::to_string(checked.size());
+        errorMessage.clear(); return true;
+    }
     if (!entries.empty() && (entries.front().kind == TextureKind::ManhuntPsp || entries.front().kind == TextureKind::ManhuntPs2)) {
         std::vector<LeedsTextureEntry> checked;
-        if (!parseManhuntPspTextures(dataBytes, checked, errorMessage)) return false;
+        if (!parseManhuntPspTextures(dataBytes, checked, errorMessage, entries.front().kind == TextureKind::ManhuntPs2)) return false;
         for (const auto& entry : checked) {
             RgbaImage image;
             if (entries.front().kind == TextureKind::ManhuntPs2) {
                 if (!decodeManhuntPs2Texture(dataBytes, entry, image, errorMessage)) return false;
             } else if (!decodeManhuntPspTexture(dataBytes, entry, image, errorMessage)) return false;
         }
-        report = std::string(entries.front().kind == TextureKind::ManhuntPs2 ? "Manhunt 2 PS2 TCDT: PASS | Textures: " : "Manhunt 2 PSP TCDT: PASS | Textures: ") + std::to_string(checked.size());
+        report = std::string(entries.front().kind == TextureKind::ManhuntPs2 ? "Manhunt 2 PS2 TCDT: base level checked | Textures: " : "Manhunt 2 PSP TCDT: base level checked | Textures: ") + std::to_string(checked.size());
         errorMessage.clear(); return true;
     }
     if (storylandIsGim(dataBytes)) {
@@ -4889,7 +5285,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
             const LeedsTextureEntry& entry = trial.textures()[i];
             if (entry.rasterOffset > dataBytes.size() ||
                 entry.blockSize > dataBytes.size() - entry.rasterOffset) {
-                errorMessage = "RenderWare TXD contains an out-of-range raster block.";
+                errorMessage = "The RenderWare TXD pixel data points outside the file.";
                 return false;
             }
             txdReport << "[" << i << "] " << entry.name << " "
@@ -4905,7 +5301,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
 
     report.clear();
     if (dataBytes.size() < 0x30u) {
-        errorMessage = "Texture archive is smaller than the Leeds container header.";
+        errorMessage = "The Leeds texture archive header is incomplete.";
         return false;
     }
     if (!(dataBytes[0] == 'x' && dataBytes[1] == 'e' && dataBytes[2] == 't')) {
@@ -4924,6 +5320,65 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         return false;
     }
 
+    if (isNativePspDictionary()) {
+        const uint32_t table = readU32(dataBytes, 0x0Cu);
+        const uint32_t count = readU32(dataBytes, 0x14u);
+        const uint64_t end = uint64_t(table) + uint64_t(count) * 4u;
+        if (table < 0x30u || readU32(dataBytes, 0x10u) != table ||
+            end != readU32(dataBytes, 8u) || end > dataBytes.size()) {
+            errorMessage = "Invalid PSP relocation table bounds."; return false;
+        }
+        std::set<uint32_t> fields, expected{0x28u, 0x2Cu};
+        for (uint32_t index = 0; index < count; ++index) {
+            const uint32_t field = readU32(dataBytes, table + size_t(index) * 4u);
+            if (field < 0x20u || (field & 3u) || uint64_t(field) + 4u > table ||
+                readU32(dataBytes, field) < 0x20u || readU32(dataBytes, field) >= table ||
+                !fields.insert(field).second) {
+                errorMessage = "Invalid or duplicate PSP relocation pointer."; return false;
+            }
+        }
+        std::set<std::pair<size_t, size_t>> ranges{{0x20u, 0x30u}};
+        uint32_t previous = 0x28u, current = readU32(dataBytes, 0x2Cu);
+        for (const auto& entry : trial.textures()) {
+            const uint32_t node = entry.containerBase;
+            const uint32_t header = entry.textureHeaderOffset;
+            if (entry.kind != TextureKind::Psp || current != node + 8u ||
+                node < 0x30u || uint64_t(node) + 0x54u > table ||
+                header < 0x30u || uint64_t(header) + 16u > table ||
+                readU32(dataBytes, node) != header || readU32(dataBytes, node + 4u) != 0x20u ||
+                readU32(dataBytes, node + 8u) != previous) {
+                errorMessage = "Broken PSP texture object or list links."; return false;
+            }
+            const uint32_t refCount = readU32(dataBytes, node + 0x50u);
+            if (refCount == 0u || refCount > 0xFFFFu) {
+                errorMessage = "Invalid PSP texture reference count: " + entry.name +
+                    ". Expected the native field at texture object +0x50.";
+                return false;
+            }
+            StorylandPspTextureLayout layout;
+            if (entry.width > 512 || entry.height > 512 || !entry.swizzleWidth ||
+                entry.rasterOffset < 0x30u ||
+                !storylandResolvePspNativeTextureLayout(entry.rasterOffset, entry.widthPow2, entry.heightPow2,
+                    entry.bpp, entry.mipCount, entry.swizzleWidth, entry.flags, table, layout)) {
+                errorMessage = "Invalid retail PSP raster format or storage: " + entry.name; return false;
+            }
+            ranges.emplace(node, size_t(node) + 0x54u);
+            ranges.emplace(header, size_t(header) + 16u);
+            ranges.emplace(entry.rasterOffset, size_t(entry.rasterOffset) + layout.storageBytes);
+            expected.insert({node, node + 4u, node + 8u, node + 12u, header + 4u});
+            previous = current;
+            current = readU32(dataBytes, node + 12u);
+        }
+        if (current != 0x28u || previous != readU32(dataBytes, 0x28u) || fields != expected) {
+            errorMessage = "PSP texture list and relocation fields do not match."; return false;
+        }
+        size_t previousEnd = 0;
+        for (const auto& range : ranges) {
+            if (range.first < previousEnd) { errorMessage = "Overlapping PSP texture storage."; return false; }
+            previousEnd = range.second;
+        }
+    }
+
     const bool ps2StoriesRuntimeXet =
         dataBytes.size() >= 0x24u &&
         isPs2StoriesXetRuntimeMarker(readU32(dataBytes, 0x20u)) &&
@@ -4934,7 +5389,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
 
     if (ps2StoriesRuntimeXet) {
         if (dataBytes.size() < 0x4Cu) {
-            errorMessage = "PS2 Stories XTX is smaller than the retail collection header and relocation sentinel table.";
+            errorMessage = "The PS2 Stories XTX file is too small to contain its required header and memory links.";
             return false;
         }
 
@@ -4947,7 +5402,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         const uint64_t relocationEnd64 =
             uint64_t(relocationOffset) + uint64_t(relocationCount) * 4ull;
         if (relocationEnd64 > uint64_t(dataBytes.size())) {
-            errorMessage = "PS2 Stories XTX relocation table extends beyond the physical file.";
+            errorMessage = "The PS2 Stories XTX memory-link table extends beyond the file.";
             return false;
         }
         const uint32_t logicalSize = readU32(dataBytes, 0x08u);
@@ -4966,7 +5421,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         }
         if (trial.textures().empty()) {
             if (readU32(dataBytes, 0x28u) != 0x28u || readU32(dataBytes, 0x2Cu) != 0x28u || relocationCount != 2u) {
-                errorMessage = "Empty PS2 Stories XTX does not match the retail intrusive-list sentinel layout.";
+                errorMessage = "The empty PS2 Stories XTX does not use the texture list format the game requires.";
                 return false;
             }
             report = "PS2 Stories XTX structure: valid empty retail dictionary; 2 relocation entries; sector-padded.\n";
@@ -4983,7 +5438,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
                 return false;
             }
             if (entry.rasterOffset < 0x50u) {
-                errorMessage = "PS2 Stories XTX raster overlaps the runtime preface.";
+                errorMessage = "The PS2 Stories XTX pixel data overlaps the archive header.";
                 return false;
             }
             const uint32_t transfer = readU32(dataBytes, entry.textureHeaderOffset + 0x04u);
@@ -5025,11 +5480,11 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
                     swizzleMask,
                     unknownBits)) {
                 errorMessage =
-                    "PS2 Stories XTX contains editor-canonical texture flags instead of the serialized Leeds runtime bit layout.";
+                    "The PS2 Stories XTX texture settings are stored in the editor format instead of the format the game requires.";
                 return false;
             }
             if (safePow2(widthPow2) != entry.width || safePow2(heightPow2) != entry.height || bpp != entry.bpp) {
-                errorMessage = "PS2 Stories XTX serialized texture flags disagree with the decoded texture dimensions/BPP.";
+                errorMessage = "The saved PS2 Stories XTX settings do not match the texture size and color depth.";
                 return false;
             }
 
@@ -5037,7 +5492,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
             firstHeader = std::min(firstHeader, entry.textureHeaderOffset);
             const uint64_t rasterEnd = uint64_t(entry.rasterOffset) + uint64_t(entry.blockSize);
             if (rasterEnd > UINT32_MAX) {
-                errorMessage = "PS2 Stories XTX raster range exceeds 32-bit file offsets.";
+                errorMessage = "The PS2 Stories XTX pixel data is beyond the largest file position this format supports.";
                 return false;
             }
             lastRasterEnd = std::max(lastRasterEnd, uint32_t(rasterEnd));
@@ -5050,7 +5505,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         const uint32_t runtimeHeadSlot = readU32(dataBytes, 0x2Cu);
         const uint32_t runtimeTailSlot = readU32(dataBytes, 0x28u);
         if (runtimeHeadSlot == 0x28u || runtimeTailSlot == 0x28u) {
-            errorMessage = "PS2 Stories XTX has an invalid non-empty head/tail sentinel.";
+            errorMessage = "The PS2 Stories XTX texture list has invalid start or end links.";
             return false;
         }
         uint32_t walkBase = slotBaseFromSlotPtr(runtimeHeadSlot);
@@ -5059,31 +5514,31 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         size_t runtimeCount = 0u;
         while (walkBase >= 0x30u && walkBase + 0x60u <= dataBytes.size()) {
             if (!runtimeVisited.insert(walkBase).second) {
-                errorMessage = "PS2 Stories XTX runtime list contains a cycle before the sentinel.";
+                errorMessage = "The PS2 Stories XTX texture list loops back on itself before reaching the end.";
                 return false;
             }
             if (readU32(dataBytes, walkBase + 0x08u) != previousSlot) {
-                errorMessage = "PS2 Stories XTX runtime previous-link chain is invalid.";
+                errorMessage = "The PS2 Stories XTX texture list has invalid links to previous textures.";
                 return false;
             }
             const uint32_t nextSlot = readU32(dataBytes, walkBase + 0x0Cu);
             ++runtimeCount;
             if (nextSlot == 0x28u) {
                 if (runtimeTailSlot != walkBase + 8u) {
-                    errorMessage = "PS2 Stories XTX runtime tail link does not identify the last node.";
+                    errorMessage = "The PS2 Stories XTX texture list end link does not point to the last texture.";
                     return false;
                 }
                 break;
             }
             if (nextSlot < 0x30u) {
-                errorMessage = "PS2 Stories XTX runtime next-link chain terminates outside the sentinel.";
+                errorMessage = "The PS2 Stories XTX texture list ends at an invalid location.";
                 return false;
             }
             previousSlot = walkBase + 8u;
             walkBase = slotBaseFromSlotPtr(nextSlot);
         }
         if (runtimeCount != trial.textures().size()) {
-            errorMessage = "PS2 Stories XTX runtime list count does not match the decoded texture count.";
+            errorMessage = "The PS2 Stories XTX texture list has a different number of textures than Storyland found.";
             return false;
         }
 
@@ -5098,7 +5553,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         for (const LeedsTextureEntry& entry : trial.textures()) {
             if (entry.containerBase > UINT32_MAX - 0x60u ||
                 uint64_t(entry.containerBase) + 0x60ull > uint64_t(dataBytes.size())) {
-                errorMessage = "PS2 Stories XTX contains a truncated runtime texture node; retail nodes are 0x60 bytes.";
+                errorMessage = "The PS2 Stories XTX contains an incomplete texture entry. Each entry must be 0x60 bytes.";
                 return false;
             }
             nodeRanges.emplace_back(entry.containerBase, entry.containerBase + 0x60u);
@@ -5180,7 +5635,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
                 }
             }
             std::ostringstream relocationError;
-            relocationError << "PS2 Stories XTX relocation metadata does not match its runtime objects.";
+            relocationError << "The PS2 Stories XTX memory-link table does not match the objects stored in the file.";
             if (missing != 0u) {
                 relocationError << " Missing pointer field 0x" << std::hex << std::uppercase << missing << std::dec << ".";
             }
@@ -5189,12 +5644,12 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         }
 
         if ((dataBytes.size() & 0x7FFu) != 0u) {
-            errorMessage = "PS2 Stories XTX physical file size is not padded to a 2048-byte sector boundary.";
+            errorMessage = "The PS2 Stories XTX file size must be a multiple of 2048 bytes.";
             return false;
         }
         for (size_t i = logicalSize; i < dataBytes.size(); ++i) {
             if (dataBytes[i] != 0u) {
-                errorMessage = "PS2 Stories XTX contains non-zero garbage after the logical relocation-table end.";
+                errorMessage = "The PS2 Stories XTX has unexpected data after the memory-link table. This remaining space must contain zeros.";
                 return false;
             }
         }
@@ -5204,8 +5659,8 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
             lastRasterEnd <= firstNode && firstNode <= firstHeader;
         if (!retailObjectOrder) {
             errorMessage =
-                "PS2 Stories XTX object order is not the retail runtime layout. "
-                "Expected rasters, then 0x60-byte linked texture nodes, then 16-byte texture headers, then relocations.";
+                "The PS2 Stories XTX stores its contents in the wrong order for the game. "
+                "Expected pixel data, then 0x60-byte texture list entries, then 16-byte texture headers, then the memory-link table.";
             return false;
         }
     }
@@ -5226,7 +5681,7 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
         if (entry.textureHeaderOffset + 16u > dataBytes.size() ||
             entry.rasterOffset >= dataBytes.size() ||
             end > dataBytes.size()) {
-            errorMessage = "Texture archive contains an out-of-range header or raster block.";
+            errorMessage = "The texture archive header or pixel data points outside the file.";
             return false;
         }
         stream << "[" << i << "] " << entry.name << " " << entry.width << "x" << entry.height
@@ -5241,6 +5696,20 @@ bool LeedsTextureArchive::validateStructure(std::string& report, std::string& er
     return true;
 }
 
+bool LeedsTextureArchive::canRenameTexture(size_t textureIndex) const {
+    if (textureIndex >= entries.size() || isMobileLcs()) return false;
+    const LeedsTextureEntry& entry = entries[textureIndex];
+    if (entry.kind == TextureKind::ManhuntPsp || entry.kind == TextureKind::ManhuntPs2 ||
+        entry.kind == TextureKind::Gim) return false;
+    if (isNativePspDictionary()) return true;
+    if (entry.kind == TextureKind::RwPsp) return isLcsBetaRwTxdBytes(dataBytes);
+    if (entry.kind == TextureKind::Dds && !isManhuntPc()) return false;
+    if (entry.kind != TextureKind::Ps2 && entry.kind != TextureKind::Psp && entry.kind != TextureKind::Dds)
+        return false;
+    const size_t nameOffset = size_t(entry.containerBase) + (entry.kind == TextureKind::Dds ? 0x08u : 0x10u);
+    return checkedTextureRange(nameOffset, 64u, dataBytes.size());
+}
+
 bool LeedsTextureArchive::renameTexture(size_t textureIndex, const std::string& newName, std::string& errorMessage) {
     if (!entries.empty() && (entries.front().kind == TextureKind::ManhuntPsp || entries.front().kind == TextureKind::ManhuntPs2)) {
         errorMessage = "Manhunt PSP texture collections are read-only. Images can be exported.";
@@ -5253,7 +5722,11 @@ bool LeedsTextureArchive::renameTexture(size_t textureIndex, const std::string& 
     }
 
     if (textureIndex >= entries.size()) {
-        errorMessage = "Texture index is out of range.";
+        errorMessage = "The selected texture does not exist.";
+        return false;
+    }
+    if (!canRenameTexture(textureIndex)) {
+        errorMessage = "Names in this texture file cannot be edited.";
         return false;
     }
     if (newName.empty()) {
@@ -5266,22 +5739,34 @@ bool LeedsTextureArchive::renameTexture(size_t textureIndex, const std::string& 
     }
     for (unsigned char c : newName) {
         if (c < 32 || c >= 127) {
-            errorMessage = "Texture name must use printable ASCII characters.";
+            errorMessage = "Texture names can use standard English letters, numbers, punctuation and spaces.";
             return false;
         }
     }
 
+    if (isNativePspDictionary()) {
+        for (size_t index = 0; index < entries.size(); ++index) {
+            if (index != textureIndex && lowerAsciiTextureName(entries[index].name) == lowerAsciiTextureName(newName)) {
+                errorMessage = "A texture with that name already exists.";
+                return false;
+            }
+        }
+        std::vector<PspRawTextureItem> items;
+        if (!collectPspRawTextures(dataBytes, entries, items, errorMessage)) return false;
+        items[textureIndex].name = newName;
+        return commitPspTextures(*this, items, path, errorMessage);
+    }
     LeedsTextureEntry entry = entries[textureIndex];
     if (entry.kind == TextureKind::Gim) {
         errorMessage = "Rename the GIM file to change its texture name."; return false;
     }
     if (entry.kind == TextureKind::RwPsp) {
         if (!isLcsBetaRwTxdBytes(dataBytes)) {
-            errorMessage = "This RenderWare TXD variant is read-only. Editable TXD authoring currently targets the LCS beta 0x1003FFFF layout.";
+            errorMessage = "You can view and export this RenderWare TXD. Editing is supported only for the LCS beta TXD format (0x1003FFFF).";
             return false;
         }
         if (newName.empty() || newName.size() > 31u || !isPrintableName(newName)) {
-            errorMessage = "LCS beta TXD texture names must be 1-31 printable ASCII characters.";
+            errorMessage = "LCS beta TXD texture names must contain 1 to 31 standard English letters, numbers, punctuation or spaces.";
             return false;
         }
         for (size_t i = 0u; i < entries.size(); ++i) {
@@ -5305,7 +5790,7 @@ bool LeedsTextureArchive::renameTexture(size_t textureIndex, const std::string& 
         }
         if (nativeChunks.size() != entries.size() ||
             textureIndex >= nativeChunks.size()) {
-            errorMessage = "LCS beta TXD native-texture list does not match the parsed texture table.";
+            errorMessage = "The LCS beta TXD contains two texture lists that do not match.";
             return false;
         }
         if (!patchLcsBetaNativeChunkName(
@@ -5330,7 +5815,7 @@ bool LeedsTextureArchive::renameTexture(size_t textureIndex, const std::string& 
 
     const size_t nameOffset = size_t(entry.containerBase) + (entry.kind == TextureKind::Dds ? 0x08u : 0x10u);
     if (!checkedTextureRange(nameOffset, 64u, dataBytes.size())) {
-        errorMessage = "Texture container name field points outside the file.";
+        errorMessage = "The texture name points outside the file.";
         return false;
     }
 
@@ -5356,20 +5841,23 @@ bool LeedsTextureArchive::isMobileLcs() const {
 }
 
 bool LeedsTextureArchive::decodeTextureMip(size_t textureIndex, uint32_t level, RgbaImage& image, std::string& errorMessage, MobileTextureLayout layout) const {
+    image.pspRaster = false;
+    image.pspClampU = false;
+    image.pspClampV = false;
     image.mipLevels.clear();
     image.ps2Alpha.clear();
     image.ps2FiveBitColor = false;
-    if (textureIndex >= entries.size()) { errorMessage = "Texture index is out of range."; return false; }
+    if (textureIndex >= entries.size()) { errorMessage = "The selected texture does not exist."; return false; }
     const auto& entry = entries[textureIndex];
     if (entry.kind == TextureKind::Gim) {
-        if (textureIndex >= gimImages.size()) { errorMessage = "GIM image metadata is missing."; return false; }
+        if (textureIndex >= gimImages.size()) { errorMessage = "The GIM image settings are missing."; return false; }
         return storylandDecodeGim(dataBytes, gimImages[textureIndex], level, image, errorMessage);
     }
-    if (entry.kind == TextureKind::Ps2 && level != 0u) {
+    if ((entry.kind == TextureKind::Ps2 || entry.kind == TextureKind::Psp) && level != 0u) {
         RgbaImage decoded;
         if (!decodeTexture(textureIndex, decoded, errorMessage)) return false;
         if (level > decoded.mipLevels.size()) {
-            errorMessage = "Mipmap level is out of range.";
+            errorMessage = "The selected smaller image level does not exist.";
             return false;
         }
         auto& mip = decoded.mipLevels[level - 1u];
@@ -5378,13 +5866,16 @@ bool LeedsTextureArchive::decodeTextureMip(size_t textureIndex, uint32_t level, 
         image.rgba = std::move(mip.rgba);
         image.ps2Alpha = std::move(mip.ps2Alpha);
         image.ps2FiveBitColor = mip.ps2FiveBitColor;
+        image.pspRaster = decoded.pspRaster;
+        image.pspClampU = decoded.pspClampU;
+        image.pspClampV = decoded.pspClampV;
         return finishDecodedTexture(image);
     }
     if (entry.kind != TextureKind::RwMobile) {
         if (level == 0u) return decodeTexture(textureIndex, image, errorMessage);
-        errorMessage = "Mipmap selection is available for LCS mobile textures."; return false;
+        errorMessage = "Selecting a smaller image level is supported only for LCS Mobile textures."; return false;
     }
-    if (level >= entry.mobileMipOffsets.size()) { errorMessage = "Mipmap level is out of range."; return false; }
+    if (level >= entry.mobileMipOffsets.size()) { errorMessage = "The selected smaller image level does not exist."; return false; }
     if (layout == MobileTextureLayout::Automatic) {
         if (entry.reserved1) layout = MobileTextureLayout::Ps2;
         else if (entry.bpp > 8u) layout = MobileTextureLayout::Stored;
@@ -5423,14 +5914,14 @@ bool LeedsTextureArchive::decodeTextureMip(size_t textureIndex, uint32_t level, 
     image.width = std::max(1, entry.width >> level); image.height = std::max(1, entry.height >> level);
     const size_t count = size_t(image.width) * image.height;
     const size_t offset = entry.mobileMipOffsets[level], bytes = entry.mobileMipSizes[level];
-    if (offset > dataBytes.size() || bytes > dataBytes.size() - offset) { errorMessage = "Mipmap pixels are incomplete."; return false; }
+    if (offset > dataBytes.size() || bytes > dataBytes.size() - offset) { errorMessage = "The selected smaller image level has incomplete pixel data."; return false; }
     image.rgba.assign(count * 4u, 255u);
     if (entry.bpp == 32u) {
-        if (bytes < count * 4u) { errorMessage = "32-bit mipmap is incomplete."; return false; }
+        if (bytes < count * 4u) { errorMessage = "The 32-bit smaller image level is incomplete."; return false; }
         std::copy_n(dataBytes.begin() + offset, count * 4u, image.rgba.begin());
         for (size_t i = 3; i < image.rgba.size(); i += 4u) image.rgba[i] = uint8_t(std::min(255u, uint32_t(image.rgba[i]) * 255u / 128u));
     } else if (entry.bpp == 16u) {
-        if (bytes < count * 2u) { errorMessage = "16-bit mipmap is incomplete."; return false; }
+        if (bytes < count * 2u) { errorMessage = "The 16-bit smaller image level is incomplete."; return false; }
         for (size_t i = 0; i < count; ++i) {
             const uint16_t color = readU16(dataBytes, offset + i * 2u);
             image.rgba[i*4u] = uint8_t((color & 31u) * 255u / 31u);
@@ -5460,7 +5951,7 @@ bool LeedsTextureArchive::decodeTextureMip(size_t textureIndex, uint32_t level, 
             ? expandNibblesLoFirst(pixels.data(), pixels.size(), pixels.size() * 2u) : pixels;
         if (layout == MobileTextureLayout::Ps2 && image.height >= 4)
             indices = unswizzlePs2Indices(indices, image.width, image.height);
-        if (indices.size() < count) { errorMessage = "Indexed mipmap is incomplete."; return false; }
+        if (indices.size() < count) { errorMessage = "The palette-based smaller image level is incomplete."; return false; }
         if ((layout == MobileTextureLayout::Ps2 && entry.bpp == 8u) || entry.reserved1) convertClutPs2(indices);
         for (size_t i = 0; i < count; ++i) {
             const size_t palette = size_t(entry.mobilePaletteOffset) + size_t(indices[i]) * 4u;

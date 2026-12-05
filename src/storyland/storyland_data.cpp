@@ -177,6 +177,10 @@ void StorylandDataFile::parseRows() {
             else names = {"Command", type == "SPLASH" ? "Image" : "Path"};
         } else if (filename == "WATER.DAT") names = {"Level", "Left", "Bottom", "Right", "Top"};
         else if (filename == "PEDSTATS.DAT") names = {"Name", "Flee distance", "Heading change", "Fear", "Temper", "Lawfulness", "Sexiness", "Attack strength", "Defend weakness", "Flags"};
+        else if ((filename == "TRAIN.DAT" || filename == "TRAIN2.DAT") && row.fields.size() == 14)
+            names = {"Camera X", "Camera Y", "Camera Z", "Look at X", "Look at Y", "Look at Z",
+                "Minimum X", "Minimum Y", "Minimum Z", "Maximum X", "Maximum Y", "Maximum Z",
+                "Field of view", "Near clip"};
         else if (filename == "OBJECT.DAT") names = {"Name", "Mass", "Turn mass", "Air resistance", "Elasticity", "Submerged percent", "Uproot limit", "Damage multiplier", "Damage effect", "Collision response", "Camera avoidance"};
         else if (filename == "PED.DAT" && row.fields.size() == 6) names = {"Ped type", "Walk speed", "Run speed", "Fast run speed", "Flee distance", "Heading change"};
         else if (filename == "HANDLING.CFG" && row.fields.size() == 34) names = {"Name", "Mass", "Turn mass", "Drag", "Centre X", "Centre Y", "Centre Z", "Submerged percent", "Traction multiplier", "Traction loss", "Traction bias", "Gears", "Maximum velocity", "Engine acceleration", "Engine inertia", "Drive type", "Engine type", "Brake deceleration", "Brake bias", "ABS", "Steering lock", "Suspension force", "Suspension damping", "High speed damping", "Suspension upper limit", "Suspension lower limit", "Suspension bias", "Anti dive", "Seat offset", "Collision damage", "Value", "Flags", "Front lights", "Rear lights"};

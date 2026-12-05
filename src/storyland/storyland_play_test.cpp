@@ -1,14 +1,22 @@
 #include "src/storyland/storyland_play_test.h"
+#include "src/storyland/storyland_ambient_planes.h"
+#include "src/storyland/storyland_halloween_pumpkin.h"
+#include "src/storyland/storyland_halloween_asset_bytes.h"
+#include "src/storyland/storyland_visibility.h"
 #include "src/storyland/storyland_retail_melee.h"
 #include "src/storyland/storyland_play_test_runtime.h"
 #include "src/storyland/storyland_weapon_animation_policy.h"
+#include "src/storyland/storyland_npc_ranged_animation.h"
 #include "src/leeds/leeds_model_materials.h"
+#include "src/graphics/storyland_native_graphics.h"
+#include "src/graphics/storyland_actor_normal_map.h"
 #include "src/storyland/storyland_vehicle_suspension.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_helicopter_exit.h"
-#include "src/re/reVCS/vehicles/storyland_vcs_boat_entry.h"
+#include "src/storyland/storyland_vehicle_entry_pose.h"
+#include "src/re/reVCS/vehicles/HelicopterExit.h"
+#include "src/re/reVCS/vehicles/BoatEntry.h"
 #include "src/storyland/storyland_mobile_animation.h"
 #include "src/leeds/leeds_native_texture.h"
-#include "src/re/reLCS2/runtime/storyland_lcs_population.h"
+#include "src/re/reLCS2/peds/Population.h"
 #include "src/storyland/storyland_game_files.h"
 #include "src/leeds/leeds_native_layout.h"
 #include <algorithm>
@@ -97,13 +105,22 @@ uint32_t vehicleAssociation(const std::string& action,const StorylandVehicleAnim
     if(options.vcsOrdinaryBoat)return action=="sit"?(options.boat?110u:97u):UINT32_MAX;
     if(options.vcsJetSki)return storylandVcsJetSkiAssociation(action,options.rightHandSide,
         options.passenger,options.strongWaterContact,options.highAlign);
+    if(options.variant==Variant::QuickJack) {
+        if(groups.vcsLayout||options.twoWheels||options.quad||options.low||options.rightHandSide)return UINT32_MAX;
+        if(action=="hijack"||action=="enter")return 67;
+        if(action=="jacked")return 68;
+    }
     if(options.quad&&action=="exit"&&options.variant==Variant::CrawlOut)return options.rightHandSide?128:129;
     if(options.twoWheels||options.quad) {
         if(action=="open"&&options.variant==Variant::BikePickup)return options.rightHandSide?114:115;
         if(action=="open"&&options.variant==Variant::BikePullup)return options.rightHandSide?116:117;
         const auto group=groups.groups.find(uint32_t(options.animationGroup));
-        if(action=="bike_victim_hit"&&groups.vcsLayout&&group!=groups.groups.end())
-            return 197;
+        if(action=="bike_victim_hit") {
+            if(group==groups.groups.end()||group->second.associations.empty())return UINT32_MAX;
+            const auto& bank=group->second.bank;
+            if(bank!="bikes"&&bank!="bikev"&&bank!="bikeh"&&bank!="biked")return UINT32_MAX;
+            return group->second.associations.begin()->first+10u;
+        }
         if(action=="hijack"&&options.variant!=Variant::BikeFront) {
             const bool motorcycle=group!=groups.groups.end()&&
                 (group->second.bank=="bikes"||group->second.bank=="bikev"||
@@ -592,6 +609,7 @@ bool StorylandPlayTestAnimation::loadFromDtzBytes(const std::vector<uint8_t>& by
     playerAnimation=player;locomotionGroup=-1;fullBodyAction=false;
     weaponUsesArmAim=weaponUsesMovingAim=weaponUsesRocketLocomotion=false;
     aimAction=UINT32_MAX;
+    upperAssociationFlags=aimAssociationFlags=0;
     if(!groups.load(bytes,vcs)) {
         error=std::string(vcs?"VCS":"LCS")+" native animation association table is invalid.";return false;
     }
@@ -802,7 +820,9 @@ bool StorylandPlayTestAnimation::advanceLocomotionDistance(int32_t group,Storyla
 bool StorylandPlayTestAnimation::selectWeaponAction(const StorylandWeaponDefinition& weapon,
     const std::string& phase,bool moving,uint32_t serial,int pedGroup,bool fighting,bool police) {
     upperAction=aimAction=UINT32_MAX;
+    upperAssociationFlags=aimAssociationFlags=0;
     fullBodyAction=false;
+    reloadUsesAimHold=false;
     weaponUsesArmAim=weapon.fireType!=0&&(weapon.nativeFlags&0x80u)!=0;
     weaponUsesMovingAim=storylandWeaponSupportsAimedLocomotion(groups.vcsLayout,weapon.nativeId,
         weapon.fireType,weapon.nativeFlags);
@@ -818,7 +838,8 @@ bool StorylandPlayTestAnimation::selectWeaponAction(const StorylandWeaponDefinit
     if(group!=locomotionGroup&&!selectLocomotionGroup(group,error))return false;
     const auto nativeIdle=groups.resolve(uint32_t(locomotionGroup),groups.vcsLayout?6:3,animation.clips());
     if(nativeIdle!=UINT32_MAX)idle=nativeIdle;
-    if(weapon.fireType==0&&fighting) {
+    if(weapon.fireType==0&&fighting&&
+        !(groups.vcsLayout&&!playerAnimation&&pedGroup==StorylandBrawnZombie::animationGroup)) {
         for(const auto& clip:animation.clips())
             if(clipMatches(clip.bankName,"ped")&&clipMatches(clip.name,"fightidle")) {idle=clip.index;break;}
     }
@@ -826,8 +847,12 @@ bool StorylandPlayTestAnimation::selectWeaponAction(const StorylandWeaponDefinit
     uint32_t selected=UINT32_MAX;
     const StorylandAnimationAssociation* selectedAssociation=nullptr;
     const bool policeThirdAction=!playerAnimation&&police&&phase!="reload"&&
-        (groups.vcsLayout?weapon.animationGroup==14:(weapon.nativeFlags&0x40000u)!=0);
-    if(weapon.nativeId<=0&&weapon.fireType==0&&phase=="fire") {
+        (weapon.nativeFlags&0x40000u)!=0;
+    const auto& nativeFight=storylandWeaponFightMove(weapon,serial,moving);
+    if(groups.vcsLayout&&weapon.fireType==0&&phase=="fire"&&nativeFight.valid) {
+        selected=groups.resolve(nativeFight.group,nativeFight.association,upperAnimation.clips());
+        selectedAssociation=groups.find(nativeFight.group,nativeFight.association);
+    } else if(weapon.nativeId<=0&&weapon.fireType==0&&phase=="fire") {
         const uint32_t moves[]={groups.vcsLayout?307u:201u,groups.vcsLayout?306u:202u,groups.vcsLayout?305u:203u};
         const uint32_t move=moving?(groups.vcsLayout?319:203):moves[(serial?serial-1:0)%3];
         selected=groups.resolve(groups.vcsLayout?63:7,move,upperAnimation.clips());
@@ -838,16 +863,33 @@ bool StorylandPlayTestAnimation::selectWeaponAction(const StorylandWeaponDefinit
         // attack sequence; firearms retain their original fire association.
         const uint32_t aimId=weapon.animationGroup==22?firstAttack+2:
             policeThirdAction?firstAttack+4:firstAttack;
-        if (weapon.fireType != 0)
+        if (weapon.fireType != 0) {
             aimAction=groups.resolve(uint32_t(weapon.animationGroup),aimId,upperAnimation.clips());
+            const auto* aimAssociation=groups.find(uint32_t(weapon.animationGroup),aimId);
+            if(aimAssociation)aimAssociationFlags=aimAssociation->flags;
+        }
         uint32_t id=phase=="reload"?firstAttack+2:phase=="aim"?aimId:firstAttack;
         if (weapon.fireType == 0 && phase == "fire")
             id=storylandRetailMeleeSwingAssociation(groups,weapon.animationGroup,serial,moving);
         else if(policeThirdAction)id=firstAttack+4;
         selected=groups.resolve(uint32_t(weapon.animationGroup),id,upperAnimation.clips());
         selectedAssociation=groups.find(uint32_t(weapon.animationGroup),id);
+        // Some retail weapons (such as the pump shotgun) have an ammunition
+        // reload timer but no reload animation. Keep their authored aim pose
+        // instead of dropping the weapon pose or replaying the fire clip.
+        if (phase=="reload" && weapon.fireType!=0 && !(weapon.nativeFlags&0x8000u) &&
+            !selectedAssociation && aimAction!=UINT32_MAX) {
+            selected=aimAction;
+            selectedAssociation=groups.find(uint32_t(weapon.animationGroup),aimId);
+            reloadUsesAimHold=selectedAssociation!=nullptr;
+        }
     }
-    const float nativeLoopStart=!groups.vcsLayout&&policeThirdAction?11.0f/30.0f:weapon.animationLoopStart;
+    StorylandNpcRangedTiming nativeTiming;
+    const bool hasNativeTiming=storylandNpcRangedAnimation(groups.vcsLayout,policeThirdAction,weapon,
+        [this](int32_t animationGroup,int32_t animationId) {
+            return weaponAnimationDuration(animationGroup,animationId);
+        },nativeTiming);
+    const float nativeLoopStart=hasNativeTiming?nativeTiming.loopStart:weapon.animationLoopStart;
     // The hold clip may differ from the active reload/throw clip.
     aimPoseTime=0;
     if(aimAction<upperAnimation.clips().size()) {
@@ -862,12 +904,14 @@ bool StorylandPlayTestAnimation::selectWeaponAction(const StorylandWeaponDefinit
     // while the feet remain frozen in the gun-raise association.
     if(police&&moving&&weapon.fireType!=0)fullBodyAction=false;
     upperAction=selected;
+    upperAssociationFlags=selectedAssociation->flags;
     const float duration=std::max(0.001f,upperAnimation.durationSeconds());
     // upperStartedAt is the consumed shot event, which corresponds to the
     // native fire frame, not the earlier aim/loop-start frame.
-    firePoseStart=weapon.fireType?std::clamp(std::max(nativeLoopStart,weapon.animationFireTime),0.0f,duration):0;
-    firePoseEnd=weapon.fireType&&weapon.animationLoopEnd>firePoseStart?
-        std::min(weapon.animationLoopEnd,duration):duration;
+    const float fireTime=hasNativeTiming?nativeTiming.fireTime:weapon.animationFireTime;
+    const float loopEnd=hasNativeTiming?nativeTiming.loopEnd:weapon.animationLoopEnd;
+    firePoseStart=weapon.fireType?std::clamp(std::max(nativeLoopStart,fireTime),0.0f,duration):0;
+    firePoseEnd=weapon.fireType&&loopEnd>firePoseStart?std::min(loopEnd,duration):duration;
     reloadDuration=std::max(0.1f,weapon.reloadSeconds);
     return true;
 }
@@ -908,7 +952,11 @@ void StorylandPlayTestAnimation::configureCombatDefinitions(std::vector<Storylan
     for(auto& weapon:definitions) {
         if(weapon.fireType!=0)continue;
         for(size_t index=0;index<3;++index) {
-            const uint32_t clip=groups.resolve(weapon.nativeId<=0?(groups.vcsLayout?63:7):uint32_t(std::max(0,weapon.animationGroup)),
+            auto& nativeMove=weapon.nativeFightMoves[index];
+            if(nativeMove.valid&&groups.resolve(nativeMove.group,nativeMove.association,upperAnimation.clips())==UINT32_MAX)
+                nativeMove.valid=false;
+            const uint32_t clip=nativeMove.valid?groups.resolve(nativeMove.group,nativeMove.association,upperAnimation.clips()):
+                groups.resolve(weapon.nativeId<=0?(groups.vcsLayout?63:7):uint32_t(std::max(0,weapon.animationGroup)),
                 weapon.nativeId<=0?moves[index]:storylandRetailMeleeSwingAssociation(
                     groups,weapon.animationGroup,uint32_t(index+1),false),upperAnimation.clips());
             if(clip==UINT32_MAX)continue;
@@ -917,7 +965,11 @@ void StorylandPlayTestAnimation::configureCombatDefinitions(std::vector<Storylan
             const float time=contact(clip,weapon.nativeId<=0&&index!=1?34:24,duration);
             if(time>=0) {weapon.meleeContactTimes[index]=time;weapon.meleeTimingFromMotion=true;}
         }
-        const uint32_t running=groups.resolve(weapon.nativeId<=0?(groups.vcsLayout?63:7):uint32_t(std::max(0,weapon.animationGroup)),
+        auto& nativeRunning=weapon.nativeRunningFightMove;
+        if(nativeRunning.valid&&groups.resolve(nativeRunning.group,nativeRunning.association,upperAnimation.clips())==UINT32_MAX)
+            nativeRunning.valid=false;
+        const uint32_t running=nativeRunning.valid?groups.resolve(nativeRunning.group,nativeRunning.association,upperAnimation.clips()):
+            groups.resolve(weapon.nativeId<=0?(groups.vcsLayout?63:7):uint32_t(std::max(0,weapon.animationGroup)),
             weapon.nativeId<=0?(groups.vcsLayout?319:203):storylandRetailMeleeSwingAssociation(
                 groups,weapon.animationGroup,1,true),upperAnimation.clips());
         if(running!=UINT32_MAX) {
@@ -962,7 +1014,7 @@ bool StorylandPlayTestAnimation::sampleNamedClip(const StorylandModelFile& model
         const float duration=std::max(0.001f,animation.durationSeconds());
         const float time=std::clamp(seconds,0.0f,duration-0.001f);
         std::vector<StorylandModelPoint> bones;
-        return storylandSampleModelAnimation(model,animation,time,true,model.previewPoints(),points,bones,error);
+        return storylandSampleGameModelAnimation(model,animation,time,true,model.previewPoints(),points,bones,error);
     }
     error="Named cutscene animation was not found: "+name;
     return false;
@@ -999,7 +1051,7 @@ bool StorylandPlayTestAnimation::sampleRetailAnimationId(const StorylandModelFil
     int32_t animationId,float seconds,std::vector<StorylandModelPoint>& points,std::string& error,int32_t group,
     std::vector<std::array<float,16>>* frames,StorylandPlayTestMotion baseMotion,float basePhase,float associationWeight,
     bool skinGeometry,StorylandAnimationTransition* transition,float blendRate,int32_t associationFlags,
-    float transitionSeconds,bool retainAuthoredRoot) {
+    float transitionSeconds,bool retainAuthoredRoot,bool forceNativePartial) {
     const std::vector<StorylandModelPoint> noGeometry;
     const auto& sourcePoints=skinGeometry?model.previewPoints():noGeometry;
     if(frames)frames->clear();
@@ -1036,8 +1088,9 @@ bool StorylandPlayTestAnimation::sampleRetailAnimationId(const StorylandModelFil
     }
     const float duration=std::max(0.001f,animation.durationSeconds());
     const auto* association=group>=0?groups.find(uint32_t(group),uint32_t(animationId)):nullptr;
-    const uint16_t flags=associationFlags>=0?uint16_t(associationFlags):
+    uint16_t flags=associationFlags>=0?uint16_t(associationFlags):
         association?association->flags:uint16_t(0);
+    if(forceNativePartial && groups.vcsLayout && model.hasNativePspSkinPalette()) flags|=0x10u;
     const float time=flags&2?std::fmod(std::max(0.0f,seconds),duration):
         std::clamp(seconds,0.0f,groups.vcsLayout?duration-0.001f:duration);
     std::vector<StorylandModelPoint> bones;
@@ -1113,50 +1166,54 @@ bool StorylandPlayTestAnimation::sampleVcsBoatDriverPose(const StorylandModelFil
 bool StorylandPlayTestAnimation::sampleDeathAnimation(const StorylandModelFile& model,
     int32_t animationId,float seconds,std::vector<StorylandModelPoint>& points,std::string& error,
     std::vector<std::array<float,16>>* frames,bool skinGeometry,
-    StorylandAnimationTransition* transition,float blendRate,float speed) {
+    StorylandAnimationTransition* transition,float blendRate,float speed,float presentationSeconds) {
     lastDeathClipSampled=false;
     if(!std::isfinite(seconds)||!std::isfinite(blendRate)||!std::isfinite(speed)||
-        blendRate<0||speed<=0) {error="Invalid native death association.";return false;}
+        !std::isfinite(presentationSeconds)||presentationSeconds < -1||blendRate<0||speed<=0) {
+        error="Invalid native death association.";return false;
+    }
     if(animationId<0)animationId=groups.vcsLayout?16:13;
     const float duration=retailAnimationDuration(animationId,0);
     if(duration<=0) {error="Native death association is unavailable.";return false;}
     const float elapsed=std::clamp(std::max(0.0f,seconds)*speed,0.0f,
         groups.vcsLayout?std::max(0.0f,duration-.001f):duration);
     // UpdateBlend keeps advancing after UpdateTime stops at the last key.
+    const float transitionTime=presentationSeconds>=0?presentationSeconds:std::max(0.0f,seconds);
     if(transition&&transition->initialized) {
         const uint64_t key=(uint64_t(2)<<60)|uint32_t(animationId);
-        if(transition->appliedKey!=key||seconds+1e-5f<transition->lastSeconds)
+        if(transition->appliedKey!=key||transitionTime+1e-5f<transition->lastSeconds)
             transition->sourceLocal=transition->previousLocal;
         transition->weight=std::clamp(std::max(0.0f,seconds)*blendRate,0.0f,1.0f);
         transition->appliedKey=key;
-        transition->lastSeconds=std::max(0.0f,seconds);
+        transition->lastSeconds=transitionTime;
     }
     lastDeathClipSampled=sampleRetailAnimationId(model,animationId,elapsed,points,error,0,frames,
-        StorylandPlayTestMotion::Idle,-1,1,skinGeometry,transition,blendRate,-1,std::max(0.0f,seconds),
+        StorylandPlayTestMotion::Idle,-1,1,skinGeometry,transition,blendRate,-1,transitionTime,
         !model.isMobileLcsDff()&&!model.isManhuntModel());
     return lastDeathClipSampled;
 }
 
 bool StorylandPlayTestAnimation::sampleScriptAnimation(const StorylandModelFile& model,
     int32_t animationId,int32_t group,float seconds,float weight,StorylandAnimationBlendState& blend,
-    std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry) {
+    std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry,bool forceNativePartial) {
     return sampleScriptAnimation(model,animationId,group,seconds,weight,blend,points,error,
-        skinGeometry,StorylandPlayTestMotion::Idle,-1);
+        skinGeometry,StorylandPlayTestMotion::Idle,-1,forceNativePartial);
 }
 
 bool StorylandPlayTestAnimation::sampleScriptAnimation(const StorylandModelFile& model,
     int32_t animationId,int32_t group,float seconds,float weight,StorylandAnimationBlendState& blend,
     std::vector<StorylandModelPoint>& points,std::string& error,bool skinGeometry,
-    StorylandPlayTestMotion baseMotion,float basePhase) {
+    StorylandPlayTestMotion baseMotion,float basePhase,bool forceNativePartial) {
     blend.boneFrames.clear();
     blend.poseTransition.key=(uint64_t(2)<<60)|(uint64_t(uint32_t(group))<<28)|uint32_t(animationId);
-    blend.poseTransition.seconds=seconds;
+    blend.poseTransition.seconds=blend.presentationTime>=0?blend.presentationTime:seconds;
     blend.poseTransition.blendRate=8;
     if(animationId<0||!std::isfinite(seconds)||!std::isfinite(weight)||weight<0) {
         error="Scripted animation ID, sample time or blend weight is invalid.";return false;
     }
     return sampleRetailAnimationId(model,animationId,seconds,points,error,group,&blend.boneFrames,
-        baseMotion,basePhase,std::min(weight,1.0f),skinGeometry,&blend.poseTransition);
+        baseMotion,basePhase,std::min(weight,1.0f),skinGeometry,&blend.poseTransition,
+        8,-1,blend.presentationTime,false,forceNativePartial);
 }
 
 bool StorylandPlayTestAnimation::sampleCrouchPose(const StorylandModelFile& model,
@@ -1182,17 +1239,26 @@ bool StorylandPlayTestAnimation::sampleCrouchPose(const StorylandModelFile& mode
 bool StorylandPlayTestAnimation::sampleExternalNamedClip(const StorylandModelFile& model,
     StorylandAnimFile& external,const std::string& clipName,float seconds,bool loop,
     std::vector<StorylandModelPoint>& points,std::string& error,
-    std::vector<std::array<float,16>>* frames,bool preserveRootVertical) {
+    std::vector<std::array<float,16>>* frames,bool preserveRootVertical,
+    StorylandAnimationTransition* transition,float transitionTime) {
+    if(!std::isfinite(seconds)||(transition&&!std::isfinite(transitionTime))) {
+        error="External animation sample time is not finite.";return false;
+    }
     for(const auto& clip:external.clips()) {
         if(clipKey(clip.name)!=clipKey(clipName))continue;
         if(!external.setActiveClipIndex(clip.index)||!external.hasDecodedMotion())break;
+        if(transition) {
+            transition->key=(uint64_t(11)<<60)|clip.index;
+            transition->seconds=transitionTime;
+            transition->blendRate=8.0f;
+        }
         const float duration=std::max(0.001f,external.durationSeconds());
         const float elapsed=loop?std::fmod(std::max(0.0f,seconds),duration):
             std::clamp(seconds,0.0f,duration-0.0001f);
         std::vector<StorylandModelPoint> bones;
         return storylandSampleModelAnimationLayered(model,external,elapsed,external,elapsed,
             0.0f,nullptr,0.0f,0.0f,true,model.previewPoints(),points,bones,error,frames,
-            nullptr,preserveRootVertical);
+            transition,preserveRootVertical);
     }
     error="The requested external animation is not decoded: "+clipName;
     return false;
@@ -1247,10 +1313,12 @@ bool StorylandPlayTestAnimation::sampleExternalCrouchPose(const StorylandModelFi
         state.lastSampleTime=sampleTime;
         bool action=state.upperActive&&upperAction!=UINT32_MAX;
         if(action) {
-            upperTime=std::max(0.0f,sampleTime-state.upperStartedAt);
-            if(!state.weaponReloading)upperTime+=firePoseStart;
+            upperTime=state.weaponAnimationTime>=0?state.weaponAnimationTime:
+                std::max(0.0f,sampleTime-state.upperStartedAt);
+            if(!state.weaponReloading&&state.weaponAnimationTime<0)upperTime+=firePoseStart;
             const float end=state.weaponReloading?reloadDuration:firePoseEnd;
-            if(end<=0||upperTime>=end) {state.upperActive=false;action=false;}
+            if(state.weaponReloading&&reloadUsesAimHold) upperTime=aimPoseTime;
+            else if(end<=0||upperTime>=end) {state.upperActive=false;action=false;}
         }
         const bool aiming=state.weaponAiming&&aimAction!=UINT32_MAX;
         const bool requested=aiming||action;
@@ -1267,8 +1335,8 @@ bool StorylandPlayTestAnimation::sampleExternalCrouchPose(const StorylandModelFi
         aim.state=&state.weaponAimIk;
         aim.yaw=state.weaponAimYaw;aim.pitch=state.weaponAimPitch;aim.seconds=delta;
         aim.arm=weaponUsesArmAim;aim.modelForwardAngle=storylandPedModelForwardAngle(model);
-        aim.aiming=state.weaponAiming&&state.weaponAimDirectionValid&&!state.weaponReloading;
-        aim.weight=!state.weaponReloading?state.weaponAimBlend:0;
+        aim.aiming=state.weaponAiming&&state.weaponAimDirectionValid&&(!state.weaponReloading||reloadUsesAimHold);
+        aim.weight=(!state.weaponReloading||reloadUsesAimHold)?state.weaponAimBlend:0;
     }
     const auto grounded=[&](bool sampled) {
         return sampled&&storylandPlantRetargetedCrouchFeet(model,points,frames,error);
@@ -1331,7 +1399,7 @@ bool StorylandPlayTestAnimation::sampleExternalClip(const StorylandModelFile& mo
     const float duration=std::max(0.001f,external.durationSeconds());
     const float time=std::clamp(seconds,0.0f,duration-0.001f);
     std::vector<StorylandModelPoint> bones;
-    return storylandSampleModelAnimation(model,external,time,true,model.previewPoints(),points,bones,error);
+    return storylandSampleGameModelAnimation(model,external,time,true,model.previewPoints(),points,bones,error);
 }
 
 float StorylandPlayTestAnimation::vehicleActionDuration(const std::string& action,bool low,bool rightHandSide,bool requireNative) const {
@@ -1386,6 +1454,8 @@ StorylandVehicleAnimationOptions StorylandPlayTestAnimation::vehicleAnimationOpt
 void StorylandPlayTestAnimation::configureVehicleAnimations(StorylandVehicleDefinition& definition) {
     using Variant=StorylandVehicleEntryVariant;
     const auto options=vehicleAnimationOptions(definition);
+    definition.carjackVictimHitSeconds=definition.motorcycle()?
+        vehicleActionDuration("bike_victim_hit",options,true):0;
     const bool rider=options.twoWheels||options.quad;
     if(!definition.vcsModelLayout&&definition.motorcycle()) {
         const auto previousClip=animation.activeClipIndex();
@@ -1396,19 +1466,27 @@ void StorylandPlayTestAnimation::configureVehicleAnimations(StorylandVehicleDefi
         const auto group=vehicleAssociationGroup("enter",selectedOptions);
         const auto clip=groups.resolve(group,association,animation.clips());
         std::array<float,3> root{};
-        bool available=clip!=UINT32_MAX&&animation.setActiveClipIndex(clip)&&!animation.tracks().empty();
-        if(available) {
-            const auto& sequence=animation.tracks().front();
-            available=!sequence.keys.empty();
-            if(available&&(sequence.channelFlags&2u)) {
-                const auto& last=sequence.keys.back();
-                root={last.tx,last.ty,last.tz};
-                available=std::all_of(root.begin(),root.end(),[](float value){return std::isfinite(value);});
-            }
-        }
+        bool available=clip!=UINT32_MAX&&animation.setActiveClipIndex(clip)&&animation.hasDecodedMotion()&&
+            storylandVehicleAnimationEndRoot(animation.tracks(),root);
         animation.setActiveClipIndex(previousClip);
         definition.hasNativeMotorcycleEntryRoot=available;
         definition.nativeMotorcycleEntryRoot=available?root:decltype(root){};
+        definition.hasNativeMotorcycleFrontEntryRoot=false;
+        definition.nativeMotorcycleFrontEntryRoot={};
+        for(const auto& entry:groups.groups) {
+            if(entry.second.bank!="bikeh")continue;
+            selectedOptions.animationGroup=int32_t(entry.first);
+            selectedOptions.variant=Variant::BikeFront;
+            const auto kick=groups.resolve(entry.first,
+                vehicleAssociation("enter",selectedOptions,groups),animation.clips());
+            root={};
+            available=kick!=UINT32_MAX&&animation.setActiveClipIndex(kick)&&animation.hasDecodedMotion()&&
+                storylandVehicleAnimationEndRoot(animation.tracks(),root);
+            definition.hasNativeMotorcycleFrontEntryRoot=available;
+            definition.nativeMotorcycleFrontEntryRoot=available?root:decltype(root){};
+            break;
+        }
+        animation.setActiveClipIndex(previousClip);
     }
     if(!definition.vcsModelLayout&&definition.nativeType==0) {
         const auto previousClip=animation.activeClipIndex();
@@ -1423,16 +1501,9 @@ void StorylandPlayTestAnimation::configureVehicleAnimations(StorylandVehicleDefi
             const auto association=vehicleAssociation("enter",selectedOptions,groups);
             const auto group=vehicleAssociationGroup("enter",selectedOptions);
             const auto clip=groups.resolve(group,association,animation.clips());
-            if(clip==UINT32_MAX||!animation.setActiveClipIndex(clip)||animation.tracks().empty()) {
+            if(clip==UINT32_MAX||!animation.setActiveClipIndex(clip)||!animation.hasDecodedMotion()||
+                !storylandVehicleAnimationEndRoot(animation.tracks(),roots[rear])) {
                 available=false;break;
-            }
-            const auto& sequence=animation.tracks().front();
-            if(sequence.keys.empty()) {available=false;break;}
-            if(sequence.channelFlags&2u) {
-                const auto& last=sequence.keys.back();
-                roots[rear]={last.tx,last.ty,last.tz};
-                if(!std::all_of(roots[rear].begin(),roots[rear].end(),
-                    [](float value){return std::isfinite(value);})) {available=false;break;}
             }
         }
         animation.setActiveClipIndex(previousClip);
@@ -1545,10 +1616,8 @@ bool StorylandPlayTestAnimation::sampleVehicleAction(const StorylandModelFile& m
         auto ordinary=options;ordinary.variant=StorylandVehicleEntryVariant::Normal;
         const float shuffle=vehicleActionDuration("shuffle",ordinary,true);
         const float close=options.doorMissing?0:vehicleActionDuration("close_inside",ordinary,true);
-        const float elapsed=std::clamp(fraction,0.0f,1.0f)*(shuffle+close);
-        if(close>0&&elapsed<close)
-            return sampleVehicleAction(model,"close_inside",elapsed/close,ordinary,points,error,root,frames);
-        return sampleVehicleAction(model,"shuffle",shuffle>0?(elapsed-close)/shuffle:1,
+        const auto sample=storylandSampleVehicleCloseClip(fraction,close,shuffle);
+        return sampleVehicleAction(model,sample.shuffle?"shuffle":"close_inside",sample.fraction,
             ordinary,points,error,root,frames);
     }
     const bool seated=action=="sit";
@@ -1647,7 +1716,7 @@ bool StorylandPlayTestAnimation::sampleVehicleAction(const StorylandModelFile& m
                 const auto endpointPose=[&](float at,StorylandModelPoint& value) {
                     const bool ok=association&&(association->flags&0x8000u)?
                         storylandSampleMirroredModelAnimation(model,animation,at,!rootMotion,{},ignored,endpoint,error):
-                        storylandSampleModelAnimation(model,animation,at,!rootMotion,{},ignored,endpoint,error);
+                        storylandSampleGameModelAnimation(model,animation,at,!rootMotion,{},ignored,endpoint,error);
                     if(ok&&pelvis<endpoint.size())value=endpoint[pelvis];
                     return ok;
                 };
@@ -1800,7 +1869,10 @@ bool StorylandPlayTestAnimation::sample(const StorylandModelFile& model, Storyla
     const float duration=animation.durationSeconds();
     const float time=duration>0?std::fmod(std::max(0.0f,seconds),duration):0;
     std::vector<StorylandModelPoint> bones;
-    return storylandSampleModelAnimation(model,animation,time,true,model.previewPoints(),points,bones,error);
+    if (groups.vcsLayout && model.hasNativePspSkinPalette())
+        return storylandSampleLcsAnimationAssociations(model,
+            {{&animation, time, 1.0f, false}}, true, model.previewPoints(), points, bones, error);
+    return storylandSampleGameModelAnimation(model,animation,time,true,model.previewPoints(),points,bones,error);
 }
 
 bool StorylandPlayTestAnimation::sampleBlended(const StorylandModelFile& model,
@@ -1825,7 +1897,7 @@ bool StorylandPlayTestAnimation::sampleBlended(const StorylandModelFile& model,
     }
     const auto index=[&](StorylandPlayTestMotion selected) {
         return selected==StorylandPlayTestMotion::Idle?idle:
-            !groups.vcsLayout&&selected==StorylandPlayTestMotion::Sprint?sprint:
+            selected==StorylandPlayTestMotion::Sprint?sprint:
             (selected==StorylandPlayTestMotion::Run?run:walk);
     };
     if (!animation.setActiveClipIndex(index(state.from)) ||
@@ -1838,7 +1910,7 @@ bool StorylandPlayTestAnimation::sampleBlended(const StorylandModelFile& model,
     const float firstTime=firstDuration>0?std::fmod(std::max(0.0f,seconds),firstDuration):0;
     const float secondTime=secondDuration>0?std::fmod(std::max(0.0f,seconds),secondDuration):0;
     std::vector<StorylandModelPoint> bones;
-    if(!groups.vcsLayout)return storylandSampleLcsAnimationAssociations(model,
+    if(!groups.vcsLayout||model.hasNativePspSkinPalette())return storylandSampleLcsAnimationAssociations(model,
         {{&secondaryAnimation,secondTime,blend,false},{&animation,firstTime,1.0f-blend,false}},true,
         model.previewPoints(),points,bones,error);
     return storylandSampleModelAnimationBlended(model,animation,firstTime,
@@ -1890,18 +1962,17 @@ StorylandNativePoint StorylandPlayTestAnimation::retailAnimationRootDelta(const 
     for(size_t i=0;i<model.armatureBones().size();++i)
         if(model.armatureBones()[i].boneId==1) {pelvis=i;break;}
     if(pelvis==SIZE_MAX)return {};
-    std::vector<StorylandModelPoint> unused,first,last;
+    StorylandModelPoint first,last;
     std::string error;
-    const auto sample=[&](float time,std::vector<StorylandModelPoint>& bones) {
+    const auto sample=[&](float time,StorylandModelPoint& position) {
         const float elapsed=std::clamp(time,0.0f,std::max(0.0f,secondaryAnimation.durationSeconds()));
-        return mirrored?storylandSampleMirroredModelAnimation(model,secondaryAnimation,elapsed,false,{},unused,bones,error):
-            storylandSampleModelAnimation(model,secondaryAnimation,elapsed,false,{},unused,bones,error);
+        return storylandSampleGameModelBonePosition(model,secondaryAnimation,elapsed,false,mirrored,pelvis,position,error);
     };
-    if(!sample(fromSeconds,first)||!sample(toSeconds,last)||pelvis>=first.size()||pelvis>=last.size())return {};
+    if(!sample(fromSeconds,first)||!sample(toSeconds,last))return {};
     const float forward=storylandPedModelForwardAngle(model)*.01745329251994329577f;
-    const float x=last[pelvis].x-first[pelvis].x,y=last[pelvis].y-first[pelvis].y;
+    const float x=last.x-first.x,y=last.y-first.y;
     return {x*std::cos(forward)+y*std::sin(forward),x*std::sin(forward)-y*std::cos(forward),
-        last[pelvis].z-first[pelvis].z};
+        last.z-first.z};
 }
 
 StorylandNativePoint StorylandPlayTestAnimation::retailAnimationExtractedRootDelta(
@@ -1976,7 +2047,7 @@ bool StorylandPlayTestAnimation::sampleMovementAction(const StorylandModelFile& 
         const bool launching=launch>0&&seconds<launch;
         return sampleRetailAnimationId(model,launching?136:137,
             launching?seconds:std::max(0.0f,seconds-launch),points,error,0,frames,
-            StorylandPlayTestMotion::Idle,-1,1,skinGeometry,transition,8);
+            StorylandPlayTestMotion::Idle,-1,1,skinGeometry,transition,8,-1,presentationSeconds);
     }
     const std::vector<StorylandModelPoint> noGeometry;
     const auto& sourcePoints=skinGeometry?model.previewPoints():noGeometry;
@@ -2065,7 +2136,7 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
         !std::isfinite(state.nativeStopTime)||!std::isfinite(state.sprintAssociationWeight)) {
         error="Animation time, movement or weapon association weight is invalid.";return false;
     }
-    const bool nativeWeaponTime=!groups.vcsLayout&&state.weaponAnimationTime>=0&&motion!=StorylandPlayTestMotion::Sprint;
+    const bool nativeWeaponTime=state.weaponAnimationTime>=0&&motion!=StorylandPlayTestMotion::Sprint;
     if(!state.initialized) {
         state.initialized=true;
         state.from=state.to=StorylandPlayTestMotion::Idle;
@@ -2108,9 +2179,7 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
         state.boneFrames.clear();
         return sampleMovementAction(model,motion,seconds-state.actionStartedAt,points,error,
             motion==StorylandPlayTestMotion::Sprint&&state.distanceDrivenPhase?state.locomotionPhase:-1.0f,
-            &state.boneFrames,skinGeometry,&state.poseTransition,
-            movingSwim(motion)||motion==StorylandPlayTestMotion::SwimIdle||
-                motion==StorylandPlayTestMotion::Drown?seconds:-1.0f);
+            &state.boneFrames,skinGeometry,&state.poseTransition,seconds);
     }
     const float sprintSpeed=std::max(state.runSpeed+.01f,locomotionSpeed(StorylandPlayTestMotion::Sprint));
     const float desired=state.measuredSpeed>=0.0f?std::clamp(state.measuredSpeed,0.0f,sprintSpeed):
@@ -2180,7 +2249,8 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
     bool partial=!fullBodyAction;
     if(nativeWeaponTime&&upperAction!=UINT32_MAX) {
         upper=&upperAnimation;
-        upperTime=std::clamp(state.weaponAnimationTime,0.0f,upperAnimation.durationSeconds());
+        upperTime=state.weaponReloading&&reloadUsesAimHold?aimPoseTime:
+            std::clamp(state.weaponAnimationTime,0.0f,upperAnimation.durationSeconds());
         upperWeight=state.weaponAnimationWeight;
     } else {
         if(upperAction==UINT32_MAX)state.upperActive=false;
@@ -2190,10 +2260,10 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
             const float duration=upperAnimation.durationSeconds();
             // The reload association plays at its authored speed. The weapon's
             // reload timer is not the animation duration (Uzi/Beretta differ).
-            upperTime=state.weaponReloading?elapsed:elapsed+firePoseStart;
+            upperTime=state.weaponReloading?(reloadUsesAimHold?aimPoseTime:elapsed):elapsed+firePoseStart;
             const float end=state.weaponReloading?duration:firePoseEnd;
             if(!state.weaponReloading)state.weaponAimTime=aimPoseTime;
-            if(end<=0||upperTime>=end) {
+            if(!(state.weaponReloading&&reloadUsesAimHold)&&(end<=0||upperTime>=end)) {
                 state.upperActive=false;action=false;
             }
         }
@@ -2226,11 +2296,13 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
     }
     std::vector<StorylandModelPoint> bones;
     std::vector<StorylandAnimationPoseLayer> associations;
+    std::vector<uint16_t> nativeRootFlags;
     const float baseWeight=upper&&!partial?1.0f-upperWeight:1.0f;
     if(upper&&upperWeight>0) {
         StorylandAnimationPoseLayer weaponLayer{upper,upperTime,upperWeight,partial};
         weaponLayer.upperBodyOnly=movingWeapon;
         associations.push_back(weaponLayer);
+        nativeRootFlags.push_back(upper->activeClipIndex()==aimAction?aimAssociationFlags:upperAssociationFlags);
     }
     {
         const uint32_t clips[]{idle,walk,run,sprint};
@@ -2281,6 +2353,9 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
                 const float duration=std::max(.001f,animation.clips()[clip].duration);
                 const float time=index==0?std::fmod(std::max(0.0f,seconds),duration):state.locomotionPhase*duration;
                 associations.push_back({&animation,time,layerWeight,false,&tracks->second});
+                const uint32_t group=uint32_t(index==0?locomotionGroup:directionGroups[direction]);
+                const auto* association=groups.find(group,movementIds[index]);
+                nativeRootFlags.push_back(association?association->flags:uint16_t(0));
             }
         }
     }
@@ -2289,10 +2364,11 @@ bool StorylandPlayTestAnimation::sampleTree(const StorylandModelFile& model,
     StorylandPedAimPose aim;
     aim.state=&state.weaponAimIk;aim.transition=&state.poseTransition;aim.yaw=state.weaponAimYaw;aim.pitch=state.weaponAimPitch;
     aim.seconds=delta;aim.arm=weaponUsesArmAim;aim.modelForwardAngle=storylandPedModelForwardAngle(model);
-    aim.aiming=state.weaponAiming&&state.weaponAimDirectionValid&&!state.weaponReloading;
-    aim.weight=!state.weaponReloading?state.weaponAimBlend:0;
+    aim.aiming=state.weaponAiming&&state.weaponAimDirectionValid&&(!state.weaponReloading||reloadUsesAimHold);
+    aim.weight=(!state.weaponReloading||reloadUsesAimHold)?state.weaponAimBlend:0;
     return storylandSampleNativeWeaponAssociations(model,associations,aim,
-        sourcePoints,points,bones,error,&state.boneFrames);
+        sourcePoints,points,bones,error,&state.boneFrames,
+        groups.vcsLayout&&model.hasNativePspSkinPalette()?&nativeRootFlags:nullptr);
 }
 
 StorylandPlayTestMovement storylandMovePlayTestPlayer(float x,float y,float heading,float cameraYaw,
@@ -2419,7 +2495,13 @@ std::string populationTextureName(std::string name) {
     const auto slash=name.find_last_of("/\\");
     if(slash!=std::string::npos) name.erase(0,slash+1);
     const auto dot=name.find_last_of('.');
-    if(dot!=std::string::npos) name.resize(dot);
+    if (dot != std::string::npos) {
+        const auto extension=name.substr(dot);
+        if (extension==".mdl" || extension==".dff" || extension==".xtx" ||
+            extension==".chk" || extension==".txd" || extension==".png" ||
+            extension==".bmp" || extension==".tga" || extension==".dds" ||
+            extension==".jpg" || extension==".jpeg") name.resize(dot);
+    }
     return name;
 }
 uint64_t populationGeometryIdentity(const StorylandModelFile& model) {
@@ -2443,13 +2525,23 @@ static void storylandLoadPlayTestAssetTextures(const StorylandDtzArchive& archiv
     const auto& entries=archive.dirEntries();
     constexpr uint64_t maximumTextureArchiveBytes=16u*1024u*1024u;
     std::map<std::string,std::vector<size_t>> required;
+    std::map<std::string,std::vector<size_t>> optionalNormalMaps;
     std::map<std::string,std::vector<size_t>> modelStems;
     for(size_t index=0;index<candidates.size();++index) {
         modelStems[populationTextureName(candidates[index].name)].push_back(index);
         const auto& model=candidates[index].model;
         for(size_t material=0;material<model.previewMaterialTextureNames().size();++material) {
             const auto name=storylandMaterialTextureName(model,material);
-            if(!name.empty()&&name.front()!='<') required[populationTextureName(name)].push_back(index);
+            if(!name.empty()&&name.front()!='<') {
+                const auto normalized = populationTextureName(name);
+                required[normalized].push_back(index);
+                if ((model.modelKind() == StorylandModelKind::PedModel ||
+                     model.modelKind() == StorylandModelKind::CutsceneModel) &&
+                    !normalized.empty() && !storylandIsActorNormalTexture(normalized)) {
+                    optionalNormalMaps[normalized + "_n"].push_back(index);
+                    optionalNormalMaps[normalized + "_micro_n"].push_back(index);
+                }
+            }
         }
         for(const auto& name:candidates[index].model.previewMaterialEnvironmentNames())
             if(!name.empty()) required[populationTextureName(name)].push_back(index);
@@ -2473,6 +2565,8 @@ static void storylandLoadPlayTestAssetTextures(const StorylandDtzArchive& archiv
         if(companion!=modelStems.end())recipients.insert(companion->second.begin(),companion->second.end());
         const auto named=required.find(name);
         if(named!=required.end())recipients.insert(named->second.begin(),named->second.end());
+        const auto normal=optionalNormalMaps.find(name);
+        if(normal!=optionalNormalMaps.end())recipients.insert(normal->second.begin(),normal->second.end());
         for(const size_t assetIndex:recipients) {
             auto& asset=candidates[assetIndex];
             const bool owner=companion!=modelStems.end()&&
@@ -2533,7 +2627,7 @@ static void storylandLoadPlayTestAssetTextures(const StorylandDtzArchive& archiv
             const auto& source=textures.textures()[raster];
             const std::string name=populationTextureName(source.name);
             const auto found=required.find(name);
-            if(found==required.end()&&fileModels==modelStems.end()) continue;
+            if(found==required.end()&&optionalNormalMaps.count(name)==0&&fileModels==modelStems.end()) continue;
             if(source.width<=0||source.height<=0||source.width>2048||source.height>2048||
                 uint64_t(source.width)*uint64_t(source.height)*4u>16u*1024u*1024u)continue;
             RgbaImage image;
@@ -2558,6 +2652,7 @@ static void storylandLoadPlayTestAssetTextures(const StorylandDtzArchive& archiv
         if(rows&&count&&count<=4096&&uint64_t(rows)+uint64_t(count)*28<=dtz.size()) {
             std::set<std::string> wantedNames;
             for(const auto& item:required)wantedNames.insert(item.first);
+            for(const auto& item:optionalNormalMaps)wantedNames.insert(item.first);
             unsigned dictionariesDecoded=0;
             for(uint32_t index=0;index<count&&dictionariesDecoded<512;++index) {
                 const size_t row=size_t(rows)+size_t(index)*28;
@@ -2579,11 +2674,29 @@ static void storylandLoadPlayTestAssetTextures(const StorylandDtzArchive& archiv
                     dtz,dictionary,archive.gameVariant()==StorylandDtzGameVariant::Vcs,
                     filter,matchingModel?24u*1024u*1024u:16u*1024u*1024u)) {
                     if(required.count(populationTextureName(native.name))||
+                       optionalNormalMaps.count(populationTextureName(native.name))||
                        modelStems.count(populationTextureName(dictionaryName)))
                         assignRaster(dictionaryName,native.name,native.image);
                 }
             }
         }
+    }
+    for(auto& asset:candidates) {
+        if(asset.model.modelKind()!=StorylandModelKind::PedModel)continue;
+        std::set<std::string> clothingTextures;
+        if(archive.gameVariant()==StorylandDtzGameVariant::Vcs) {
+            const auto colors=asset.model.previewMaterialColors();
+            for(size_t material=0;material<colors.size();++material) {
+                if(storylandNativeClothingSlot(colors[material])<0)continue;
+                const auto name=populationTextureName(storylandMaterialTextureName(asset.model,material));
+                // WMYLG assigns one palette slot to the bare head, arms/legs and
+                // hand base as well as other materials. Only these are exposed skin.
+                if(asset.pedStats.modelId==72&&populationTextureName(asset.name)=="wmylg"&&
+                    (name=="wmylg_head"||name=="wmylg_limbs"||name=="white_hand_base_32"))continue;
+                clothingTextures.insert(name);
+            }
+        }
+        storylandPreparePedSkinTextures(asset.textureNames,asset.images,asset.halloweenSkinTextures,clothingTextures);
     }
 }
 
@@ -2720,6 +2833,8 @@ bool storylandLoadPlayTestPopulation(const StorylandDtzArchive& archive,
         if(vehicle) {
             asset.vehicleDefinition=storylandDecodeVehicleDefinition(archive.unpackedBytes(),entry.streamingIndex,
                 archive.gameVariant()==StorylandDtzGameVariant::Vcs);
+            asset.vehicleDefinition.pspCollision=archive.isPsp();
+            asset.vehicleDefinition.extraComponentCount=int8_t(storylandNativeVehicleExtraCount(asset.model.rawBytes()));
             asset.vehicleDefinition.previewRoot=asset.model.vehiclePreviewRootMatrix();
             asset.vehicleDefinition.materialPaintSlots=asset.model.vehicleMaterialPaintSlots(
                 archive.gameVariant()==StorylandDtzGameVariant::Vcs);
@@ -2765,6 +2880,25 @@ bool storylandLoadPlayTestPopulation(const StorylandDtzArchive& archive,
         return false;
     }
     if (!storylandLoadSharedVehicleWheels(archive,vehicles,error)) return false;
+    // Keep the two flyover models available to the native vehicle renderer.
+    // Missing or unsupported optional aircraft must not prevent the game
+    // from starting.
+    if (archive.gameVariant()==StorylandDtzGameVariant::Vcs) {
+        for (const auto* name : {"maverick", "polmav"}) {
+            uint32_t modelId=UINT32_MAX;
+            if (!archive.findModelIdByName(name,modelId) ||
+                std::any_of(vehicles.begin(),vehicles.end(),[&](const auto& asset) {
+                    return asset.vehicleDefinition.modelId==modelId;
+                })) continue;
+            StorylandPlayTestAsset aircraft;
+            std::string detail;
+            if (storylandLoadPlayTestVehicle(archive,modelId,aircraft,detail) &&
+                aircraft.vehicleDefinition.domain==StorylandVehicleDomain::Air &&
+                aircraft.vehicleDefinition.nativeType==4 &&
+                aircraft.vehicleDefinition.hasNativeFlyingHandling && aircraft.vehicleDefinition.collision)
+                vehicles.push_back(std::move(aircraft));
+        }
+    }
     error.clear();return true;
 }
 
@@ -2782,6 +2916,163 @@ bool setupVcsJetSkiChassis(StorylandVehicleDefinition& definition,
 }
 }
 
+bool storylandLoadHalloweenPumpkin(const StorylandDtzArchive& archive, StorylandHalloweenPumpkin& pumpkin,
+    std::string& error, const std::filesystem::path& directory) {
+    uint32_t id;
+    size_t index;
+    std::string name;
+    std::vector<uint8_t> bytes;
+    StorylandModelFile hydrant;
+    if (!archive.findModelIdByName("fire_hydrant", id)) {
+        error = "The retail fire_hydrant model is unavailable.";
+        return false;
+    }
+    const bool streamed = archive.findModelDirEntryByModelId(id, index, name) &&
+        archive.extractDirEntryBytes(index, bytes, error) &&
+        hydrant.loadFromMemory(bytes, std::filesystem::path(name).wstring(), error);
+    if (!streamed && !hydrant.loadNativeSimpleModel(archive.unpackedBytes(), id, error,
+        archive.gameVariant() == StorylandDtzGameVariant::Vcs)) return false;
+    if (!hydrant.selectSimpleModelAtomic(0, error)) return false;
+    StorylandHalloweenPumpkin replacement;
+    replacement.hydrantModel = int32_t(id);
+    const std::array<const char*,3> boxNames{{"cardboardbox","cardboardbox2","cardboardbox4"}};
+    for (size_t box=0;box<boxNames.size();++box) {
+        uint32_t boxId=0;
+        if (archive.findModelIdByName(boxNames[box],boxId) && boxId<=uint32_t(INT32_MAX))
+            replacement.boxModels[box]=int32_t(boxId);
+    }
+    replacement.sourceRevision = archive.contentRevision();
+    auto& asset = replacement.asset;
+    asset.name = "pump.mdl";
+    if (!storylandReadHalloweenAsset("pump.mdl", bytes, error, directory) ||
+        !asset.model.loadFromMemory(bytes, L"pump.mdl", error) ||
+        !asset.model.selectSimpleModelAtomic(0, error)) return false;
+    LeedsTextureArchive textures;
+    if (!storylandReadHalloweenAsset("pump.xtx", bytes, error, directory) ||
+        !textures.loadFromMemory(bytes, LeedsPlatform::Auto, error, L"pump.xtx")) return false;
+    const auto& materials = asset.model.previewMaterialTextureNames();
+    if (materials.size() != 1 || materials.front().empty()) {
+        error = "The pumpkin mesh has no single base-color material.";
+        return false;
+    }
+    RgbaImage base, emission;
+    for (size_t texture = 0; texture < textures.textures().size(); ++texture) {
+        const auto stem = std::filesystem::path(textures.textures()[texture].name).stem().string();
+        const auto key = clipLower(stem);
+        if (key == materials.front() && !textures.decodeTexture(texture, base, error)) return false;
+        if (key == "pumpkin_matsg_emissive" && !textures.decodeTexture(texture, emission, error)) return false;
+    }
+    if (base.width <= 0 || base.height <= 0 || base.width != emission.width || base.height != emission.height ||
+        base.rgba.size() != size_t(base.width) * size_t(base.height) * 4 || base.rgba.size() != emission.rgba.size()) {
+        error = "The pumpkin base-color and emissive rasters must have matching dimensions.";
+        return false;
+    }
+    // Keep the body shared. Reduced face charts bound the memory cost of the
+    // extra colors needed when several pumpkins are close together.
+    const int chartX = base.width * 3 / 4, chartY = base.height / 2;
+    if (base.width % 4 || base.height % 2 ||
+        !asset.model.splitPreviewTextureChart(0.75f,0.5f,0.25f,0.5f,"pumpkin_face")) {
+        error = "The supplied pumpkin does not contain a separate face chart.";
+        return false;
+    }
+    std::array<RgbaImage,StorylandPumpkinPaletteCount> faces;
+    for (size_t choice = 0; choice < faces.size(); ++choice) {
+        auto& face = faces[choice];
+        const int sourceWidth=base.width-chartX,sourceHeight=base.height-chartY;
+        const int divisor=sourceWidth>=2 && sourceHeight>=2 ? 2 : 1;
+        face.width = (sourceWidth+divisor-1)/divisor;
+        face.height = (sourceHeight+divisor-1)/divisor;
+        face.rgba.resize(size_t(face.width) * face.height * 4);
+        if (!base.ps2Alpha.empty()) face.ps2Alpha.resize(size_t(face.width) * face.height);
+        face.ps2FiveBitColor = base.ps2FiveBitColor;
+        for (int y = 0; y < face.height; ++y) {
+            for (int x = 0; x < face.width; ++x) {
+                const size_t target = size_t(y) * face.width + x;
+                std::array<unsigned,4> sum{};
+                unsigned alphaSum=0,samples=0;
+                for(int dy=0;dy<divisor;++dy)for(int dx=0;dx<divisor;++dx) {
+                    const int sourceX=x*divisor+dx,sourceY=y*divisor+dy;
+                    if(sourceX>=sourceWidth||sourceY>=sourceHeight)continue;
+                    const size_t source=size_t(chartY+sourceY)*base.width+chartX+sourceX;
+                    const auto rgba=storylandPumpkinFacePixel(&base.rgba[source*4],
+                        &emission.rgba[source*4],StorylandPumpkinPalette(choice));
+                    for(size_t channel=0;channel<sum.size();++channel)sum[channel]+=rgba[channel];
+                    if(!base.ps2Alpha.empty())alphaSum+=base.ps2Alpha[source];
+                    ++samples;
+                }
+                for(size_t channel=0;channel<sum.size();++channel)
+                    face.rgba[target*4+channel]=uint8_t((sum[channel]+samples/2)/samples);
+                if(!face.ps2Alpha.empty())face.ps2Alpha[target]=uint8_t((alphaSum+samples/2)/samples);
+            }
+        }
+    }
+    for (size_t pixel = 0; pixel < base.rgba.size(); pixel += 4) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+            const size_t offset = pixel + channel;
+            base.rgba[offset] = uint8_t(std::min(255, int(base.rgba[offset]) + int(emission.rgba[offset])));
+        }
+    }
+    base.mipLevels.clear();
+    asset.images.push_back(std::move(base));
+    for (auto& face : faces) asset.images.push_back(std::move(face));
+    asset.textureNames = materials;
+    asset.materialColors = asset.model.previewMaterialColors();
+
+    const auto retail = storylandMeshBounds(hydrant.previewPoints());
+    const auto source = storylandMeshBounds(asset.model.previewPoints());
+    if (!retail.valid || !source.valid) {
+        error = "The hydrant or pumpkin mesh has no bounds.";
+        return false;
+    }
+    const double size = std::max({source.maximum[0] - source.minimum[0],
+        source.maximum[1] - source.minimum[1], source.maximum[2] - source.minimum[2]});
+    const double height = retail.maximum[2] - retail.minimum[2];
+    if (size <= 0 || height <= 0) {
+        error = "The hydrant or pumpkin mesh has zero size.";
+        return false;
+    }
+    const double scale = height / size;
+    std::array<double,3> offset;
+    for (size_t axis = 0; axis < 2; ++axis)
+        offset[axis] = ((retail.maximum[axis] + retail.minimum[axis]) -
+            scale * (source.maximum[axis] + source.minimum[axis])) * 0.5;
+    offset[2] = retail.minimum[2] - scale * source.minimum[2];
+    replacement.points = asset.model.previewPoints();
+    for (auto& point : replacement.points) {
+        point.x = float(point.x * scale + offset[0]);
+        point.y = float(point.y * scale + offset[1]);
+        point.z = float(point.z * scale + offset[2]);
+    }
+    // Project the emissive centroid outward along the face normal to the visible
+    // surface of pump.mdl (triangle 35). The centroid itself lies inside the rind.
+    constexpr std::array<double,3> faceFraction{0.397475, 0.047282, 0.324900};
+    for (size_t axis = 0; axis < 3; ++axis) {
+        const double local = source.minimum[axis] +
+            (source.maximum[axis] - source.minimum[axis]) * faceFraction[axis];
+        replacement.pinkFaceCenter[axis] = float(local * scale + offset[axis]);
+    }
+    const auto& instances = archive.nativeWorld().instances;
+    for (size_t i = 0; i < instances.size(); ++i)
+        if (replacement.replaces(int32_t(instances[i].modelId)) ||
+            replacement.replaces(int32_t(instances[i].originalModelId)))
+            replacement.nativeHydrants.push_back(i);
+    replacement.nativePalettes.assign(instances.size(), uint8_t(255));
+    std::vector<StorylandPumpkinColorPoint> pumpkinPoints;
+    std::vector<StorylandPumpkinPalette> pumpkinColors;
+    for(size_t index:replacement.nativeHydrants) {
+        const auto& origin=instances[index].originalMatrix;
+        StorylandPumpkinColorPoint point{origin[12],origin[13],origin[14],
+            storylandPumpkinPlacementPalette(origin[12],origin[13],origin[14])};
+        const auto color=storylandChoosePumpkinColor(point,pumpkinPoints,pumpkinColors);
+        replacement.nativePalettes[index]=uint8_t(color);
+        pumpkinPoints.push_back(point);
+        pumpkinColors.push_back(color);
+    }
+    pumpkin = std::move(replacement);
+    error.clear();
+    return true;
+}
+
 bool storylandLoadPlayTestVehicle(const StorylandDtzArchive& archive,uint32_t modelId,
     StorylandPlayTestAsset& asset,std::string& error) {
     size_t index=0;std::string name;
@@ -2792,6 +3083,7 @@ bool storylandLoadPlayTestVehicle(const StorylandDtzArchive& archive,uint32_t mo
     if(!archive.extractDirEntryBytes(index,bytes,error))return false;
     const bool vcs=archive.gameVariant()==StorylandDtzGameVariant::Vcs;
     candidate.vehicleDefinition=storylandDecodeVehicleDefinition(archive.unpackedBytes(),modelId,vcs);
+            candidate.vehicleDefinition.pspCollision=archive.isPsp();
     // Native boat model-info selects the full vehicle clump, independent of
     // frame-name hints or whichever atomic happens to occur first in the file.
     const bool nativeBoat=candidate.vehicleDefinition.domain==StorylandVehicleDomain::Water&&
@@ -2805,6 +3097,7 @@ bool storylandLoadPlayTestVehicle(const StorylandDtzArchive& archive,uint32_t mo
         error="Requested model is not a decoded vehicle.";return false;
     }
     candidate.name=name;
+    candidate.vehicleDefinition.extraComponentCount=int8_t(storylandNativeVehicleExtraCount(candidate.model.rawBytes()));
     candidate.vehicleDefinition.previewRoot=candidate.model.vehiclePreviewRootMatrix();
     candidate.vehicleDefinition.materialPaintSlots=candidate.model.vehicleMaterialPaintSlots(
         archive.gameVariant()==StorylandDtzGameVariant::Vcs);
@@ -2831,7 +3124,7 @@ std::wstring retailLower(std::wstring value) {
 bool retailAssetFolder(const std::filesystem::path& path) {
     static const std::set<std::wstring> names={
         L"audio",L"chk",L"configs",L"frontend",L"icons",L"mall",L"mc0",L"mc1",L"modules",
-        L"movies",L"ps2",L"psp",L"splash",L"scripts",L"data",L"models",
+        L"movies",L"ps2",L"psp",L"psphr",L"txd",L"splash",L"scripts",L"data",L"models",
         L"usrdir",L"psp_game",L"rundata",L"beach",L"mainla",L"game",L"music",L"sfx",
         L"radio",L"speech",L"streams",L"effects",L"anim",L"animations",
         L"text",L"textures",L"cutscene",L"cutscenes",L"lvz",L"img",
@@ -2935,7 +3228,7 @@ bool storylandFindRequiredPlayTestScm(const std::wstring& dtzPath,const std::wst
         }
     }
     error=std::string(vcs?"VCS":"LCS")+
-        " Play Test requires its own retail MAIN.SCM (LCS: DATA; VCS: RUNDATA or SCRIPTS).";
+        " Test mode needs the MAIN.SCM file for this game (LCS: DATA; VCS: RUNDATA or SCRIPTS).";
     if(!firstRejected.empty())error+=" Rejected candidate: "+firstRejected;
     return false;
 }
@@ -3142,6 +3435,16 @@ bool storylandLoadPlayTestWeapons(const StorylandDtzArchive& archive,
         }
         definitions.push_back(std::move(definition));
     }
+    if(vcsLayout)for(auto& weapon:definitions)if(weapon.fireType==0) {
+        for(uint32_t sequence=1;sequence<=3;++sequence)
+            weapon.nativeFightMoves[sequence-1]=storylandVcsFightMove(bytes,weapon.nativeId,sequence,false);
+        weapon.nativeRunningFightMove=storylandVcsFightMove(bytes,weapon.nativeId,1,true);
+        if(weapon.nativeId==0) {
+            weapon.nativePairedMoves.resize(104);
+            for(uint32_t entry=36;entry<weapon.nativePairedMoves.size();++entry)
+                weapon.nativePairedMoves[entry]=storylandVcsFightMoveEntry(bytes,0,entry);
+        }
+    }
     size_t missileEntry=0;
     bool missileFound=archive.findDirEntryByStemAndExtension(L"missile",{L".mdl",L".dff"},missileEntry);
     if(!missileFound)missileFound=archive.findDirEntryByStemAndExtension(L"rocket",{L".mdl",L".dff"},missileEntry);
@@ -3260,6 +3563,83 @@ bool storylandLoadPlayTestModels(const StorylandDtzArchive& archive,const std::v
     assets=std::move(candidates);error.clear();return true;
 }
 
+bool storylandLoadAmbientPlaneAssets(const StorylandDtzArchive& archive,
+    std::vector<StorylandPlayTestAsset>& assets, std::string& error) {
+    assets.clear();
+    const bool vcs = archive.gameVariant() == StorylandDtzGameVariant::Vcs;
+    const std::vector<const char*> names = vcs ?
+        std::vector<const char*>{"skimmer", "biplane"} : std::vector<const char*>{"learjet_flying"};
+    std::string failure;
+    for (const auto* name : names) {
+        uint32_t modelId = UINT32_MAX;
+        if (!archive.findModelIdByName(name, modelId)) continue;
+        StorylandPlayTestAsset asset;
+        size_t entry = 0;
+        std::string entryName, detail;
+        std::vector<uint8_t> bytes;
+        asset.vehicleDefinition = storylandDecodeVehicleDefinition(archive.unpackedBytes(), modelId, vcs);
+        bool decoded = false;
+        if (archive.findModelDirEntryByModelId(modelId, entry, entryName) &&
+            archive.dirEntries()[entry].byteLength <= 8u * 1024u * 1024u &&
+            archive.extractDirEntryBytes(entry, bytes, detail)) {
+            const auto displayName = std::wstring(entryName.begin(), entryName.end());
+            const bool nativeVehicle = asset.vehicleDefinition.domain != StorylandVehicleDomain::Unknown &&
+                bytes.size() >= 4 && bytes[0] == 'l' && bytes[1] == 'd' && bytes[2] == 'm' && bytes[3] == 0;
+            decoded = nativeVehicle ? asset.model.loadNativeVehicleFromMemory(bytes, displayName, detail) :
+                asset.model.loadFromMemory(bytes, displayName, detail);
+        }
+        const bool streamed = decoded;
+        if (!decoded) decoded = asset.model.loadNativeSimpleModel(archive.unpackedBytes(), modelId, detail, vcs);
+        if (!decoded) { failure = std::string(name) + ": " + detail; continue; }
+        const auto kind = asset.model.modelKind();
+        if (kind == StorylandModelKind::SimpleModel) {
+            if (streamed && !asset.model.selectSimpleModelAtomic(0, detail)) {
+                failure = std::string(name) + ": " + detail;
+                continue;
+            }
+        } else if (kind != StorylandModelKind::VehicleModel) continue;
+        asset.name = std::string(name) + ".mdl";
+        asset.vehicleDefinition.modelId = modelId;
+        asset.vehicleDefinition.vcsModelLayout = vcs;
+        asset.vehicleDefinition.pspCollision = archive.isPsp();
+        asset.vehicleDefinition.extraComponentCount=int8_t(storylandNativeVehicleExtraCount(asset.model.rawBytes()));
+        asset.vehicleDefinition.previewRoot = asset.model.vehiclePreviewRootMatrix();
+        asset.vehicleDefinition.materialPaintSlots = asset.model.vehicleMaterialPaintSlots(vcs);
+        asset.vehicleDefinition.domain = StorylandVehicleDomain::Air;
+        asset.vehicleDomain = StorylandVehicleDomain::Air;
+        asset.materialColors = asset.model.previewMaterialColors();
+        asset.geometryIdentity = populationGeometryIdentity(asset.model);
+        StorylandAmbientPlanes::Model planeModel;
+        if (!storylandAmbientPlaneModel(asset, planeModel)) {
+            failure = std::string(name) + " has no usable small aircraft geometry.";
+            continue;
+        }
+        std::vector<StorylandPlayTestAsset> textured;
+        textured.push_back(std::move(asset));
+        storylandLoadPlayTestAssetTextures(archive, textured, detail);
+        auto& candidate = textured.front();
+        bool completeTextures = !candidate.images.empty();
+        for (const auto& material : candidate.model.previewMaterialTextureNames()) {
+            if (material.empty() || material.front() == '<') continue;
+            const auto texture = populationTextureName(material);
+            if (std::find(candidate.textureNames.begin(), candidate.textureNames.end(), texture) ==
+                candidate.textureNames.end()) completeTextures = false;
+        }
+        if (!completeTextures) {
+            failure = std::string(name) + " is missing its native aircraft textures.";
+            continue;
+        }
+        assets.push_back(std::move(candidate));
+    }
+    if (assets.empty()) {
+        error = "Ambient planes: " + (failure.empty() ?
+            std::string("no supported small aircraft is available in this game archive.") : failure);
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 bool storylandSetZombiePedestrians(StorylandPlayTestRuntime& runtime,
     const StorylandDtzArchive& archive,std::vector<StorylandPlayTestAsset>& assets,
     StorylandPlayTestAnimation& animation,bool enabled,std::string& error) {
@@ -3277,7 +3657,7 @@ bool storylandSetZombiePedestrians(StorylandPlayTestRuntime& runtime,
         if(runtime.weapons[index].nativeId==0) {unarmed=index;break;}
     if(unarmed==SIZE_MAX||runtime.pedestrianModelStats.size()!=assets.size()||
         runtime.pedestrianModelRoles.size()!=assets.size()) {
-        error="Start Play Game or Play Test before enabling Zombie Pedestrians.";
+        error="Choose Play > Game or Play > Test before enabling Zombie Pedestrians.";
         return false;
     }
     size_t model=SIZE_MAX;

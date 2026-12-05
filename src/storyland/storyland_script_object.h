@@ -1,9 +1,13 @@
 #pragma once
+#include "src/storyland/storyland_melee_data.h"
 #include "src/storyland/storyland_script_corona.h"
 #include "src/leeds/leeds_native_world.h"
 #include "src/storyland/storyland_mission_vm.h"
-#include "src/re/reVCS/world/storyland_vcs_object_water.h"
-#include "src/re/reVCS/world/storyland_vcs_object_rotation.h"
+#include "src/storyland/storyland_native_body.h"
+#include "src/storyland/storyland_pumpkin_palette.h"
+#include "src/storyland/storyland_vehicle_contact.h"
+#include "src/re/reVCS/world/ObjectWater.h"
+#include "src/re/reVCS/world/ObjectRotation.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,10 +23,34 @@ inline std::array<float,16> storylandScriptObjectMatrix(float x,float y,float z,
     return {cz*cy-sz*sx*sy,cz*sx*sy+sz*cy,-cx*sy,0,
         -sz*cx,cz*cx,sx,0,sz*sx*cy+cz*sy,sz*sy-cz*sx*cy,cx*cy,0,x,y,z,1};
 }
+#include "src/storyland/storyland_script_dynamic_pairs.h"
 struct StorylandScriptObjectBox {
     StorylandNativePoint minimum,maximum,position;
     float heading=0,rotationX=0,rotationY=0;
 };
+
+inline bool storylandScriptObjectBoxFromFrame(const StorylandNativePoint& minimum,
+    const StorylandNativePoint& maximum,const std::array<float,16>& matrix,StorylandScriptObjectBox& box) {
+    if(!std::all_of(matrix.begin(),matrix.end(),[](float value){return std::isfinite(value);}))return false;
+    const float pitch=std::asin(std::clamp(matrix[6],-1.0f,1.0f));
+    const bool regular=std::fabs(std::cos(pitch))>1e-5f;
+    constexpr float degrees=57.295779513f;
+    box.minimum=minimum;box.maximum=maximum;
+    box.position={matrix[12],matrix[13],matrix[14]};
+    box.rotationX=pitch*degrees;
+    box.rotationY=regular?std::atan2(-matrix[2],matrix[10])*degrees:0.0f;
+    box.heading=(regular?std::atan2(-matrix[4],matrix[5]):std::atan2(matrix[1],matrix[0]))*degrees;
+    return std::isfinite(box.rotationX)&&std::isfinite(box.rotationY)&&std::isfinite(box.heading);
+}
+
+inline bool storylandIgnoreSeparatingImpactVehicle(StorylandMissionEnvironment::Object& object,
+    int32_t slot,uint64_t identity,bool overlapping) {
+    if(object.nativeImpactVehicleSlot!=slot)return false;
+    if(identity&&object.nativeImpactVehicleIdentity==identity&&overlapping)return true;
+    object.nativeImpactVehicleSlot=-1;
+    object.nativeImpactVehicleIdentity=0;
+    return false;
+}
 
 // Kinematic script props (including the MAIN.SCM gates) use the same authored
 // matrix for collision and drawing. Read live state so sliding, deletion,
@@ -73,6 +101,76 @@ inline bool storylandScriptBoxesOverlap(const StorylandScriptObjectBox& first,
     return true;
 }
 
+inline bool storylandScriptBoxesSeparating(const StorylandScriptObjectBox& from,
+    const StorylandScriptObjectBox& to,const StorylandScriptObjectBox& obstacle) {
+    if(!storylandScriptBoxesOverlap(from,obstacle))return false;
+    using Vector=std::array<float,3>;
+    const auto basis=[](const StorylandScriptObjectBox& box) {
+        const auto matrix=storylandScriptObjectMatrix(0,0,0,box.rotationX,box.rotationY,box.heading);
+        return std::array<Vector,3>{{{matrix[0],matrix[1],matrix[2]},
+            {matrix[4],matrix[5],matrix[6]},{matrix[8],matrix[9],matrix[10]}}};
+    };
+    const auto a=basis(from),b=basis(obstacle),end=basis(to);
+    const auto center=[](const StorylandScriptObjectBox& box,const std::array<Vector,3>& axes) {
+        const Vector local{(box.minimum.x+box.maximum.x)*.5f,(box.minimum.y+box.maximum.y)*.5f,
+            (box.minimum.z+box.maximum.z)*.5f};
+        Vector result{box.position.x,box.position.y,box.position.z};
+        for(size_t axis=0;axis<3;++axis)for(size_t cell=0;cell<3;++cell)
+            result[cell]+=axes[axis][cell]*local[axis];
+        return result;
+    };
+    const auto first=center(from,a),second=center(obstacle,b);
+    const Vector translation{to.position.x-from.position.x,to.position.y-from.position.y,
+        to.position.z-from.position.z};
+    const Vector extentA{(from.maximum.x-from.minimum.x)*.5f,(from.maximum.y-from.minimum.y)*.5f,
+        (from.maximum.z-from.minimum.z)*.5f};
+    const Vector extentB{(obstacle.maximum.x-obstacle.minimum.x)*.5f,
+        (obstacle.maximum.y-obstacle.minimum.y)*.5f,(obstacle.maximum.z-obstacle.minimum.z)*.5f};
+    const auto dot=[](const Vector& left,const Vector& right) {
+        return left[0]*right[0]+left[1]*right[1]+left[2]*right[2];
+    };
+    float trace=0;
+    for(size_t index=0;index<3;++index)trace+=dot(a[index],end[index]);
+    if(!std::isfinite(trace))return false;
+    const float angle=from.heading==to.heading&&from.rotationX==to.rotationX&&from.rotationY==to.rotationY?
+        0.0f:std::acos(std::clamp((trace-1.0f)*.5f,-1.0f,1.0f));
+    const float radius=std::hypot(std::max(std::fabs(from.minimum.x),std::fabs(from.maximum.x)),
+        std::max(std::fabs(from.minimum.y),std::fabs(from.maximum.y)),
+        std::max(std::fabs(from.minimum.z),std::fabs(from.maximum.z)));
+    const float angularTravel=angle*radius;
+    if(!std::isfinite(angularTravel)||angle>=3.1415f)return false;
+    float previousGap=-std::numeric_limits<float>::infinity();
+    std::array<std::array<float,2>,15> separatingAxes{};
+    size_t separatingAxisCount=0;
+    const auto measure=[&](const Vector& axis) {
+        const float length=std::sqrt(dot(axis,axis));
+        if(!std::isfinite(length)||length<1e-6f)return;
+        const float separation=dot(Vector{first[0]-second[0],first[1]-second[1],first[2]-second[2]},axis);
+        float radius=0;
+        for(size_t index=0;index<3;++index)
+            radius+=extentA[index]*std::fabs(dot(a[index],axis))+extentB[index]*std::fabs(dot(b[index],axis));
+        const float gap=(std::fabs(separation)-radius)/length;
+        previousGap=std::max(previousGap,gap);
+        const float shift=dot(translation,axis);
+        // A candidate on the other side of the obstacle may end up with less
+        // penetration after first moving deeper through it. Only accept an
+        // axis on which this entire translation moves away from the centre.
+        if(separation*shift>=0&&std::fabs(shift)/length>angularTravel+1e-5f&&
+            separatingAxisCount<separatingAxes.size())
+            separatingAxes[separatingAxisCount++]={gap,
+                (std::fabs(separation+shift)-radius)/length-angularTravel};
+    };
+    for(const auto& axis:a)measure(axis);
+    for(const auto& axis:b)measure(axis);
+    for(const auto& x:a)for(const auto& y:b)
+        measure({x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]});
+    if(!std::isfinite(previousGap))return false;
+    for(size_t index=0;index<separatingAxisCount;++index)
+        if(separatingAxes[index][0]>=previousGap-1e-5f&&
+            separatingAxes[index][1]>previousGap+1e-5f)return true;
+    return false;
+}
+
 inline bool storylandReadObjectProperties(const std::vector<uint8_t>& bytes,int32_t model,
     StorylandMissionEnvironment::Object::DamageState& result,bool vcs=true) {
     const auto word=[&](size_t offset) {
@@ -99,6 +197,78 @@ inline bool storylandReadObjectProperties(const std::vector<uint8_t>& bytes,int3
     candidate.disableMoveForce=candidate.mass>=(vcs?99999.0f:99998.0f);
     candidate.disableTurnForce=candidate.disableMoveForce;candidate.propertiesLoaded=true;
     result=candidate;return true;
+}
+
+// A native dummy becomes a physical object only when its authored object.dat
+// uproot threshold is exceeded. Keep its original matrix and collision model.
+inline StorylandMissionEnvironment::Object* storylandUprootNativeObject(
+    StorylandMissionEnvironment& environment,const StorylandNativeWorld& world,
+    uint32_t instanceIndex,float nativeImpulse,int32_t impactVehicleSlot,bool halloweenPumpkins=false) {
+    if(instanceIndex>=world.instances.size()||!std::isfinite(nativeImpulse)||nativeImpulse<=0||
+        !environment.nativeObjectProperties||environment.objects.size()>=4096||
+        environment.nextObjectHandle<=0||environment.nextObjectHandle==INT32_MAX)return nullptr;
+    const auto& instance=world.instances[instanceIndex];
+    if(instance.poolHeader!=0x2c||!instance.nativeUsesCollision||
+        world.collisionModels.find(instance.modelId)==world.collisionModels.end())return nullptr;
+    // Native breakable panes use the glass system, not rigid-body uprooting.
+    if(environment.nativeObjectBreakableGlass&&
+        environment.nativeObjectBreakableGlass(int32_t(instance.modelId)))return nullptr;
+    const uint64_t key=(uint64_t(instance.poolHeader)<<32)|instance.poolIndex;
+    if(environment.lcsExtendedWorld.deletedNativeObjects.count(key)||
+        environment.invisibleNativeObjects.count(key))return nullptr;
+    StorylandMissionEnvironment::Object object;
+    if(!environment.nativeObjectProperties(int32_t(instance.modelId),object.damage)||
+        !object.damage.propertiesLoaded||object.damage.disableMoveForce||
+        (world.paths.vcs&&object.damage.uprootLimit<=0)||
+        !(nativeImpulse>object.damage.uprootLimit))return nullptr;
+    const auto& m=instance.matrix;
+    for(float value:m)if(!std::isfinite(value))return nullptr;
+    // Script object transforms are rigid; don't silently discard scale or shear.
+    for(int column=0;column<3;++column)for(int other=column;other<3;++other) {
+        float dot=0;for(int axis=0;axis<3;++axis)dot+=m[column*4+axis]*m[other*4+axis];
+        if(std::fabs(dot-(column==other?1.0f:0.0f))>0.001f)return nullptr;
+    }
+    const float pitch=std::asin(std::clamp(m[6],-1.0f,1.0f));
+    const bool regular=std::fabs(std::cos(pitch))>1e-5f;
+    constexpr float degrees=57.295779513f;
+    object.rotationX=pitch*degrees;
+    object.rotationY=regular?std::atan2(-m[2],m[10])*degrees:0;
+    object.heading=(regular?std::atan2(-m[4],m[5]):std::atan2(m[1],m[0]))*degrees;
+    object.x=m[12];object.y=m[13];object.z=m[14];
+    object.handle=environment.nextObjectHandle++;
+    object.model=int32_t(instance.modelId);object.area=environment.area;
+    object.nativeSourceInstance=instanceIndex;
+    object.dynamic=true;object.nativeImpactVehicleSlot=impactVehicleSlot;
+    // Both games switch effect 1 to its damaged model before promotion; LCS
+    // does the same for traffic-light effect 3. Debris is handled separately.
+    if(nativeImpulse>20.0f&&nativeImpulse*object.damage.multiplier>150.0f&&
+        (object.damage.damageEffect==1||(!world.paths.vcs&&object.damage.damageEffect==3)))
+        object.damage.renderDamaged=true;
+    environment.objects.push_back(std::move(object));
+    environment.lcsExtendedWorld.deletedNativeObjects.insert(key);
+    environment.invisibleNativeObjects.insert(key);
+    environment.nativeObjectVisibilityChanged=true;
+    const bool hydrant=environment.modelIdByName&&
+        environment.modelIdByName("fire_hydrant")==int32_t(instance.modelId);
+    const bool pumpkin=halloweenPumpkins&&
+        storylandHalloweenPumpkinModel(environment.modelIdByName,int32_t(instance.modelId));
+    if(hydrant||pumpkin) {
+        const auto addEmitter=[&](uint16_t type,float size) {
+            if(environment.scriptParticleEmitters.size()>=(world.paths.vcs?70u:100u))return;
+            if(environment.scriptEmitterAvailable&&!environment.scriptEmitterAvailable(type))return;
+            StorylandMissionEnvironment::ScriptParticle particle;
+            particle.type=type;particle.position={m[12],m[13],m[14]-.5f};particle.size=size;
+            environment.scriptParticleEmitters.push_back({particle,environment.gameMilliseconds+5000u,true});
+            environment.scriptParticleEmitters.back().removeOnDistance=true;
+        };
+        if(pumpkin) {
+            addEmitter(10,0.65f);
+        } else {
+            addEmitter(5,0);
+            addEmitter(6,0);
+        }
+    }
+    return &environment.objects.back();
 }
 inline bool storylandObjectIsBreakableGlass(const std::vector<uint8_t>& bytes,int32_t model) {
     const auto word=[&](size_t o){uint32_t v=0;if(o<=bytes.size()&&bytes.size()-o>=4)std::memcpy(&v,bytes.data()+o,4);return v;};
@@ -143,12 +313,13 @@ inline int32_t storylandPrepareObjectPoolIndices(StorylandMissionEnvironment& wo
 }
 
 inline bool storylandPrepareScriptObject(StorylandMissionEnvironment& world,
-    StorylandMissionEnvironment::Object& object,bool baseOffset,std::string& error) {
+    StorylandMissionEnvironment::Object& object,bool baseOffset,std::string& error,
+    bool lcsGroundSentinel=false) {
     for(float coordinate:{object.x,object.y,object.z})if(!std::isfinite(coordinate)) {
         error="Object creation requires finite coordinates.";return false;
     }
     storylandHydrateScriptObject(world,object);
-    if(object.z==-100.0f||object.z<=-250.0f) {
+    if(lcsGroundSentinel?object.z<=-100.0f:(object.z==-100.0f||object.z<=-250.0f)) {
         float ground=0;
         if(!world.groundHeightAt||!world.groundHeightAt({object.x,object.y,1000},ground)||!std::isfinite(ground)) {
             error="Object ground sentinel requires the native collision world.";return false;
@@ -364,7 +535,9 @@ inline bool storylandExplosionProfile(int32_t type,StorylandExplosionProfile& re
     result=profiles[type];return true;
 }
 inline bool storylandAddScriptExplosion(StorylandMissionEnvironment& world,int32_t type,
-    const std::array<float,3>& position,std::string& error,StorylandMissionEnvironment::DamageSource source={}) {
+    const std::array<float,3>& position,std::string& error,StorylandMissionEnvironment::DamageSource source={},
+    bool* emitted=nullptr) {
+    if(emitted)*emitted=false;
     StorylandExplosionProfile profile;
     if(!storylandExplosionProfile(type,profile)||
         !std::all_of(position.begin(),position.end(),[](float v){return std::isfinite(v);})) {
@@ -377,8 +550,131 @@ inline bool storylandAddScriptExplosion(StorylandMissionEnvironment& world,int32
     StorylandMissionEnvironment::ScriptExplosion candidate{position,type,world.gameMilliseconds,profile.lifetime,true};
     candidate.source=source;
     if(!world.createScriptExplosion(candidate,error))return false;
+    if(emitted)*emitted=true;
     *slot=candidate;return true;
 }
+inline bool storylandAdvancePhysicalObjectContact(StorylandMissionEnvironment& world,
+    StorylandMissionEnvironment::Object& object,float seconds) {
+    if(!world.objectWorld||!object.collisionEnabled)return false;
+    const auto& nativeWorld=*world.objectWorld;
+    const auto found=nativeWorld.collisionModels.find(uint32_t(object.model));
+    if(found==nativeWorld.collisionModels.end()||found->second.spheres.empty())return false;
+    const auto& model=found->second;
+    float reach=0;
+    for(const auto& sphere:model.spheres)
+        reach=std::max(reach,std::hypot(sphere.center.x,sphere.center.y,sphere.center.z)+sphere.radius);
+    if(!(reach>0&&std::isfinite(reach)))return false;
+    StorylandNativeBody body;
+    body.halfLength=body.halfWidth=reach;body.lower=-reach;body.height=2*reach;
+    body.collision=&model;body.ignoredScriptObject=object.handle;body.physicalObject=true;
+    using namespace StorylandVehicleContact;
+    auto pose=storylandScriptObjectMatrix(object.x,object.y,object.z,
+        object.rotationX,object.rotationY,object.heading);
+    const float speed=std::hypot(object.velocity[0],object.velocity[1],object.velocity[2]);
+    const float spin=std::hypot(object.rotationVelocity[0],object.rotationVelocity[1],object.rotationVelocity[2]);
+    const int steps=std::clamp(int(std::ceil((speed+spin*reach)*seconds/.08f)),1,256);
+    const float dt=seconds/float(steps);
+    const auto clear=[&](const std::array<float,16>& frame,StorylandNativeContact& contact) {
+        body.collisionTransform=frame;
+        body.collisionTransform[12]=body.collisionTransform[13]=body.collisionTransform[14]=0;
+        return storylandNativeBodyClear(nativeWorld,{frame[12],frame[13],frame[14]},body,&contact);
+    };
+    for(int step=0;step<steps;++step) {
+        float remaining=dt;
+        float frictionSpent=0.0f;
+        // A contact can consume only part of a substep. Retest the remaining
+        // movement after applying its impulse, so a prop can slide or roll
+        // along a wall instead of losing the rest of every frame.
+        for(int impact=0;impact<8&&remaining>1e-7f;++impact) {
+            auto candidate=pose;
+            if(!object.damage.disableTurnForce) {
+                const std::array<float,3> angular{object.rotationVelocity[0]/50.0f,
+                    object.rotationVelocity[1]/50.0f,object.rotationVelocity[2]/50.0f};
+                storylandVcsAdvanceObjectFrame(pose,angular,remaining*50.0f,candidate);
+            }
+            for(int axis=0;axis<3;++axis)candidate[12+axis]=pose[12+axis]+object.velocity[axis]*remaining;
+            if(storylandResolveScriptDynamicPair(world,object,candidate))continue;
+            const int entityCollision=world.objectPhysicalCollision?
+                world.objectPhysicalCollision(object.handle,pose,candidate):
+                world.objectSlideCollision?world.objectSlideCollision(object.handle,
+                    {candidate[12],candidate[13],candidate[14]}):0;
+            if(entityCollision>0) {
+                if(object.recordsCollisions)object.collided=true;
+                for(float& value:object.velocity)value*=-std::clamp(object.damage.elasticity,0.0f,1.0f);
+                break;
+            }
+            StorylandNativeContact contact;
+            if(clear(candidate,contact)) {pose=candidate;break;}
+            if(object.recordsCollisions)object.collided=true;
+            if(!contact.valid)break;
+            StorylandNativeContact initial;
+            if(clear(pose,initial)) {
+                float low=0,high=1;
+                auto lastClear=pose;
+                for(int iteration=0;iteration<10;++iteration) {
+                    const float fraction=(low+high)*.5f;
+                    auto sample=pose;
+                    if(!object.damage.disableTurnForce) {
+                        const std::array<float,3> angular{object.rotationVelocity[0]/50.0f,
+                            object.rotationVelocity[1]/50.0f,object.rotationVelocity[2]/50.0f};
+                        storylandVcsAdvanceObjectFrame(pose,angular,remaining*50.0f*fraction,sample);
+                    }
+                    for(int axis=0;axis<3;++axis)sample[12+axis]=pose[12+axis]+object.velocity[axis]*remaining*fraction;
+                    StorylandNativeContact sampleContact;
+                    if(clear(sample,sampleContact)) {low=fraction;lastClear=sample;}
+                    else {high=fraction;if(sampleContact.valid)contact=sampleContact;}
+                }
+                pose=lastClear;
+                remaining*=1.0f-low;
+            } else if(initial.valid) {
+                contact=initial;
+                for(int axis=0;axis<3;++axis) {
+                    const float normal=axis==0?contact.normal.x:axis==1?contact.normal.y:contact.normal.z;
+                    pose[12+axis]+=normal*contact.penetration;
+                }
+            }
+            const Point arm{contact.point.x-pose[12],contact.point.y-pose[13],contact.point.z-pose[14]};
+            const Point normal=unit(contact.normal);
+            Point linear{object.velocity[0],object.velocity[1],object.velocity[2]};
+            Point angular{object.rotationVelocity[0],object.rotationVelocity[1],object.rotationVelocity[2]};
+            const float inverseMass=1.0f/object.damage.mass;
+            const float inverseTurnMass=object.damage.disableTurnForce?0.0f:1.0f/object.damage.turnMass;
+            const auto apply=[&](Point impulse) {
+                linear=add(linear,scale(impulse,inverseMass));
+                angular=add(angular,scale(cross(arm,impulse),inverseTurnMass));
+            };
+            const float normalSpeed=dot(add(linear,cross(angular,arm)),normal);
+            const Point lever=cross(arm,normal);
+            const float inverseContactMass=inverseMass+dot(lever,lever)*inverseTurnMass;
+            if(normalSpeed<0&&inverseContactMass>0)
+                apply(scale(normal,-(1.0f+object.damage.elasticity)*normalSpeed/inverseContactMass));
+            if(nativeWorld.nativeSurfaceAdhesionValid) {
+                const Point pointVelocity=add(linear,cross(angular,arm));
+                const Point tangent=subtract(pointVelocity,scale(normal,dot(pointVelocity,normal)));
+                const float tangentSpeed=std::sqrt(dot(tangent,tangent));
+                if(tangentSpeed>1e-6f) {
+                    const unsigned groupA=adhesionGroup(contact.surfaceA),groupB=adhesionGroup(contact.surfaceB);
+                    const float adhesion=nativeWorld.nativeSurfaceAdhesion[groupB*6+groupA];
+                    const float limit=std::max(0.0f,adhesion*dt*50.0f*1.5f*50.0f-frictionSpent);
+                    const float impulse=std::min(tangentSpeed*object.damage.mass,limit);
+                    apply(scale(tangent,-impulse/tangentSpeed));
+                    frictionSpent+=impulse;
+                }
+            }
+            object.velocity={linear.x,linear.y,linear.z};
+            object.rotationVelocity={angular.x,angular.y,angular.z};
+        }
+    }
+    object.x=pose[12];object.y=pose[13];object.z=pose[14];
+    const float pitch=std::asin(std::clamp(pose[6],-1.0f,1.0f));
+    const bool regular=std::fabs(std::cos(pitch))>1e-5f;
+    constexpr float degrees=57.295779513f;
+    object.rotationX=pitch*degrees;
+    object.rotationY=regular?std::atan2(-pose[2],pose[10])*degrees:0;
+    object.heading=(regular?std::atan2(-pose[4],pose[5]):std::atan2(pose[1],pose[0]))*degrees;
+    return true;
+}
+
 inline void storylandAdvanceScriptObjects(StorylandMissionEnvironment& world,uint32_t elapsed,bool vcs=true) {
     world.frameScriptCoronas.clear();
     const float nativeStep=std::isfinite(world.nativeScriptTimeStep)?std::max(0.0f,world.nativeScriptTimeStep):0;
@@ -423,7 +719,7 @@ inline void storylandAdvanceScriptObjects(StorylandMissionEnvironment& world,uin
             object.attachedVehicle=-1;
             if(!vcs)object.ignoredVehicle=-1;
         }
-        if(!object.dynamic||object.positionFrozen||object.damage.disableMoveForce)continue;
+        if(object.psychicControlled||!object.dynamic||object.positionFrozen||object.damage.disableMoveForce)continue;
         const float seconds=object.damage.propertiesLoaded?nativeStep/50.0f:std::min(.1f,float(elapsed)*.001f);
         if(seconds<=0)continue;
         if(object.gravity)object.velocity[2]-=20.0f*seconds;
@@ -435,18 +731,21 @@ inline void storylandAdvanceScriptObjects(StorylandMissionEnvironment& world,uin
             for(auto& value:object.velocity)value*=linear;
             for(auto& value:object.rotationVelocity)value*=angular;
         }
+        const bool nativeContact=storylandAdvancePhysicalObjectContact(world,object,seconds);
         const float distance=std::hypot(object.velocity[0],object.velocity[1],object.velocity[2])*seconds;
         const int steps=std::clamp(int(std::ceil(std::min(distance,64.0f)/.25f)),1,256);
         const float dt=seconds/float(steps);
-        for(int index=0;index<steps;++index) {
+        for(int index=0;!nativeContact&&index<steps;++index) {
             std::array<float,3> next{object.x+object.velocity[0]*dt,object.y+object.velocity[1]*dt,object.z+object.velocity[2]*dt};
+            if(object.collisionEnabled&&storylandResolveScriptDynamicPair(world,object,
+                storylandScriptObjectMatrix(next[0],next[1],next[2],object.rotationX,object.rotationY,object.heading)))continue;
             bool blocked=object.collisionEnabled&&world.objectSlideCollision&&world.objectSlideCollision(object.handle,next)>0;
             if(object.collisionEnabled&&world.objectSegmentCollision&&world.objectSegmentCollision(
                 {object.x,object.y,object.z},next)<1)blocked=true;
             if(blocked) {if(object.recordsCollisions)object.collided=true;for(auto& value:object.velocity)value*= -std::clamp(object.damage.elasticity,0.0f,1.0f);break;}
             object.x=next[0];object.y=next[1];object.z=next[2];
         }
-        if(vcs&&!object.damage.disableTurnForce&&
+        if(!nativeContact&&vcs&&!object.damage.disableTurnForce&&
             std::any_of(object.rotationVelocity.begin(),object.rotationVelocity.end(),[](float value){return value!=0;})) {
             const auto matrix=storylandScriptObjectMatrix(object.x,object.y,object.z,
                 object.rotationX,object.rotationY,object.heading);
@@ -461,7 +760,7 @@ inline void storylandAdvanceScriptObjects(StorylandMissionEnvironment& world,uin
                 object.heading=(regular?std::atan2(-advanced[4],advanced[5]):
                     std::atan2(advanced[1],advanced[0]))*57.295779513f;
             }
-        } else if(!vcs&&!object.damage.disableTurnForce) {
+        } else if(!nativeContact&&!vcs&&!object.damage.disableTurnForce) {
             object.rotationX+=object.rotationVelocity[0]*seconds*57.295779513f;
             object.rotationY+=object.rotationVelocity[1]*seconds*57.295779513f;
             object.heading+=object.rotationVelocity[2]*seconds*57.295779513f;
@@ -616,25 +915,7 @@ inline void storylandExplodeScriptObjects(StorylandMissionEnvironment& world,
 
 inline float storylandNativeObjectMeleeDamage(const std::vector<uint8_t>& bytes,int32_t weapon,
     uint32_t sequence,bool moving) {
-    if(bytes.size()<0xE8||weapon<0||weapon>63)return 0;
-    const auto word=[&](size_t at) {uint32_t value=0;if(at<=bytes.size()&&bytes.size()-at>=4)std::memcpy(&value,bytes.data()+at,4);return value;};
-    const uint32_t manager=word(0xE4);
-    if(!manager||uint64_t(manager)+16>bytes.size())return 0;
-    const uint32_t table=word(manager+8),count=word(manager+12);
-    // Match the actual animations used by the host melee controller:307,306,
-    //305 (native fight entries14,17,18),319 running (16),or armed214 (14).
-    static constexpr uint32_t fists[]={14,17,18};
-    const uint32_t entry=weapon==0?(moving?16u:fists[(sequence?sequence-1:0)%3]):14u;
-    if(entry>=count||!table||uint64_t(table)+uint64_t(entry)*64+64>bytes.size())return 0;
-    const size_t record=size_t(table)+size_t(entry)*64;
-    const uint32_t rows=word(record+0x20),rowCount=bytes[record+0x30];
-    if(!rows||!rowCount||uint64_t(rows)+uint64_t(rowCount)*32>bytes.size())return 0;
-    size_t selected=rows;
-    for(uint32_t index=0;index<rowCount;++index) {
-        const size_t row=size_t(rows)+size_t(index)*32;
-        uint64_t mask=0;std::memcpy(&mask,bytes.data()+row+8,8);
-        if(mask&(uint64_t(1)<<weapon)) {selected=row;break;}
-    }
-    return bytes[selected+0x14];
+    const auto move=storylandVcsFightMove(bytes,weapon,sequence,moving);
+    return move.valid?float(move.damage):0.0f;
 }
 

@@ -1,5 +1,7 @@
 #include "src/leeds/leeds_archive.h"
+#include "src/storyland/storyland_halloween_pumpkin.h"
 #include "src/leeds/leeds_dtz.h"
+#include "src/leeds/storyland_vcs_world_names.h"
 #include "src/leeds/leeds_model.h"
 #include "src/leeds/leeds_native_texture.h"
 #include "src/leeds/leeds_texture.h"
@@ -10,9 +12,11 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 
 #include <zlib.h>
@@ -130,6 +134,7 @@ struct SceneryModel {
     uint32_t infoOffset = 0;
     uint16_t flags = 0;
     uint16_t textureSlot = 0;
+    StorylandNativeModelTime time;
     size_t entryIndex = SIZE_MAX;
     std::string name;
     StorylandModelFile geometry;
@@ -213,6 +218,168 @@ void StorylandArchiveBrowser::synchronizeNativeSceneryTransforms(const Storyland
     }
 }
 
+const StorylandWorldMesh& StorylandArchiveBrowser::originalSceneryMesh(size_t resource) const {
+    const auto original = originalHydrantMeshes.find(resource);
+    return original == originalHydrantMeshes.end() ? worldMeshCache.at(resource) : original->second;
+}
+
+const StorylandDirectTextureResource* StorylandArchiveBrowser::halloweenHydrantTexture(size_t image) const {
+    if (pumpkinTextureIndex == SIZE_MAX || image > StorylandPumpkinPaletteCount) return nullptr;
+    return &directTextureCache[pumpkinTextureIndex + image];
+}
+
+bool StorylandArchiveBrowser::setHalloweenHydrants(const StorylandHalloweenPumpkin* pumpkin) {
+    if (!nativeScenery) return false;
+    bool restored = false;
+    if (pumpkin && pumpkinTextureIndex != SIZE_MAX && pumpkin->sourceRevision != pumpkinSourceRevision)
+        restored = setHalloweenHydrants(nullptr);
+    if (bool(pumpkin) == (pumpkinTextureIndex != SIZE_MAX)) return false;
+    std::set<size_t> affected;
+    if (pumpkin) {
+        std::map<std::pair<int32_t,uint8_t>, size_t> firstMaterial;
+        for (const auto& placement : worldPlacements) {
+            const size_t index = placement.resourceIndex;
+            if (index >= worldMeshCache.size() || !pumpkin->replaces(worldMeshCache[index].nativeModelInfoId)) continue;
+            affected.insert(index);
+            firstMaterial.emplace(std::make_pair(worldMeshCache[index].nativeModelInfoId,
+                placement.nativeAtomicIndex), index);
+        }
+        if (affected.empty()) return restored;
+        const auto& images = pumpkin->asset.images;
+        if (images.size() != StorylandPumpkinPaletteCount + 1) return restored;
+        const uint32_t bodyMaterial = uint32_t(directTextureCache.size());
+        std::vector<StorylandDirectTextureResource> textures;
+        textures.reserve(images.size());
+        for (size_t imageIndex = 0; imageIndex < images.size(); ++imageIndex) {
+            const auto& image = images[imageIndex];
+            StorylandDirectTextureResource texture;
+            texture.index = bodyMaterial + uint32_t(imageIndex);
+            texture.materialId = int32_t(bodyMaterial + (imageIndex != 0));
+            texture.unambiguousMaterialBinding = true;
+            texture.baseOffset = UINT32_MAX;
+            texture.name = pumpkin->asset.textureNames[imageIndex == 0 ? 0 : 1];
+            texture.source = "halloween/pump.xtx";
+            texture.width = image.width;
+            texture.height = image.height;
+            texture.bpp = 32;
+            texture.storageBytes = uint32_t(image.rgba.size());
+            texture.rgba = image.rgba;
+            texture.ps2Alpha = image.ps2Alpha;
+            texture.ps2FiveBitColor = image.ps2FiveBitColor;
+            texture.pspRaster = image.pspRaster;
+            texture.pspClampU = image.pspClampU;
+            texture.pspClampV = image.pspClampV;
+            textures.push_back(std::move(texture));
+        }
+        const auto alpha = sceneryTextureAlpha(textures.front());
+        StorylandWorldMesh replacement;
+        replacement.nativeModelInfoId = pumpkin->hydrantModel;
+        replacement.materialCount = 2;
+        replacement.nativeAlphaTest = alpha.zero;
+        replacement.nativeAlphaBlend = alpha.fractional;
+        replacement.textureScopeOffset = UINT32_MAX;
+        replacement.textureScopeInImg = false;
+        const auto& uv = pumpkin->asset.model.previewTexcoords();
+        for (size_t index = 0; index < pumpkin->points.size(); ++index) {
+            const auto& point = pumpkin->points[index];
+            StorylandWorldMeshVertex vertex;
+            vertex.x = point.x; vertex.y = point.y; vertex.z = point.z;
+            vertex.nx = point.nx; vertex.ny = point.ny; vertex.nz = point.nz;
+            vertex.ps2Nx = point.hasPs2Normal ? point.ps2Nx : point.nx;
+            vertex.ps2Ny = point.hasPs2Normal ? point.ps2Ny : point.ny;
+            vertex.ps2Nz = point.hasPs2Normal ? point.ps2Nz : point.nz;
+            vertex.hasPs2Color = true;
+            vertex.ps2Color = {255,255,255,128};
+            replacement.nativeHasNormals = replacement.nativeHasNormals || point.hasNormal;
+            if (index < uv.size()) { vertex.u = uv[index].u; vertex.v = uv[index].v; }
+            replacement.vertices.push_back(vertex);
+        }
+        for (const auto& triangle : pumpkin->asset.model.previewTriangles())
+            replacement.triangles.push_back({triangle.a, triangle.b, triangle.c, bodyMaterial + triangle.materialIndex});
+        replacement.bounds = storylandMeshBounds(replacement.vertices);
+        directTextureCache.insert(directTextureCache.end(),std::make_move_iterator(textures.begin()),
+            std::make_move_iterator(textures.end()));
+        pumpkinTextureIndex = bodyMaterial;
+        pumpkinSourceRevision = pumpkin->sourceRevision;
+        std::set<size_t> draw;
+        for (const auto& atomic : firstMaterial) draw.insert(atomic.second);
+        for (size_t index : affected) {
+            auto& mesh = worldMeshCache[index];
+            originalHydrantMeshes.emplace(index, mesh);
+            const uint32_t resource = mesh.resourceIndex, sector = mesh.sectorIndex;
+            const int32_t originalModel=mesh.nativeModelInfoId;
+            mesh = replacement;
+            mesh.resourceIndex = resource;
+            mesh.sectorIndex = sector;
+            mesh.nativeModelInfoId = originalModel;
+            if (!draw.count(index)) {
+                mesh.vertices.clear();
+                mesh.triangles.clear();
+                mesh.emptyGeometry = true;
+            }
+        }
+    } else {
+        for (auto& item : originalHydrantMeshes) {
+            affected.insert(item.first);
+            worldMeshCache[item.first] = std::move(item.second);
+        }
+        originalHydrantMeshes.clear();
+        const auto end = pumpkinTextureIndex + 1 + StorylandPumpkinPaletteCount;
+        if (end == directTextureCache.size()) directTextureCache.resize(pumpkinTextureIndex);
+        else for (size_t index = pumpkinTextureIndex; index < end; ++index) directTextureCache[index] = {};
+        pumpkinTextureIndex = SIZE_MAX;
+    }
+    for (auto& placement : worldPlacements) {
+        if (!affected.count(placement.resourceIndex)) continue;
+        if(pumpkin)placement.nativePumpkinPalette=uint8_t(storylandPumpkinNativePalette(*pumpkin,
+            placement.nativeInstanceIndex,placement.x,placement.y,placement.z));
+        const auto& mesh = worldMeshCache[placement.resourceIndex];
+        const bool transparent = mesh.nativeAlphaTest || mesh.nativeAlphaBlend;
+        placement.passIndex = transparent ? 6 : 3;
+        placement.passName = transparent ? "TRANSPARENT" : "NORMAL";
+        sceneryPlacementBounds(placement, mesh);
+    }
+    return true;
+}
+
+size_t StorylandArchiveBrowser::applyVerifiedVcsWorldNames(const StorylandDtzArchive& dtz) {
+    verifiedWorldResourceNames.clear();
+    if (dtz.gameVariant() != StorylandDtzGameVariant::Vcs || !dtz.isPsp() || currentLvzBytes.empty())
+        return 0;
+    const auto& data = dtz.unpackedBytes();
+    const uint32_t count = sceneryWord(data, 0x38);
+    const uint32_t table = sceneryWord(data, 0x3C);
+    if (!count || count > 100000 || table < 0x40 || uint64_t(table) + uint64_t(count) * 4 > data.size())
+        return 0;
+
+    std::map<uint32_t, size_t> hashCounts;
+    for (uint32_t model = 0; model < count; ++model) {
+        const uint32_t info = sceneryWord(data, size_t(table) + size_t(model) * 4);
+        if (info >= 0x40 && uint64_t(info) + 12 <= data.size())
+            ++hashCounts[sceneryWord(data, size_t(info) + 8)];
+    }
+
+    std::map<uint32_t, std::set<int32_t>> resources;
+    std::set<uint32_t> decodedResources;
+    for (const auto& row : imgResourceRowCache) {
+        if (row.layout != "AERA s16_RES/s16_modelInfo/u32_ptr") continue;
+        resources[row.resourceId].insert(row.secondaryId);
+        if (row.decodedAsMesh) decodedResources.insert(row.resourceId);
+    }
+    for (const auto& entry : resources) {
+        if (entry.second.size() != 1 || !decodedResources.count(entry.first)) continue;
+        const int32_t model = *entry.second.begin();
+        if (model < 0 || uint32_t(model) >= count) continue;
+        const uint32_t info = sceneryWord(data, size_t(table) + size_t(model) * 4);
+        if (info < 0x40 || uint64_t(info) + 12 > data.size()) continue;
+        const uint32_t hash = sceneryWord(data, size_t(info) + 8);
+        if (hashCounts[hash] != 1) continue;
+        const char* name = storylandVcsWorldName(uint32_t(model), hash, true);
+        if (name && *name) verifiedWorldResourceNames.emplace(entry.first, std::string(name) + ".mdl");
+    }
+    return verifiedWorldResourceNames.size();
+}
+
 bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
     StorylandNativeSceneryReport& report, std::string& errorMessage) {
     clear();
@@ -226,7 +393,7 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
         return false;
     }
     if (!dtz.hasCompanionImg()) {
-        errorMessage = "Original gta3ps*.img is unavailable; native scenery geometry was not substituted.";
+        errorMessage = "The original gta3ps*.img was not found, so scenery models could not be loaded from it.";
         return false;
     }
     const uint32_t count = sceneryWord(data, 0x38), table = sceneryWord(data, 0x3C);
@@ -280,6 +447,7 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
         model.name = entry.name;
         model.flags = sceneryHalf(data, size_t(info) + flagsOffset);
         model.textureSlot = sceneryHalf(data, size_t(info) + 0x1E);
+        model.time = storylandReadNativeModelTime(data, info, vcs);
         if (!model.geometry.loadFromMemory(bytes, std::filesystem::path(entry.name).wstring(), error) ||
             model.geometry.modelKind() != StorylandModelKind::SimpleModel) {
             report.skippedModels.push_back(label + ": original geometry could not be decoded (" +
@@ -354,7 +522,9 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
             texture.width = image.width;
             texture.height = image.height;
             texture.bpp = int(bpp);
-            texture.pspRaster = dtz.isPsp();
+            texture.pspRaster = image.pspRaster;
+            texture.pspClampU = image.pspClampU;
+            texture.pspClampV = image.pspClampV;
             texture.storedInImg = storedInImg;
             texture.baseOffset = dictionary.baseOffset;
             texture.storageBytes = uint32_t(rgbaImageDecodedBytes(image));
@@ -442,7 +612,10 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
                 SceneryAlpha textureAlpha;
                 if (textureId != UINT32_MAX) textureAlpha = sceneryTextureAlpha(directTextureCache[textureId]);
                 bool vertexAlpha = false;
-                std::map<uint32_t, uint32_t> remap;
+                // Vertices are emitted in first-use order; this table is never
+                // iterated, so a hash lookup keeps the same output while
+                // avoiding a tree search for every triangle corner.
+                std::unordered_map<uint32_t, uint32_t> remap;
                 std::map<float, uint32_t> pspSlopes;
                 for (const auto* source : material.second) {
                     StorylandWorldMeshTriangle triangle;
@@ -509,6 +682,11 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
                 mesh.nativeAlphaBlend = textureAlpha.fractional || vertexAlpha;
                 mesh.bounds = storylandMeshBounds(mesh.vertices);
                 if (!mesh.bounds.valid || mesh.vertices.empty() || mesh.triangles.empty()) continue;
+                // One native model can produce several meshes for its atomic
+                // and material splits. Each viewer resource uses the split
+                // mesh index, so retain the source stream name for every one.
+                if (!model.name.empty())
+                    masterResourceNameOverrides[mesh.resourceIndex] = model.name;
                 atomic.meshes.push_back(worldMeshCache.size());
                 decodedWorldMeshKeys.insert((uint64_t(mesh.sectorIndex) << 32) | mesh.resourceIndex);
                 worldMeshCache.push_back(std::move(mesh));
@@ -538,11 +716,14 @@ bool StorylandArchiveBrowser::loadNativeScenery(const StorylandDtzArchive& dtz,
             placement.iplRaw = placement.iplId;
             placement.imgOffset = row;
             placement.nativeInstanceIndex = uint32_t(index);
+            const auto& origin = instance.originalMatrix;
+            placement.nativePumpkinPalette = uint8_t(storylandPumpkinPlacementPalette(origin[12],origin[13],origin[14]));
             placement.nativePoolHeader = instance.poolHeader;
             placement.nativePoolIndex = instance.poolIndex;
             placement.nativeEntityFlags = sceneryWord(data, flags);
             placement.nativeEntityFlags2 = sceneryWord(data, flags + 4);
             placement.nativeModelFlags = model->second.flags;
+            placement.nativeModelTime = model->second.time;
             placement.nativeLevel = data[row + 0x5A];
             // VCS has no LCS area byte; +0x5B is allocation padding.
             placement.nativeArea = vcs ? 0 : data[row + 0x5B];

@@ -20,5 +20,5 @@ void storylandDrawMuzzleEmission(const StorylandPlayTestRuntime& runtime,
         corona.color={uint8_t(115*fade),uint8_t(72*fade),uint8_t(24*fade)};
         corona.radius=.23f;corona.range=60;corona.pullAway=0;corona.texture=1;corona.alpha=255;
     }
-    storylandDrawVcsPickupVisuals(visuals,world,camera,textureFor);
+    storylandDrawVcsPickupVisuals(visuals,world,camera,textureFor,0,true);
 }

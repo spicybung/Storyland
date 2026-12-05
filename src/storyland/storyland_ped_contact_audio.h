@@ -1,8 +1,7 @@
 #pragma once
 
 #include "src/storyland/storyland_native_audio.h"
-#include "src/re/reVCS/audio/storyland_vcs_ped_audio.h"
-#include <tuple>
+#include "src/re/reVCS/audio/PedAudio.h"
 
 inline bool storylandIsPedContactSound(const StorylandPlayTestSoundEvent& event) {
     return event.nativeSpeech<0&&(event.type==StorylandPlayTestSound::Footstep||
@@ -11,35 +10,7 @@ inline bool storylandIsPedContactSound(const StorylandPlayTestSoundEvent& event)
 
 inline const StorylandNativeSoundSample* storylandVcsPedContactSample(
     const StorylandNativeAudioCatalog& catalog,unsigned bank,size_t slot,bool psp) {
-    if(!psp)return catalog.vcsSample(bank,slot,false);
-    // PSP bank zero has a different layout. Match its embedded VAG family,
-    // then select a variation within that family without using PS2 slot IDs.
-    const char* family=nullptr;
-    size_t variation=slot;
-    switch(bank) {
-    case 0:
-        if(slot>=157&&slot<=161) {family="footstepcon";variation=slot-157;}
-        else if(slot>=121&&slot<=123) {family="colveg";variation=slot-121;}
-        break;
-    case 61:family="footstepgras";break;
-    case 62:family="footstepgrav";break;
-    case 63:family="footstepwoo";break;
-    case 64:family="footstepmet";break;
-    case 65:family="footstepwat";break;
-    case 66:family="footstepsan";break;
-    }
-    if(!family)return nullptr;
-    const std::string prefix=family,sfxPrefix="sfx"+prefix;
-    std::vector<const StorylandNativeSoundSample*> matches;
-    for(const auto& sample:catalog.samples) {
-        if(!sample.psp)continue;
-        if(sample.key.compare(0,prefix.size(),prefix)==0||
-            sample.key.compare(0,sfxPrefix.size(),sfxPrefix)==0)matches.push_back(&sample);
-    }
-    std::sort(matches.begin(),matches.end(),[](const auto* first,const auto* second) {
-        return std::tie(first->bankPath,first->slot)<std::tie(second->bankPath,second->slot);
-    });
-    return matches.empty()?nullptr:matches[variation%matches.size()];
+    return catalog.vcsSharedSample(bank,slot,psp);
 }
 
 struct StorylandPedContactAudio {
@@ -58,9 +29,8 @@ inline StorylandPedContactAudio storylandResolveVcsPedContactAudio(
     unsigned loadedBank=storylandVcsPedSurfaceAudioBank(playerSurface);
     if(loadedBank&&!storylandVcsPedContactSample(catalog,loadedBank,0,psp))loadedBank=0;
     result.native=storylandPrepareVcsPedContactSound(nativeEvent,event.surface,event.speaker<0,
-        loadedBank,random);
-    result.sample=storylandVcsPedContactSample(catalog,result.native.bank,
-        size_t(result.native.sample),psp);
+        loadedBank,random,false,psp);
+    result.sample=catalog.vcsSample(result.native.bank,size_t(result.native.sample),psp);
     if(result.sample) {
         storylandFinishVcsPedContactSound(result.native,event.nativePedMoveState,
             result.sample->frequency,random);
@@ -90,8 +60,8 @@ inline StorylandPlayerDeathAudio storylandResolvePlayerDeathAudio(
     if(!vcs)lcsVariation=uint8_t((lcsVariation+1u)&1u);
     result.frequency=uint32_t(16000+random.displacement(6000));
     result.volume=uint8_t(55u+random.words[4]%20u);
-    if(!psp)result.sample=vcs?catalog.vcsSample(0,size_t(result.nativeSample),false):
-        catalog.lcsSample(uint32_t(result.nativeSample));
+    if(vcs)result.sample=catalog.vcsSharedSample(0,size_t(result.nativeSample),psp);
+    else if(!psp)result.sample=catalog.lcsSample(uint32_t(result.nativeSample));
     if(result.sample&&result.sample->frequency)
         result.pitch=float(result.frequency)/float(result.sample->frequency);
     return result;

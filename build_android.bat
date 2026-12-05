@@ -11,7 +11,7 @@ if not defined STORYLAND_RELEASE_VERSION (
     echo ERROR: STORYLAND_VERSION.txt is empty.
     goto :failed
 )
-title Storyland Android %STORYLAND_RELEASE_VERSION% - APK Build
+title Storyland Android %STORYLAND_RELEASE_VERSION%
 
 pushd "%ROOT%" 2>nul
 if errorlevel 1 (
@@ -20,10 +20,7 @@ if errorlevel 1 (
     goto :failed
 )
 
-echo ============================================================
-echo                   STORYLAND ANDROID %STORYLAND_RELEASE_VERSION%
- echo                       APK BUILD
- echo ============================================================
+echo Building Storyland %STORYLAND_RELEASE_VERSION% for Android.
 echo Source: %ROOT%
 echo.
 
@@ -35,7 +32,7 @@ if not exist "%ROOT%android\build_apk.py" (
 
 if not exist "%ROOT%android\build_android_windows.ps1" (
     echo ERROR: android\build_android_windows.ps1 was not found.
-    echo Install the repaired build files in the correct directories.
+    echo Extract the full source ZIP, keeping its folders intact.
     goto :failed
 )
 
@@ -50,10 +47,7 @@ set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" goto :failed
 
 echo.
-echo ============================================================
-echo SUCCESS: Storyland Android APK build finished.
-echo The APK is in the build-android folder.
-echo ============================================================
+echo Storyland for Android was built successfully.
 popd
 echo.
 echo Press any key to close this window.
@@ -63,10 +57,8 @@ exit /b 0
 :failed
 if not defined RESULT set "RESULT=1"
 echo.
-echo ============================================================
-echo FAILED: Storyland Android APK build stopped with error %RESULT%.
-echo See build-android\build_android.log for diagnostic output.
-echo ============================================================
+echo The Android build failed with error %RESULT%.
+echo See the output above for details.
 popd 2>nul
 echo.
 echo Press any key to close this window.

@@ -67,6 +67,7 @@ StorylandNetworkPlayer StorylandLinuxSession::coopPlayerSnapshot() const {
     local.motion = uint32_t(playerMotion);
     local.motionTime = std::max(0.f, animationTime - playerBlend.actionStartedAt);
     local.life = runtime.coopLife;
+    local.dismemberedParts = runtime.playerDismemberment.removedMask;
     local.maximumHealth = runtime.maximumHealth();
     local.maximumArmour = runtime.maximumArmour();
     uint32_t playerModel = 0;
@@ -220,6 +221,7 @@ void StorylandLinuxSession::updateCoop(double now) {
     }
     if (!coop) {
         coop = std::make_unique<StorylandCoopGame>(runtime, mission, program, *network);
+        coop->setMissionScript(script);
         lastCoopAttack = -1;
         coop->actorRemoved = [this](int32_t handle) { missionBlends.erase(handle); };
         coop->actorMovement = [this](int32_t handle, float forward, float right) {
@@ -235,7 +237,7 @@ void StorylandLinuxSession::updateCoop(double now) {
             StorylandPlayTestAsset asset;
             std::string error;
             if (!storylandLoadPlayTestVehicle(archive, uint32_t(model), asset, error)) {
-                coop->status = error.empty() ? "The peer's vehicle model could not be loaded." : error;
+                coop->status = error.empty() ? "The other player's vehicle could not be loaded." : error;
                 return false;
             }
             registerVehicleAsset(std::move(asset));

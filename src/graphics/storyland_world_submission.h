@@ -3,6 +3,7 @@
 #include "src/leeds/leeds_archive.h"
 #include "src/leeds/leeds_native_uv_animation.h"
 #include "src/graphics/storyland_mesh_effects.h"
+#include "src/graphics/storyland_aero_world_motion.h"
 #include "src/graphics/storyland_world_index_batches.h"
 #include <array>
 #include <vector>
@@ -24,36 +25,56 @@ struct StorylandWorldDrawVertices {
     size_t count = 0;
     bool anyPrelight = false, allPrelit = false;
     bool anyPs2Color = false, allPs2Color = false;
+    bool colorFlagsAvailable = false;
     std::vector<StorylandWorldMeshVertex> displaced;
     std::vector<std::array<float,4>> colors;
 
     void prepare(const StorylandWorldMesh& mesh, const StorylandMeshEffects* effects = nullptr,
-        float seconds = 0, const float* placement = nullptr) {
+        float seconds = 0, const float* placement = nullptr, bool analyzeColors = true,
+        const StorylandAeroWorldMotion* aeroMotion = nullptr) {
         count = mesh.vertices.size();
         vertices = count ? mesh.vertices.data() : nullptr;
         anyPrelight = false;
         allPrelit = count != 0;
         anyPs2Color = false;
         allPs2Color = count != 0;
-        for (const auto& vertex : mesh.vertices) {
-            anyPrelight |= vertex.hasPrelight;
-            allPrelit &= vertex.hasPrelight;
-            anyPs2Color |= vertex.hasPs2Color;
-            allPs2Color &= vertex.hasPs2Color;
+        colorFlagsAvailable = analyzeColors;
+        if (analyzeColors) {
+            for (const auto& vertex : mesh.vertices) {
+                anyPrelight |= vertex.hasPrelight;
+                allPrelit &= vertex.hasPrelight;
+                anyPs2Color |= vertex.hasPs2Color;
+                allPs2Color &= vertex.hasPs2Color;
+            }
         }
         displaced.clear();
-        if (effects && effects->spatial(StorylandMeshCategory::World)) {
-            const auto bounds = storylandMeshEffectBounds(mesh.bounds);
-            displaced.reserve(count);
-            for (const auto& vertex : mesh.vertices)
-                displaced.push_back(storylandMeshEffectVertex(*effects, StorylandMeshCategory::World,
-                    bounds, seconds, mesh.resourceIndex, vertex, placement));
+        const bool spatial = effects && effects->spatial(StorylandMeshCategory::World);
+        const auto bounds = storylandMeshEffectBounds(mesh.bounds);
+        const auto motion = aeroMotion && mesh.bounds.valid ? storylandPlanAeroWorldMotion(*aeroMotion,bounds,
+            mesh.nativeVegetation,placement,mesh.resourceIndex) : StorylandAeroWorldMotionPlan{};
+        if (spatial || motion.enabled) {
+            displaced.assign(mesh.vertices.begin(),mesh.vertices.end());
+            if (spatial) for (auto& vertex : displaced)
+                vertex=storylandMeshEffectVertex(*effects,StorylandMeshCategory::World,
+                    bounds,seconds,mesh.resourceIndex,vertex,placement);
+            if (motion.enabled) for (auto& vertex : displaced)
+                vertex=storylandAeroWorldMotionVertex(motion,vertex);
             vertices = displaced.data();
         }
     }
 
     StorylandWorldColorSource colorSource(const std::array<float,4>& fallback,
         bool prelight, bool nativeAlpha, bool ps2 = false) {
+        if (!colorFlagsAvailable) {
+            for (size_t index = 0; index < count; ++index) {
+                const auto& vertex = vertices[index];
+                anyPrelight |= vertex.hasPrelight;
+                allPrelit &= vertex.hasPrelight;
+                anyPs2Color |= vertex.hasPs2Color;
+                allPs2Color &= vertex.hasPs2Color;
+            }
+            colorFlagsAvailable = true;
+        }
         const bool anyPs2=ps2&&prelight&&anyPs2Color;
         if(anyPs2&&allPs2Color)
             return StorylandWorldColorSource::Ps2Rgba;

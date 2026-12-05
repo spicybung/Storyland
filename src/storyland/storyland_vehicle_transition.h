@@ -8,7 +8,7 @@
 enum class StorylandVehicleAction {None,Enter,Hijack,Exit};
 enum class StorylandVehicleEntryVariant {
     Normal, PassengerSideDriver, BikeFront, BikePickup, BikePullup,
-    CrawlOut, MovingExit
+    CrawlOut, MovingExit, QuickJack
 };
 enum class StorylandVehicleExitRecovery { None, Fallen, GetUp };
 struct StorylandVehicleExitPose {
@@ -17,6 +17,7 @@ struct StorylandVehicleExitPose {
     float elapsed=0,duration=0;
     std::array<float,3> velocity{};
     bool nativeBailout=false;
+    bool nativeBikeFall=false;
     StorylandVehicleExitRecovery recovery=StorylandVehicleExitRecovery::None;
     int32_t getUpAnimation=-1;
     float getUpDuration=0;
@@ -30,15 +31,19 @@ struct StorylandVehiclePhaseSample {
     StorylandVehiclePhase phase=StorylandVehiclePhase::Done;
     float elapsed=0,duration=0,fraction=1,total=0;
 };
-inline StorylandVehiclePhaseSample storylandSampleVehicleTransition(StorylandVehicleAction action,
-    const StorylandVehiclePhaseTiming& timing,float elapsed) {
+inline std::array<StorylandVehiclePhase,6> storylandVehicleTransitionPhases(StorylandVehicleAction action) {
     using P=StorylandVehiclePhase;
     std::array<P,6> phases{P::Done,P::Done,P::Done,P::Done,P::Done,P::Done};
     if(action==StorylandVehicleAction::Enter)phases={P::Approach,P::Align,P::Open,P::GetIn,P::CloseInside,P::Done};
     else if(action==StorylandVehicleAction::Hijack)phases={P::Approach,P::Align,P::Open,P::PullOut,P::GetIn,P::CloseInside};
     else if(action==StorylandVehicleAction::Exit)phases={P::GetOut,P::CloseOutside,P::Done,P::Done,P::Done,P::Done};
+    return phases;
+}
+inline StorylandVehiclePhaseSample storylandSampleVehicleTransition(StorylandVehicleAction action,
+    const StorylandVehiclePhaseTiming& timing,float elapsed) {
+    using P=StorylandVehiclePhase;
     StorylandVehiclePhaseSample result;float cursor=0;
-    for(P p:phases) {
+    for(P p:storylandVehicleTransitionPhases(action)) {
         if(p==P::Done)continue;
         const float duration=timing.seconds[unsigned(p)];
         if(!std::isfinite(duration)||duration<=0)continue;
@@ -49,6 +54,23 @@ inline StorylandVehiclePhaseSample storylandSampleVehicleTransition(StorylandVeh
         cursor+=duration;
     }
     result.total=cursor;return result;
+}
+
+template<class Visitor>
+inline void storylandVisitVehicleTransitionInterval(StorylandVehicleAction action,
+    const StorylandVehiclePhaseTiming& timing,float previous,float current,Visitor visit) {
+    if(!std::isfinite(previous)||!std::isfinite(current)||current<=previous||current<0)return;
+    float cursor=0;
+    for(const auto phase:storylandVehicleTransitionPhases(action)) {
+        if(phase==StorylandVehiclePhase::Done)continue;
+        const float duration=timing.seconds[unsigned(phase)];
+        if(!std::isfinite(duration)||duration<=0)continue;
+        const float end=cursor+duration;
+        if(current>=cursor&&previous<end)
+            visit(phase,std::clamp(current-cursor,0.0f,duration));
+        cursor=end;
+    }
+    if(previous<cursor&&current>=cursor)visit(StorylandVehiclePhase::Done,0.0f);
 }
 // Never sample a car-entry association while the ped is still walking to
 // the door. The transition has not acquired a native seat frame until the

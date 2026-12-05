@@ -1,5 +1,7 @@
 #pragma once
 #include "imgui.h"
+#include "src/storyland/storyland_game_files.h"
+#include "src/graphics/storyland_workspace_keyboard.h"
 #include "src/platform/android/storyland_android_layout.h"
 #include "src/platform/android/storyland_android_scene_view.h"
 #include "src/leeds/leeds_archive.h"
@@ -25,6 +27,34 @@ class StorylandAndroidResources {
 public:
     bool standalone() const { return standaloneDocument || archiveMode != ArchiveMode::None || loadingArchive.valid(); }
     bool modified() const { return changed || archiveDirty; }
+    StorylandAndroidTheme theme(const StorylandDtzArchive& gameArchive) const {
+        const auto variantTheme=[](StorylandDtzGameVariant variant) {
+            return variant==StorylandDtzGameVariant::Lcs?StorylandAndroidTheme::Lcs:
+                variant==StorylandDtzGameVariant::Vcs?StorylandAndroidTheme::Vcs:StorylandAndroidTheme::Default;
+        };
+        if(standaloneDocument) {
+            if(modelReady && (model.isManhuntPc() || model.isManhuntModel() || model.isPmlcMdl()))
+                return StorylandAndroidTheme::Manhunt;
+            if(textureReady && (textureArchive.isManhuntPc() ||
+                (!textureArchive.textures().empty() &&
+                 (textureArchive.textures().front().kind==TextureKind::ManhuntPsp ||
+                  textureArchive.textures().front().kind==TextureKind::ManhuntPs2))))
+                return StorylandAndroidTheme::Manhunt;
+            if(modelReady && (model.isMobileLcsDff() || model.isPspNativeDff()))return StorylandAndroidTheme::Lcs;
+            if(textureReady && textureArchive.isMobileLcs())return StorylandAndroidTheme::Lcs;
+            const bool desktopModel=modelReady && model.isDesktopRwDff();
+            const bool desktopTexture=textureReady && !textureArchive.textures().empty() &&
+                textureArchive.textures().front().kind==TextureKind::RwPc;
+            if(desktopModel || desktopTexture)return storylandAndroidRenderWareTheme(resourceName,bytes);
+            return storylandAndroidThemeFromName(resourceName);
+        }
+        if(standaloneDtz) {
+            const auto detected=variantTheme(standaloneDtz->gameVariant());
+            return detected!=StorylandAndroidTheme::Default?detected:storylandAndroidThemeFromName(archiveTitle);
+        }
+        if(imageArchive || streamArchive)return storylandAndroidThemeFromName(archiveTitle);
+        return variantTheme(gameArchive.gameVariant());
+    }
     const std::string& status() const { return message; }
     bool busy() const { return saving.valid() || loadingArchive.valid(); }
     int importToken() const { return generation; }
@@ -39,6 +69,7 @@ public:
     void reset() {
         releasePreview();
         pendingSelection=-1; inspectRequested=false; returnRequested=false;
+        showLiveWorld=false; compactViewerPending=false;
         standaloneDocument=false; archiveMode=ArchiveMode::None; archiveDirty=false;
         imageArchive.reset(); streamArchive.reset(); standaloneDtz.reset(); archiveTitle.clear();
         browseStream = true;
@@ -107,7 +138,7 @@ public:
                             opened.image->loadZmgFromFile(primary.wstring(), opened.error);
                     if (!success) opened.image.reset();
                 } else {
-                    opened.error = "Unsupported file type.";
+                    opened.error = "This file type cannot be opened here.";
                 }
             } catch (const std::bad_alloc&) {
                 opened.error = "Not enough memory to open this file.";
@@ -128,7 +159,7 @@ public:
                 message = opened.error.empty() ? "Can't open this file." : opened.error;
             }
             else if (imageArchive) message = std::to_string(imageArchive->entries().size())+" files, "+
-                std::to_string(imageArchive->worldMeshes().size())+" meshes, "+
+                std::to_string(imageArchive->worldMeshes().size())+" models, "+
                 std::to_string(imageArchive->directTextures().size())+" textures.";
             else if (streamArchive) message = streamArchive->description();
             else message = std::to_string(standaloneDtz->dirEntries().size())+" files.";
@@ -163,7 +194,9 @@ public:
         std::error_code ignored; std::filesystem::remove(path,ignored);
     }
     void draw(const StorylandDtzArchive& gameArchive, bool playing, const std::filesystem::path& documents,
-        const StorylandAndroidLayout& layout, const std::function<void(int)>& chooseReplacement) {
+        const StorylandAndroidLayout& layout, const std::function<void(int)>& chooseReplacement,
+        bool liveWorld = false, const std::function<void(float,float)>& orbitWorld = {},
+        const std::function<ImTextureID(int,int)>& liveTexture = {}) {
         const float unit = layout.unit;
         if (loadingArchive.valid()) {
             ImGui::TextUnformatted("Opening files...");
@@ -181,7 +214,7 @@ public:
                 if (returnRequested) { ImGui::OpenPopup("Return to files"); returnRequested=false; }
                 bool returned=false;
                 if (ImGui::BeginPopupModal("Return to files",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-                    ImGui::TextWrapped(changed?"Discard the current resource edits?":"Return to the imported game archive?");
+                    ImGui::TextWrapped(changed?"Discard your changes to this file?":"Return to the game files?");
                     if (storylandTouchButton("Cancel",unit)) ImGui::CloseCurrentPopup();
                     if (storylandTouchButton("Back to game files",unit)) {reset();returned=true;ImGui::CloseCurrentPopup();}
                     ImGui::EndPopup();
@@ -191,13 +224,64 @@ public:
             drawInspector(archive,playing,documents,unit,chooseReplacement,!layout.splitResources);
             return;
         }
+        const bool canShowLiveWorld=liveWorld&&!imageArchive&&!browsingStream();
+        const auto drawLiveWorld=[&]() {
+            const auto size=ImGui::GetContentRegionAvail();
+            ImGui::InvisibleButton("World viewport",{std::max(1.0f,size.x),std::max(1.0f,size.y)},
+                ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonRight);
+            if(orbitWorld&&ImGui::IsItemActive()&&ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                const auto delta=ImGui::GetIO().MouseDelta;
+                orbitWorld(delta.x,delta.y);
+            }
+            const auto point=ImGui::GetItemRectMin();
+            const auto last=ImGui::GetItemRectMax();
+            const auto scale=ImGui::GetIO().DisplayFramebufferScale;
+            const auto texture=liveTexture?liveTexture(int(size.x*scale.x),int(size.y*scale.y)):ImTextureID{};
+            if(texture)ImGui::GetWindowDrawList()->AddImage(texture,point,last,{0,1},{1,0});
+            else ImGui::GetWindowDrawList()->AddRectFilled(point,last,IM_COL32(21,17,24,255));
+            ImGui::GetWindowDrawList()->AddText({point.x+8*unit,point.y+8*unit},
+                IM_COL32(255,255,255,220),texture?"Viewer - drag to orbit":"Viewer unavailable");
+        };
+        const auto drawView=[&]() {
+            if(canShowLiveWorld&&selected>=0) {
+                if(ImGui::SmallButton("World"))showLiveWorld=true;
+                ImGui::SameLine();
+                if(ImGui::SmallButton("Selected file"))showLiveWorld=false;
+            }
+            if(canShowLiveWorld&&(selected<0||showLiveWorld))drawLiveWorld();
+            else drawInspector(archive,playing,documents,unit,chooseReplacement);
+        };
         if (layout.splitResources) {
             ImGui::BeginChild("Resource browser",{layout.resourceWidth,0},ImGuiChildFlags_Borders);
+            const int previousSelection=selected;
             drawList(archive,unit);
+            if(selected!=previousSelection&&selected>=0)showLiveWorld=false;
             ImGui::EndChild(); ImGui::SameLine();
+            const bool liveViewport=canShowLiveWorld&&(selected<0||showLiveWorld);
+            if(liveViewport) ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(0,0,0,0));
             ImGui::BeginChild("Resource inspector",{0,0},ImGuiChildFlags_Borders);
-            drawInspector(archive,playing,documents,unit,chooseReplacement);
+            drawView();
             ImGui::EndChild();
+            if(liveViewport) ImGui::PopStyleColor();
+        } else if(canShowLiveWorld) {
+            if(ImGui::BeginTabBar("Compact resource workspace",ImGuiTabBarFlags_FittingPolicyScroll)) {
+                if(ImGui::BeginTabItem("Files")) {
+                    const int previousSelection=selected;
+                    drawList(archive,unit,false);
+                    if(selected!=previousSelection&&selected>=0) {
+                        showLiveWorld=false;
+                        compactViewerPending=true;
+                    }
+                    ImGui::EndTabItem();
+                }
+                const ImGuiTabItemFlags flags=compactViewerPending?ImGuiTabItemFlags_SetSelected:0;
+                if(ImGui::BeginTabItem("Viewer",nullptr,flags)) {
+                    compactViewerPending=false;
+                    drawView();
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
         } else {
             drawInspector(archive,playing,documents,unit,chooseReplacement,true);
         }
@@ -240,6 +324,12 @@ private:
                 if (name == "game.dtz" || name == "game.bin") return file.path();
             }
         }
+        if (stem == "gta3psphr" || stem == "gta3psp" || stem == "gta3") {
+            for (const auto* name : {"GAME.DTZ","GAME.BIN"}) {
+                const auto dtz = storylandFindNativeGameFile(img,name);
+                if (!dtz.empty()) return dtz;
+            }
+        }
         return {};
     }
     bool browsingStream() const { return streamArchive && browseStream; }
@@ -278,6 +368,7 @@ private:
     struct Result { std::filesystem::path directory; std::string error; bool archiveCopy = false; };
     int pendingSelection = -1;
     bool inspectRequested = false, standaloneDocument = false, returnRequested = false;
+    bool showLiveWorld = false, compactViewerPending = false;
     int selected = -1, offset = 0, generation = 1, textureIndex = 0, vertexIndex = 0;
     bool changed = false, textureReady = false, modelReady = false, previewStale = false;
     bool requestedHexScroll = false;
@@ -357,7 +448,7 @@ private:
         }
         ImGui::SetNextItemWidth(-1);
         filter.Draw("Find file",-1);
-        const char* categories[]={"All files","Models","Textures","World / sectors","Other"};
+        const char* categories[]={"All files","Models","Textures","Map and scenery","Other"};
         ImGui::SetNextItemWidth(-1);
         ImGui::Combo("##Resource type",&category,categories,5);
         std::vector<size_t> matches;
@@ -377,6 +468,12 @@ private:
         ImGui::TextDisabled("%zu of %zu files",matches.size(),total);
         const float height=std::max(40.f,ImGui::GetContentRegionAvail().y);
         ImGui::BeginChild("Archive files",{0,height},ImGuiChildFlags_None);
+        static StorylandWorkspaceTreeKeyboard listKeyboard;
+        const auto& io=ImGui::GetIO();
+        const bool listKeys=!io.WantTextInput&&!io.KeyCtrl&&!io.KeyAlt&&!io.KeySuper&&
+            !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId)&&
+            ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        listKeyboard.beginFrame(listKeys);
         ImGuiListClipper clip;
         clip.Begin(int(matches.size()),45*unit+ImGui::GetStyle().ItemSpacing.y);
         while (clip.Step()) for (int row=clip.DisplayStart;row<clip.DisplayEnd;++row) {
@@ -385,11 +482,14 @@ private:
             const uint64_t storedSize=listedSize(archive,index);
             ImGui::PushID(int(index));
             const bool wasSelected=selected==int(index);
-            if (ImGui::Selectable(name.c_str(),wasSelected,ImGuiSelectableFlags_AllowDoubleClick,{0,45*unit})) {
+            const bool pressed=ImGui::Selectable(name.c_str(),wasSelected,ImGuiSelectableFlags_AllowDoubleClick,{0,45*unit});
+            const bool moved=listKeys&&listKeyboard.move&&ImGui::IsItemFocused();
+            if (pressed || (moved&&!wasSelected)) {
                 if (changed && !wasSelected) pendingSelection=int(index);
                 else if (!wasSelected) select(archive,index);
-                else inspectRequested=true;
+                else if (pressed) inspectRequested=true;
             }
+            if(moved)ImGui::SetScrollHereY(0.5f);
             const auto location=ImGui::GetItemRectMin();
             const std::string information=storedSize >= 1048576 ?
                 std::to_string(storedSize/1048576) + " MiB" :
@@ -428,7 +528,7 @@ private:
                 if (validSelection) {ImGui::SameLine();if (ImGui::SmallButton("Selected file")) {worldView=false;activeSceneId=-3;}}
                 const int sceneId=worldView||!validSelection?-1:int(imageArchive->entries()[size_t(selected)].index);
                 if (activeSceneId!=sceneId) {scene.buildArchive(*imageArchive,sceneId);activeSceneId=sceneId;}
-                ImGui::TextDisabled("%zu placements, %zu meshes, %zu textures",imageArchive->placements().size(),
+                ImGui::TextDisabled("%zu placed objects, %zu models, %zu textures",imageArchive->placements().size(),
                     imageArchive->worldMeshes().size(),imageArchive->directTextures().size());
                 scene.draw(unit);
                 ImGui::EndChild();ImGui::EndTabItem();
@@ -438,7 +538,7 @@ private:
                 drawGallery(unit);
                 ImGui::EndChild();ImGui::EndTabItem();
             }
-            if(!standaloneDocument && ImGui::BeginTabItem("Archive bytes")) {
+            if(!standaloneDocument && ImGui::BeginTabItem("Archive data")) {
                 ImGui::BeginChild("Archive hex data",{0,0});
                 drawArchiveBytes(archive,unit);
                 ImGui::EndChild();
@@ -447,7 +547,7 @@ private:
             if(!validSelection){
                 if(imageArchive && imageArchive->hasLvzContext()) {
                     ImGui::BeginDisabled(playing || busy());
-                    if (storylandTouchButton("Export LVZ + IMG pair",unit)) saveImageArchive(documents);
+                    if (storylandTouchButton("Export LVZ + IMG files",unit)) saveImageArchive(documents);
                     ImGui::EndDisabled();
                 }
                 ImGui::EndTabBar();return;
@@ -465,30 +565,34 @@ private:
                     ImGui::EndDisabled();
                     if(archiveDirty) ImGui::TextDisabled("Changes haven't been saved.");
                 }
-                if (playing)ImGui::TextUnformatted("Stop Play to edit files.");
+                if (playing)ImGui::TextUnformatted("Stop the game before editing files.");
                 if (browsingStream()) {
                     if (storylandTouchButton("Export file", unit) && !busy()) saveStreamEntry(documents);
-                    ImGui::TextDisabled("IMG contents are read-only. Export a file to edit it on PC.");
+                    ImGui::TextDisabled("Files in this IMG cannot be edited here. Export a file to edit it on a PC.");
                 }
                 ImGui::BeginDisabled(playing||busy()||bytes.empty()||partialBytes||browsingStream());
                 if (storylandTouchButton("Replace from file",unit)) chooseReplacement(generation);
-                if(!standaloneDocument&&!imageArchive&&storylandTouchButton("Rebuild DTZ + IMG copy",unit)) save(archive,documents,true);
-                if (storylandTouchButton("Export resource",unit)) save(archive,documents,false);
-                if (imageArchive && imageArchive->hasLvzContext() && storylandTouchButton("Apply to working LVZ + IMG",unit))
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(busy()||bytes.empty()||partialBytes||browsingStream());
+                if(!standaloneDocument&&!imageArchive&&storylandTouchButton("Save updated DTZ + IMG copy",unit)) save(archive,documents,true);
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(playing||busy()||bytes.empty()||partialBytes||browsingStream());
+                if (storylandTouchButton("Export selected file",unit)) save(archive,documents,false);
+                if (imageArchive && imageArchive->hasLvzContext() && storylandTouchButton("Apply changes to LVZ + IMG",unit))
                     applyImageEdits();
-                if (!standaloneDocument&&storylandTouchButton("Revert edits",unit)) select(archive,size_t(selected));
+                if (!standaloneDocument&&storylandTouchButton("Discard file changes",unit)) select(archive,size_t(selected));
                 if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
                 ImGui::Separator();
                 ImGui::TextWrapped(standaloneDocument ? "Export saves a copy." : imageArchive ?
                     "Apply your changes, then save an LVZ / IMG copy." :
-                    "Rebuild saves a new DTZ / IMG copy.");
+                    "Saving updated files creates a new DTZ / IMG copy.");
                 if (!bytes.empty()) {
                     ImGui::SetNextItemWidth(std::min(200*unit,ImGui::GetContentRegionAvail().x));
-                    ImGui::InputInt("Offset",&offset,1,16,ImGuiInputTextFlags_CharsHexadecimal);
+                    ImGui::InputInt("Position (0-9, A-F)",&offset,1,16,ImGuiInputTextFlags_CharsHexadecimal);
                     offset = std::clamp(offset,0,int(bytes.size()-1));
                     int value = bytes[size_t(offset)];
                     ImGui::SetNextItemWidth(std::min(200*unit,ImGui::GetContentRegionAvail().x));
-                    if (ImGui::InputInt("Byte",&value,1,16,ImGuiInputTextFlags_CharsHexadecimal)) {
+                    if (ImGui::InputInt("Value (0-9, A-F)",&value,1,16,ImGuiInputTextFlags_CharsHexadecimal)) {
                         bytes[size_t(offset)] = uint8_t(std::clamp(value,0,255)); changed = true;previewStale=true;
                     }
                 }
@@ -499,9 +603,9 @@ private:
                         if (textureArchive.renameTexture(size_t(textureIndex),rename,message)) {bytes=textureArchive.rawBytes();changed=true;}
                     }
                 }
-                if (modelReady && !model.previewPrelights().empty() && ImGui::CollapsingHeader("Vertex colour")) {
+                if (modelReady && !model.previewPrelights().empty() && ImGui::CollapsingHeader("Model point colour")) {
                     ImGui::SetNextItemWidth(std::min(200*unit,ImGui::GetContentRegionAvail().x));
-                    ImGui::InputInt("Vertex",&vertexIndex); vertexIndex=std::clamp(vertexIndex,0,int(model.previewPrelights().size()-1));
+                    ImGui::InputInt("Point number",&vertexIndex); vertexIndex=std::clamp(vertexIndex,0,int(model.previewPrelights().size()-1));
                     const auto& colour=model.previewPrelights()[size_t(vertexIndex)];
                     float rgba[]={colour.red/255.f,colour.green/255.f,colour.blue/255.f,colour.alpha/255.f};
                     if (ImGui::ColorEdit4("Colour",rgba)) {
@@ -512,34 +616,34 @@ private:
                 }
                 ImGui::EndDisabled(); ImGui::EndChild(); ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Bytes")) { drawHex(unit); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("File data")) { drawHex(unit); ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Details")) {
                 ImGui::BeginChild("Properties",{0,0});
                 ImGui::TextWrapped("%s%s",resourceName.c_str(),changed?" *":"");
-                ImGui::Text("Working size: %zu bytes",bytes.size());
+                ImGui::Text("Current file size: %zu bytes",bytes.size());
                 if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
-                if(standaloneDocument&&!archive.dirEntries().empty()&&storylandTouchButton("Game resources",unit))returnRequested=true;
-                if (partialBytes) ImGui::TextDisabled("Showing header sample only; editing disabled.");
+                if(standaloneDocument&&!archive.dirEntries().empty()&&storylandTouchButton("Game files",unit))returnRequested=true;
+                if (partialBytes) ImGui::TextDisabled("Only the start of this file is shown. Editing is unavailable.");
                 if (browsingStream()) {
                     const auto& entry = streamArchive->entries()[size_t(selected)];
-                    ImGui::Text("Sector: %u", entry.startSector);
-                    ImGui::Text("Sectors: %u", entry.sectorCount);
-                    ImGui::Text("IMG offset: 0x%llX", static_cast<unsigned long long>(entry.byteOffset));
-                    ImGui::Text("Stored: %llu bytes", static_cast<unsigned long long>(entry.byteSize));
-                    ImGui::TextUnformatted(entry.hasOriginalName ? "Name from GAME.DTZ / DIR" : "Name based on sector signature");
+                    ImGui::Text("First storage block: %u", entry.startSector);
+                    ImGui::Text("Storage blocks: %u", entry.sectorCount);
+                    ImGui::Text("Position in IMG: 0x%llX", static_cast<unsigned long long>(entry.byteOffset));
+                    ImGui::Text("Size in archive: %llu bytes", static_cast<unsigned long long>(entry.byteSize));
+                    ImGui::TextUnformatted(entry.hasOriginalName ? "Name from GAME.DTZ / DIR" : "Name estimated from the file contents");
                 } else if (imageArchive) {
                     const auto& entry=imageArchive->entries()[size_t(selected)];
-                    ImGui::Text("Sector: %u",entry.startSector);
-                    ImGui::Text("Sectors: %u",entry.sectorCount);
-                    ImGui::Text("IMG offset: 0x%llX",static_cast<unsigned long long>(entry.byteOffset));
-                    ImGui::Text("Stored: %llu bytes",static_cast<unsigned long long>(entry.byteSize));
-                    ImGui::Text("Resource ID: %u",entry.index);
+                    ImGui::Text("First storage block: %u",entry.startSector);
+                    ImGui::Text("Storage blocks: %u",entry.sectorCount);
+                    ImGui::Text("Position in IMG: 0x%llX",static_cast<unsigned long long>(entry.byteOffset));
+                    ImGui::Text("Size in archive: %llu bytes",static_cast<unsigned long long>(entry.byteSize));
+                    ImGui::Text("File number: %u",entry.index);
                 } else if(!standaloneDocument) {const auto& entry=archive.dirEntries()[size_t(selected)];
-                    ImGui::Text("Sector: %u",entry.startSector); ImGui::Text("Sectors: %u",entry.sectorCount);
-                    ImGui::Text("Offset: 0x%llX",static_cast<unsigned long long>(entry.byteOffset));
-                    ImGui::Text("Stored: %llu bytes",static_cast<unsigned long long>(entry.byteLength));
-                    ImGui::TextWrapped("Type: %s",entry.detectedExtension.c_str());}
-                if (modelReady) { ImGui::Text("Vertices: %zu",model.previewPoints().size()); ImGui::Text("Triangles: %zu",model.previewTriangles().size()); }
+                    ImGui::Text("First storage block: %u",entry.startSector); ImGui::Text("Storage blocks: %u",entry.sectorCount);
+                    ImGui::Text("Position in file: 0x%llX",static_cast<unsigned long long>(entry.byteOffset));
+                    ImGui::Text("Size in archive: %llu bytes",static_cast<unsigned long long>(entry.byteLength));
+                    ImGui::TextWrapped("File type: %s",entry.detectedExtension.c_str());}
+                if (modelReady) { ImGui::Text("Model points: %zu",model.previewPoints().size()); ImGui::Text("Triangles: %zu",model.previewTriangles().size()); }
                 if (textureReady) ImGui::Text("Textures: %zu",textureArchive.textures().size());
                 ImGui::EndChild(); ImGui::EndTabItem();
             }
@@ -555,11 +659,11 @@ private:
         if (ImGui::SmallButton("Next")) galleryIndex=(galleryIndex+1)%count;
         ImGui::SameLine();
         ImGui::SetNextItemWidth(std::min(135*unit,ImGui::GetContentRegionAvail().x));
-        ImGui::InputInt("Index",&galleryIndex);
+        ImGui::InputInt("Texture (from 0)",&galleryIndex);
         galleryIndex=std::clamp(galleryIndex,0,count-1);
         const auto& texture=textures[size_t(galleryIndex)];
         ImGui::TextWrapped("%s",texture.name.c_str());
-        ImGui::TextDisabled("%d x %d - %d bpp - material %d - %d / %d",texture.width,texture.height,texture.bpp,
+        ImGui::TextDisabled("%d x %d pixels | %d bits per pixel\nMaterial number %d | Texture %d of %d",texture.width,texture.height,texture.bpp,
             texture.materialId,galleryIndex+1,count);
         if (galleryTextureIndex!=galleryIndex) {
             if (galleryTexture) glDeleteTextures(1,&galleryTexture);
@@ -589,7 +693,7 @@ private:
         if (browsingStream()) {drawStreamBytes(unit);return;}
         const bool hasLvz = imageArchive && !imageArchive->lvzBytes().empty();
         if (imageArchive && hasLvz) {
-            if (ImGui::SmallButton("LVZ header")) {archiveByteImg=false;archiveByteOffset=0;}
+            if (ImGui::SmallButton("LVZ data")) {archiveByteImg=false;archiveByteOffset=0;}
             ImGui::SameLine();
             if (ImGui::SmallButton("IMG data")) {archiveByteImg=true;archiveByteOffset=0;}
         }
@@ -597,10 +701,10 @@ private:
         const std::vector<uint8_t>& source = imageArchive ?
             (useImg ? imageArchive->imgBytes() : imageArchive->lvzBytes()) : archive.unpackedBytes();
         if(source.empty()) {
-            ImGui::TextWrapped("No bytes available.");
+            ImGui::TextWrapped("No file data to show.");
             return;
         }
-        ImGui::TextDisabled("%s: %zu bytes",imageArchive ? (useImg ? "IMG" : "LVZ") : "DTZ (decoded)",source.size());
+        ImGui::TextDisabled("%s: %zu bytes",imageArchive ? (useImg ? "IMG" : "LVZ") : "DTZ (unpacked)",source.size());
         if (ImGui::SmallButton("- 4 KiB")) {
             archiveByteOffset = archiveByteOffset>=4096 ? archiveByteOffset-4096 : 0;
             std::snprintf(archiveJump,sizeof(archiveJump),"%llX",static_cast<unsigned long long>(archiveByteOffset));
@@ -611,7 +715,7 @@ private:
             std::snprintf(archiveJump,sizeof(archiveJump),"%llX",static_cast<unsigned long long>(archiveByteOffset));
         }
         ImGui::SetNextItemWidth(std::min(155*unit,ImGui::GetContentRegionAvail().x*.52f));
-        ImGui::InputText("Hex offset",archiveJump,sizeof(archiveJump),ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputText("Position (0-9, A-F)",archiveJump,sizeof(archiveJump),ImGuiInputTextFlags_CharsHexadecimal);
         ImGui::SameLine();
         if (ImGui::SmallButton("Go to")) archiveByteOffset = std::min<uint64_t>(
             std::strtoull(archiveJump,nullptr,16),source.size()-1);
@@ -626,7 +730,7 @@ private:
             const uint32_t swapped = ((value&0xffu)<<24u)|((value&0xff00u)<<8u)|
                 ((value&0xff0000u)>>8u)|((value&0xff000000u)>>24u);
             float decimal = 0; std::memcpy(&decimal,&value,sizeof(decimal));
-            ImGui::TextDisabled("0x%llX: LE %08X | BE %08X | f32 %.6g",
+            ImGui::TextDisabled("Byte position 0x%llX\nLow byte first: %08X   High byte first: %08X\nDecimal value (4 bytes): %.6g",
                 static_cast<unsigned long long>(archiveByteOffset),value,swapped,decimal);
         }
         ImGui::BeginChild("Archive hex page",{0,0},ImGuiChildFlags_None,ImGuiWindowFlags_HorizontalScrollbar);
@@ -660,10 +764,10 @@ private:
         ImGui::EndChild();
     }
     void drawHex(float unit) {
-        if (bytes.empty()) {ImGui::TextWrapped("No bytes available for this file.");return;}
+        if (bytes.empty()) {ImGui::TextWrapped("No data to show for this file.");return;}
         static char jump[24]="0";
         ImGui::SetNextItemWidth(std::min(150*unit,ImGui::GetContentRegionAvail().x*.42f));
-        ImGui::InputText("Hex offset",jump,sizeof(jump),ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputText("Position (0-9, A-F)",jump,sizeof(jump),ImGuiInputTextFlags_CharsHexadecimal);
         ImGui::SameLine();
         if (ImGui::SmallButton("Go")) {
             const unsigned long long value=std::strtoull(jump,nullptr,16);
@@ -671,14 +775,14 @@ private:
             requestedHexScroll=true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("%zu bytes%s",bytes.size(),partialBytes?" (sample)":"");
+        ImGui::TextDisabled("%zu bytes%s",bytes.size(),partialBytes?" (start of file only)":"");
         if (size_t(offset)<bytes.size()) {
             const size_t pos=size_t(offset);
             const uint32_t integer=pos+4<=bytes.size()? uint32_t(bytes[pos])|(uint32_t(bytes[pos+1])<<8)|
                 (uint32_t(bytes[pos+2])<<16)|(uint32_t(bytes[pos+3])<<24):0;
             float decimal=0;std::memcpy(&decimal,&integer,sizeof(decimal));
-            if (pos+4<=bytes.size()) ImGui::TextDisabled("Selected 0x%zX   U32 LE: %u / 0x%08X   Float: %.6g",pos,integer,integer,decimal);
-            else ImGui::TextDisabled("Selected 0x%zX   U8: %u",pos,unsigned(bytes[pos]));
+            if (pos+4<=bytes.size()) ImGui::TextDisabled("Byte position 0x%zX\nWhole number (4 bytes, low byte first): %u / 0x%08X\nDecimal value (4 bytes): %.6g",pos,integer,integer,decimal);
+            else ImGui::TextDisabled("Byte position 0x%zX   Byte value: %u",pos,unsigned(bytes[pos]));
         }
         const int columns=ImGui::GetContentRegionAvail().x>=720*unit?16:8;
         const size_t rowCount=(bytes.size()+size_t(columns)-1)/size_t(columns);
@@ -742,7 +846,7 @@ private:
         } else if (modelReady) {
             if (activeSceneId != -2) {scene.buildModel(model);activeSceneId=-2;}
             if (scene.available()) {scene.draw(unit);return;}
-            if(!compact) {ImGui::Text("%zu vertices / %zu triangles",model.previewPoints().size(),model.previewTriangles().size());
+            if(!compact) {ImGui::Text("%zu model points / %zu triangles",model.previewPoints().size(),model.previewTriangles().size());
             if (storylandTouchButton("Reset view",unit)) {yaw=.6f;pitch=.3f;zoom=1;}
             ImGui::SameLine(); if(storylandTouchButton("-",unit))zoom=std::max(.2f,zoom*.8f);
             ImGui::SameLine(); if(storylandTouchButton("+",unit))zoom=std::min(5.f,zoom*1.25f);
@@ -763,10 +867,10 @@ private:
                 draw->AddTriangle(a,b,c,IM_COL32(242,115,184,220),unit);
             }
             draw->PopClipRect();
-            if(model.previewTriangles().size()>12000)draw->AddText({origin.x+8*unit,origin.y+8*unit},IM_COL32_WHITE,"Wireframe preview limited to 12,000 triangles");
+            if(model.previewTriangles().size()>12000)draw->AddText({origin.x+8*unit,origin.y+8*unit},IM_COL32_WHITE,"Outline preview shows up to 12,000 triangles");
         } else {
             if(!message.empty())ImGui::TextWrapped("%s",message.c_str());
-            ImGui::TextWrapped("No preview for this file. Use World, Bytes or Details.");
+            ImGui::TextWrapped("No preview for this file. Use World, File data or Details.");
         }
     }
     void saveStreamEntry(const std::filesystem::path& documents) {
@@ -799,12 +903,12 @@ private:
         if (!streamArchive) return;
         const uint64_t count = streamArchive->byteSize();
         if (!count) {ImGui::TextUnformatted("No IMG data.");return;}
-        ImGui::TextDisabled("IMG: %llu bytes | 2048-byte sectors",static_cast<unsigned long long>(count));
+        ImGui::TextDisabled("IMG: %llu bytes | storage blocks of 2048 bytes",static_cast<unsigned long long>(count));
         if (ImGui::SmallButton("- 4 KiB")) archiveByteOffset = archiveByteOffset >= 4096 ? archiveByteOffset-4096 : 0;
         ImGui::SameLine();
         if (ImGui::SmallButton("+ 4 KiB")) archiveByteOffset = std::min<uint64_t>(count-1,archiveByteOffset+4096);
         ImGui::SetNextItemWidth(std::min(160*unit, ImGui::GetContentRegionAvail().x*.45f));
-        ImGui::InputText("Hex offset",archiveJump,sizeof(archiveJump),ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputText("Position (0-9, A-F)",archiveJump,sizeof(archiveJump),ImGuiInputTextFlags_CharsHexadecimal);
         ImGui::SameLine();
         if (ImGui::SmallButton("Go to")) archiveByteOffset = std::min<uint64_t>(
             std::strtoull(archiveJump,nullptr,16),count-1);
@@ -823,7 +927,7 @@ private:
             float real = 0;std::memcpy(&real,&le,sizeof(real));
             const uint32_t be = ((le&0x000000ffu)<<24u)|((le&0x0000ff00u)<<8u)|
                 ((le&0x00ff0000u)>>8u)|((le&0xff000000u)>>24u);
-            ImGui::TextDisabled("LE %08X  BE %08X  f32 %.6g",le,be,real);
+            ImGui::TextDisabled("Low byte first: %08X   High byte first: %08X\nDecimal value (4 bytes): %.6g",le,be,real);
         }
         ImGui::BeginChild("IMG byte page",{0,0},ImGuiChildFlags_None,ImGuiWindowFlags_HorizontalScrollbar);
         ImGuiListClipper clip;
@@ -852,7 +956,7 @@ private:
     }
     bool applyImageEdits() {
         if (!imageArchive || !imageArchive->hasLvzContext() || selected < 0 || bytes.empty() || partialBytes) {
-            message = "Open a supported LVZ + IMG entry before applying resource changes.";
+            message = "Open matching LVZ and IMG files, then select a file before applying changes.";
             return false;
         }
         std::string report, failure;
@@ -883,7 +987,7 @@ private:
             Result result;
             try {
                 if (!std::filesystem::create_directories(directory))
-                    throw std::runtime_error("Could not create the LVZ / IMG export directory.");
+                    throw std::runtime_error("Could not create the folder for the LVZ and IMG files.");
                 const auto outputLvz = directory / (lvzName.empty() ? std::filesystem::path("MAINLA.LVZ") : lvzName);
                 const auto outputImg = directory / (imgName.empty() ? std::filesystem::path("MAINLA.IMG") : imgName);
                 if (!working->saveLvzImgPair(outputLvz.wstring(),outputImg.wstring(),
@@ -899,7 +1003,7 @@ private:
             }
             return result;
         });
-        message = "Building LVZ + IMG copy...";
+        message = "Saving LVZ + IMG copy...";
     }
   void save(const StorylandDtzArchive &archive,
             const std::filesystem::path &documents, bool pair) {
@@ -923,10 +1027,9 @@ private:
           throw std::runtime_error("Cannot create export folder.");
         if (pair) {
           StorylandDtzArchive rebuilt;
-          if (!rebuilt.loadFromFile(source, result.error))
+          if (!rebuilt.loadFromFile(source, result.error, false))
             throw std::runtime_error(result.error);
-          if (!rebuilt.hasCompanionImg() &&
-              !rebuilt.loadCompanionImg(companion, result.error))
+          if (!rebuilt.loadCompanionImg(companion, result.error))
             throw std::runtime_error(result.error);
           std::string report;
           if (!rebuilt.replaceDirEntryBytes(index, replacement, shift, report,
@@ -944,7 +1047,7 @@ private:
                        std::streamsize(replacement.size()));
           output.close();
           if (!output)
-            throw std::runtime_error("Could not write the complete resource.");
+            throw std::runtime_error("Could not finish writing the file.");
         }
         result.directory = directory;
         result.archiveCopy = pair;

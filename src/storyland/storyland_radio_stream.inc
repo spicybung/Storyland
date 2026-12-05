@@ -4,12 +4,18 @@ public:
     ~StorylandRadioStream() {stop();releaseDecoder();}
     bool open(const std::wstring& path, std::string& error,
         const std::shared_ptr<std::atomic<bool>>& preparationCancelled={}) {
+        preparationCancellation=preparationCancelled;
+        if(interrupted()) {error="Audio preparation cancelled.";return false;}
         filePath=path;
         rawVb=std::filesystem::path(path).extension().wstring();
         std::transform(rawVb.begin(),rawVb.end(),rawVb.begin(),[](wchar_t c){return wchar_t(std::towlower(c));});
         if(rawVb==L".vb") {
             if(!vb.open(std::filesystem::path(path),error))return false;
             sampleRate=32000;channels=2;duration=vb.duration();
+        } else if(rawVb==L".pmf") {
+            if(!pmf.open(std::filesystem::path(path),error,preparationCancelled.get()))return false;
+            sampleRate=pmf.rate();channels=pmf.channelCount();duration=pmf.duration();
+            presentationStart=pmf.startSeconds();
         } else if(rawVb==L".pss" && pss.open(std::filesystem::path(path),error,preparationCancelled.get())) {
             sonyPss=true;
             sampleRate=pss.rate();channels=pss.channelCount();duration=pss.duration();
@@ -19,14 +25,16 @@ public:
             if(preparationCancelled&&preparationCancelled->load(std::memory_order_acquire)) {
                 error="Audio preparation cancelled.";return false;
             }
-            if(preparationCancelled) {
-                format=avformat_alloc_context();
-                if(!format) {error="Could not allocate the movie audio input.";return false;}
-                format->interrupt_callback.callback=[](void* value) -> int {
-                    return static_cast<std::atomic<bool>*>(value)->load(std::memory_order_acquire)?1:0;
-                };
-                format->interrupt_callback.opaque=preparationCancelled.get();
-            }
+            format=avformat_alloc_context();
+            if(!format) {error="Could not allocate the movie audio input.";return false;}
+            // Stop joins the decode worker. Interrupt FFmpeg I/O for ordinary
+            // radio streams as well as cancelled movie preparation, so that
+            // a pending demux/read is not left waiting during shutdown.
+            format->interrupt_callback.callback=[](void* value) -> int {
+                const auto& stream=*static_cast<StorylandRadioStream*>(value);
+                return stream.interrupted() ? 1 : 0;
+            };
+            format->interrupt_callback.opaque=this;
             const auto utf8=std::filesystem::path(path).u8string();
             int result=avformat_open_input(&format,utf8.c_str(),nullptr,nullptr);
             if(result<0) {error="Could not open radio stream: "+ffmpegError(result);return false;}
@@ -57,14 +65,19 @@ public:
     }
     bool seek(double seconds, std::string& error) {
         if(!std::isfinite(seconds)||seconds<0) {error="Invalid radio start position.";return false;}
+        if(interrupted()) {error="Radio seek cancelled.";return false;}
         if(duration>0)seconds=std::fmod(seconds,duration);
         if(seconds==0) {sourceStartSeconds=0;return true;}
         if(rawVb==L".vb") {
-            if(!vb.seek(seconds,primed,error))return false;
+            if(!vb.seek(seconds,primed,error,[this]{return interrupted();}))return false;
             sourceStartSeconds=seconds;return true;
         }
         if(sonyPss) {
             if(!pss.seek(seconds,primed,error))return false;
+            sourceStartSeconds=seconds;return true;
+        }
+        if(rawVb==L".pmf") {
+            if(!pmf.seek(seconds,primed,error,[this]{return interrupted();}))return false;
             sourceStartSeconds=seconds;return true;
         }
         const auto* stream=format->streams[streamIndex];
@@ -137,11 +150,16 @@ public:
         running=false;
     }
 private:
+    bool interrupted() const {
+        return cancelled.load(std::memory_order_acquire) ||
+            (preparationCancellation && preparationCancellation->load(std::memory_order_acquire));
+    }
     bool readFrame(std::vector<int16_t>& pcm, bool& eof, std::string& error) {
         if(rawVb==L".vb")return vb.read(pcm,eof,error);
         if(sonyPss)return pss.read(pcm,eof,error);
+        if(rawVb==L".pmf")return pmf.read(pcm,eof,error);
         pcm.clear();eof=false;
-        while(!cancelled) {
+        while(!interrupted()) {
             int result=avcodec_receive_frame(codec,frame);
             if(result==0) {
                 const int rate=frame->sample_rate>0?frame->sample_rate:codec->sample_rate;
@@ -167,8 +185,8 @@ private:
             }
             do {
                 av_packet_unref(packet);result=av_read_frame(format,packet);
-            } while(result>=0 && packet->stream_index!=streamIndex && !cancelled);
-            if(cancelled)return false;
+            } while(result>=0 && packet->stream_index!=streamIndex && !interrupted());
+            if(interrupted())return false;
             if(result==AVERROR_EOF) {inputEof=true;continue;}
             if(result<0) {error="Could not read radio packet: "+ffmpegError(result);return false;}
             result=avcodec_send_packet(codec,packet);av_packet_unref(packet);
@@ -179,6 +197,7 @@ private:
     bool rewind(std::string& error) {
         if(rawVb==L".vb")return vb.open(std::filesystem::path(filePath),error);
         if(sonyPss)return pss.open(std::filesystem::path(filePath),error);
+        if(rawVb==L".pmf")return pmf.open(std::filesystem::path(filePath),error);
         const auto* stream=format->streams[streamIndex];
         const int64_t start=stream->start_time==AV_NOPTS_VALUE?0:stream->start_time;
         const int result=av_seek_frame(format,streamIndex,start,AVSEEK_FLAG_BACKWARD);
@@ -305,6 +324,7 @@ private:
     }
     StorylandRadioVb vb;
     StorylandPssAudio pss;
+    StorylandPmfAudio pmf;
     double presentationStart=-1;
     bool sonyPss=false;
     std::wstring filePath,rawVb;
@@ -319,6 +339,7 @@ private:
     double duration=0;
     std::vector<int16_t> primed;
     std::thread worker;
+    std::shared_ptr<std::atomic<bool>> preparationCancellation;
     std::atomic<bool> running{false},cancelled{false},looping{true},paused{false};
     std::atomic<bool> playbackPositionValid{false};
     std::atomic<uint32_t> playedMilliseconds{0};

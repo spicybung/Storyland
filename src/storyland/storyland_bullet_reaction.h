@@ -1,6 +1,6 @@
 #pragma once
 
-#include "src/re/reVCS/pedestrians/storyland_vcs_ped_motion.h"
+#include "src/re/reVCS/peds/PedMotion.h"
 #include <cmath>
 #include <cstdint>
 
@@ -23,6 +23,7 @@ struct StorylandBulletReaction {
     bool knockdown = false;
     bool dying = false;
     bool vehicleImpact = false, recoveryBlocked = false;
+    bool winterSlip = false;
     uint64_t sourceVehicleIdentity = 0;
     uint8_t entitySeed = 0;
     bool entitySeedInitialized = false;
@@ -30,7 +31,7 @@ struct StorylandBulletReaction {
     bool active(float now) const {
         if (dying) return false;
         if (knockdown) return std::isfinite(now) && now >= startedAt &&
-            ((animation >= (vehicleImpact ? 25 : 28) && animation <= 31) || animation == 132 || animation == 135);
+            ((animation >= ((vehicleImpact || winterSlip) ? 25 : 28) && animation <= 31) || animation == 132 || animation == 135);
         return animation >= 29 && animation <= 35 && std::isfinite(now) &&
             std::isfinite(startedAt) && std::isfinite(duration) && duration > 0.0f &&
             now >= startedAt && now - startedAt < duration;
@@ -60,6 +61,7 @@ bool storylandStartNativeBulletReaction(StorylandBulletReaction& reaction, bool 
     if (!std::isfinite(duration) || duration <= 0.0f) return false;
     reaction.animation = animation;
     reaction.vehicleImpact = false;
+    reaction.winterSlip = false;
     reaction.recoveryBlocked = false;
     reaction.sourceVehicleIdentity = 0;
     reaction.dying = false;

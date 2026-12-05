@@ -1,20 +1,21 @@
 static bool parseManhuntPspTextures(const std::vector<uint8_t> &bytes,
-                                    std::vector<LeedsTextureEntry> &textures, std::string &error) {
+                                    std::vector<LeedsTextureEntry> &textures, std::string &error, bool ps2) {
+    if (!validateManhuntTextureHeader(bytes, error)) return false;
     const uint32_t count = readU32(bytes, 0x20), end = readU32(bytes, 0x10);
     if (count > 65536 || end > bytes.size() || end < 0x30) {
         error = "Invalid PSP TCDT header.";
         return false;
     }
-    uint32_t offset = readU32(bytes, 0x24);
+    uint32_t offset = readU32(bytes, 0x24), previous = 0x24;
     std::set<uint32_t> visited;
     std::vector<LeedsTextureEntry> parsed;
     for (uint32_t i = 0; i < count; ++i) {
-        if (offset < 0x30 || !checkedTextureRange(offset, 0x68, end) || !visited.insert(offset).second) {
+        if (offset < 0x30 || !checkedTextureRange(offset, 0x68, end) || !visited.insert(offset).second || readU32(bytes, offset + 4) != previous) {
             error = "Invalid PSP TCDT texture list.";
             return false;
         }
         LeedsTextureEntry entry;
-        entry.kind = TextureKind::ManhuntPsp;
+        entry.kind = ps2 ? TextureKind::ManhuntPs2 : TextureKind::ManhuntPsp;
         entry.containerBase = offset;
         entry.textureHeaderOffset = offset;
         entry.name = readCString(bytes, offset + 8, 64);
@@ -35,18 +36,20 @@ static bool parseManhuntPspTextures(const std::vector<uint8_t> &bytes,
         entry.mobilePaletteOffset = readU32(bytes, offset + 0x64);
         const size_t packedRowBytes = (size_t(width) * bpp + 7) / 8;
         const size_t rowBytes = (packedRowBytes + 15) & ~size_t(15);
-        const size_t rasterBytes = rowBytes * ((size_t(height) + 7) / 8 * 8);
+        const size_t rasterBytes = ps2 ? (size_t(width) * height * bpp + 7) / 8 : rowBytes * ((size_t(height) + 7) / 8 * 8);
         const size_t paletteBytes = bpp == 4 ? 64 : (bpp == 8 ? 1024 : 0);
-        if (!checkedTextureRange(entry.rasterOffset, rasterBytes, end) ||
-            (paletteBytes && !checkedTextureRange(entry.mobilePaletteOffset, paletteBytes, end))) {
+        if (entry.rasterOffset < 0x30 || !checkedTextureRange(entry.rasterOffset, rasterBytes, end) ||
+            (paletteBytes && (entry.mobilePaletteOffset < 0x30 || !checkedTextureRange(entry.mobilePaletteOffset, paletteBytes, end)))) {
             error = "PSP TCDT raster or palette is truncated.";
             return false;
         }
         entry.blockSize = uint32_t(rasterBytes);
         entry.mobilePaletteBytes = uint32_t(paletteBytes);
         parsed.push_back(entry);
+        previous = offset;
         offset = readU32(bytes, offset);
     }
+    if (offset != 0x24 || previous != readU32(bytes, 0x28)) { error = "Manhunt TCDT list tail or count is invalid."; return false; }
     textures = std::move(parsed);
     error.clear();
     return true;

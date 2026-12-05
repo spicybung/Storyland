@@ -1,6 +1,7 @@
 // Adapted from the user's reLCS v6.9.72 OpenSubdivBridge.cpp.
 // Pixar Far CPU Loop refinement; RenderWare allocation is replaced by Storyland render buffers.
 #include "src/graphics/storyland_subdivision.h"
+#include "src/graphics/storyland_subdivision_skin.h"
 #include <opensubdiv/far/topologyDescriptor.h>
 #include <opensubdiv/far/primvarRefiner.h>
 #include <opensubdiv/far/stencilTableFactory.h>
@@ -24,8 +25,7 @@ namespace {
 using namespace OpenSubdiv;
 constexpr int32 Level=1,MaxSourceTriangles=6000,MaxOutputTriangles=28000;
 constexpr float CreaseAngleDegrees=70.f,MinCurvedAngleDegrees=2.5f;
-constexpr bool PreserveMaterialBoundaries=false;
-enum Category { CATEGORY_WORLD,CATEGORY_VEHICLE,CATEGORY_WEAPON };
+enum Category { CATEGORY_WORLD,CATEGORY_VEHICLE,CATEGORY_ORGANIC };
 #ifdef STORYLAND_SUBDIV_TRACE
 static void LogSkip(const char*,const char* reason){std::fprintf(stderr,"Subdivision: %s\n",reason);}
 #else
@@ -128,6 +128,17 @@ struct PositionKey
         if(x != rhs.x) return x < rhs.x;
         if(y != rhs.y) return y < rhs.y;
         return z < rhs.z;
+    }
+};
+
+struct SkinPositionKey {
+    PositionKey position;
+    StorylandSubdivisionSkinKey skin;
+
+    bool operator<(const SkinPositionKey& other) const {
+        if (position < other.position) return true;
+        if (other.position < position) return false;
+        return skin < other.skin;
     }
 };
 
@@ -479,20 +490,27 @@ struct WorldSubdivisionJob {
 WorldSubdivisionJob worldSubdivisionJob;
 std::atomic<uint64_t> subdivisionGeneration{0};
 uint64_t keyFor(const std::vector<StorylandModelPoint>& p,const std::vector<StorylandModelTriangle>& t,
- const std::vector<StorylandModelTexcoord>& uv,const std::vector<StorylandModelPrelight>& c){
+ const std::vector<StorylandModelTexcoord>& uv,const std::vector<StorylandModelPrelight>& c,Category category,
+ const std::vector<StorylandModelSkinWeights>* skinWeights=nullptr){
  uint64_t h=1469598103934665603ull;
  auto add=[&](const auto& value){const auto* b=reinterpret_cast<const unsigned char*>(&value);for(size_t i=0;i<sizeof(value);++i){h^=b[i];h*=1099511628211ull;}};
- add(p.size());add(t.size());add(uv.size());add(c.size());
+ add(category);add(p.size());add(t.size());add(uv.size());add(c.size());
  for(const auto& v:p){add(v.x);add(v.y);add(v.z);add(v.hasNormal);add(v.nx);add(v.ny);add(v.nz);}
  for(const auto& f:t){add(f.a);add(f.b);add(f.c);add(f.materialIndex);add(f.damagedPart);add(f.vehicleWheel);add(f.vehicleFrontWheel);add(f.vehiclePivot.x);add(f.vehiclePivot.y);add(f.vehiclePivot.z);for(char b:f.vehiclePart)add(b);add(f.vehiclePart.size());}
  for(const auto& v:uv){add(v.u);add(v.v);add(v.secondaryU);add(v.secondaryV);add(v.hasSecondary);}
  for(const auto& v:c){add(v.red);add(v.green);add(v.blue);add(v.alpha);add(v.valid);}
+ const bool haveSkin=skinWeights&&skinWeights->size()==p.size();add(haveSkin);
+ if(haveSkin)for(size_t i=0;i<skinWeights->size();++i){
+  const auto key=storylandSubdivisionSkinKey(&(*skinWeights)[i],i);add(key.unresolvedVertex);add(key.influenceCount);
+  for(uint32_t n=0;n<key.influenceCount;++n){add(key.influences[n].first);add(key.influences[n].second);}
+ }
  return h;
 }
 static std::shared_ptr<StorylandSubdivMesh> refine(const std::vector<StorylandModelPoint>& points,
  const std::vector<StorylandModelTriangle>& triangles,const std::vector<StorylandModelTexcoord>& uv,
- const std::vector<StorylandModelPrelight>& colours){
- const char* modelName="";Category category=CATEGORY_VEHICLE;
+ const std::vector<StorylandModelPrelight>& colours,Category category,
+ const std::vector<StorylandModelSkinWeights>* skinWeights=nullptr){
+ const char* modelName="";
  const int32 numVertices=int32(points.size()),numTriangles=int32(triangles.size());
  const bool secondary=uv.size()==points.size()&&std::all_of(uv.begin(),uv.end(),[](const auto& v){return v.hasSecondary;});
  const int32 numTexCoords=uv.size()==points.size()?(secondary?2:1):0;
@@ -527,7 +545,8 @@ static std::shared_ptr<StorylandSubdivMesh> refine(const std::vector<StorylandMo
     // otherwise every texture seam becomes a subdivision boundary and visible cracks appear.
     // Ambiguous joins are separated into manifold patches below, with their
     // shared boundary positions pinned so subdivision does not open cracks.
-    std::map<PositionKey, int32> positionMap;
+    std::map<SkinPositionKey, int32> positionMap;
+    const bool haveSkin=category==CATEGORY_ORGANIC&&skinWeights&&skinWeights->size()==points.size();
     std::vector<int32> sourceToTopo(numVertices, -1);
     std::vector<OSDVec3> basePositions;
     basePositions.reserve(numVertices);
@@ -536,8 +555,9 @@ static std::shared_ptr<StorylandSubdivMesh> refine(const std::vector<StorylandMo
             LogSkip(modelName, "non-finite source position");
             return nullptr;
         }
-        PositionKey key(sourceVertices[i]);
-        std::map<PositionKey, int32>::iterator found = positionMap.find(key);
+        SkinPositionKey key{PositionKey(sourceVertices[i]),
+            storylandSubdivisionSkinKey(haveSkin?&(*skinWeights)[i]:nullptr,size_t(i))};
+        auto found = positionMap.find(key);
         if(found == positionMap.end()){
             int32 topo = (int32)basePositions.size();
             OSDVec3 p = { sourceVertices[i].x, sourceVertices[i].y, sourceVertices[i].z };
@@ -644,19 +664,23 @@ static std::shared_ptr<StorylandSubdivMesh> refine(const std::vector<StorylandMo
         e.face[e.count++]=f;}
     if(!ValidateWeldedManifoldTopology(faceVertices,int32(basePositions.size()),edges)){
         LogSkip(modelName,"invalid split topology");return {};}
-    std::vector<float> cornerWeights(pinnedCorners.size(),Sdc::Crease::SHARPNESS_INFINITE);
-
-    const float creaseCos = cosf(CreaseAngleDegrees * (kPi / 180.0f));
+    const float creaseCos = cosf((category == CATEGORY_WORLD ? 50.f : CreaseAngleDegrees) * (kPi / 180.0f));
     const float curvedCos = cosf(MinCurvedAngleDegrees * (kPi / 180.0f));
     int32 interiorEdges = 0;
     int32 curvedEdges = 0;
     std::vector<Far::Index> creasePairs;
     std::vector<float> creaseWeights;
+    std::vector<std::vector<int32>> protectedNeighbours(basePositions.size());
 
     for(std::map<EdgeKey, EdgeInfo>::const_iterator it = edges.begin(); it != edges.end(); ++it){
         EdgeInfo const &info = it->second;
-        if(info.count != 2)
+        if(info.count != 2){
+            if(category == CATEGORY_VEHICLE && info.count == 1 && !triangles[info.face[0]].vehicleWheel){
+                protectedNeighbours[it->first.a].push_back(it->first.b);
+                protectedNeighbours[it->first.b].push_back(it->first.a);
+            }
             continue;
+        }
         interiorEdges++;
 
         const int32 face0 = info.face[0];
@@ -665,20 +689,42 @@ static std::shared_ptr<StorylandSubdivMesh> refine(const std::vector<StorylandMo
         bool materialBoundary = sourceTriangles[face0].matId != sourceTriangles[face1].matId;
         bool authoredNormalSeam = authored && SourceNormalSeam(faceVertices, sourceFaceVertices, sourceNormals, face0, face1, it->first);
         bool partBoundary = triangles[face0].vehiclePart != triangles[face1].vehiclePart || triangles[face0].damagedPart != triangles[face1].damagedPart || triangles[face0].vehicleWheel != triangles[face1].vehicleWheel;
-        bool sharp = normalDot <= creaseCos || authoredNormalSeam || partBoundary ||
-                     (PreserveMaterialBoundaries && materialBoundary);
+        const bool vehicleMaterialBoundary = category == CATEGORY_VEHICLE && materialBoundary &&
+            !(triangles[face0].vehicleWheel && triangles[face1].vehicleWheel);
+        bool sharp = normalDot <= creaseCos || authoredNormalSeam || partBoundary || vehicleMaterialBoundary;
 
         if(sharp){
             creasePairs.push_back(it->first.a);
             creasePairs.push_back(it->first.b);
             creaseWeights.push_back(Sdc::Crease::SHARPNESS_INFINITE);
+            if(category == CATEGORY_VEHICLE &&
+                !(triangles[face0].vehicleWheel && triangles[face1].vehicleWheel)){
+                protectedNeighbours[it->first.a].push_back(it->first.b);
+                protectedNeighbours[it->first.b].push_back(it->first.a);
+            }
         }else if(normalDot < curvedCos){
             curvedEdges++;
         }
     }
 
-    const int32 minCurvedEdges = category == CATEGORY_WORLD ?
-        std::max(4, interiorEdges / 25) : std::max(2, interiorEdges / 100);
+    if(category == CATEGORY_VEHICLE){
+        std::set<Far::Index> corners(pinnedCorners.begin(), pinnedCorners.end());
+        const float straightLimit = -cosf(30.f * (kPi / 180.0f));
+        for(size_t vertex = 0; vertex < protectedNeighbours.size(); ++vertex){
+            auto& neighbours = protectedNeighbours[vertex];
+            std::sort(neighbours.begin(), neighbours.end());
+            neighbours.erase(std::unique(neighbours.begin(), neighbours.end()), neighbours.end());
+            if(neighbours.empty()) continue;
+            if(neighbours.size() != 2){ corners.insert(Far::Index(vertex)); continue; }
+            const OSDVec3 first = Normalize(Sub(basePositions[neighbours[0]], basePositions[vertex]));
+            const OSDVec3 second = Normalize(Sub(basePositions[neighbours[1]], basePositions[vertex]));
+            if(Dot(first, second) > straightLimit) corners.insert(Far::Index(vertex));
+        }
+        pinnedCorners.assign(corners.begin(), corners.end());
+    }
+    std::vector<float> cornerWeights(pinnedCorners.size(), Sdc::Crease::SHARPNESS_INFINITE);
+
+    const int32 minCurvedEdges = std::max(2, interiorEdges / 100);
     if(interiorEdges == 0 || curvedEdges < minCurvedEdges){
         LogSkip(modelName, "mesh is predominantly flat/hard-edged");
         return nullptr;
@@ -940,15 +986,18 @@ static void releaseSubdivisionStorage(size_t limit){
 }
 void storylandClearSubdivisionCache(){cache.clear();cacheBytes=0;++subdivisionGeneration;}
 std::shared_ptr<const StorylandSubdivMesh> storylandAeroSubdivide(const std::vector<StorylandModelPoint>& p,
- const std::vector<StorylandModelTriangle>& t,const std::vector<StorylandModelTexcoord>& uv,const std::vector<StorylandModelPrelight>& c){
+ const std::vector<StorylandModelTriangle>& t,const std::vector<StorylandModelTexcoord>& uv,const std::vector<StorylandModelPrelight>& c,
+ bool preserveVehicleDetails,const std::vector<StorylandModelSkinWeights>* skinWeights){
     if(p.empty()||p.size()>65535||t.empty()||t.size()>6000)return {};
-    const uint64_t key=keyFor(p,t,uv,c);
+    const Category category=preserveVehicleDetails?CATEGORY_VEHICLE:CATEGORY_ORGANIC;
+    if(category!=CATEGORY_ORGANIC)skinWeights=nullptr;
+    const uint64_t key=keyFor(p,t,uv,c,category,skinWeights);
     auto found=cache.find(key);if(found!=cache.end())return found->second;
     constexpr size_t budget=128u*1024u*1024u;
     // Leave working space before OpenSubdiv allocates its temporary topology.
     releaseSubdivisionStorage(budget-32u*1024u*1024u);
     try{
-        auto mesh=refine(p,t,uv,c);
+        auto mesh=refine(p,t,uv,c,category,skinWeights);
         const size_t bytes=subdivisionStorageBytes(mesh);
         if(bytes<=budget){
             releaseSubdivisionStorage(budget-bytes);
@@ -977,7 +1026,7 @@ std::shared_ptr<const StorylandSubdivMesh> storylandAeroSubdivideWorld(
         }
     }
     if (points.empty() || points.size() > 65535 || triangles.empty() || triangles.size() > 6000) return {};
-    const uint64_t key = keyFor(points, triangles, uv, colours);
+    const uint64_t key = keyFor(points, triangles, uv, colours, CATEGORY_WORLD);
     const auto found = cache.find(key);
     if (found != cache.end()) return found->second;
     if (!worldSubdivisionJob.result.valid()) {
@@ -990,7 +1039,7 @@ std::shared_ptr<const StorylandSubdivMesh> storylandAeroSubdivideWorld(
              uv = std::move(uv), colours = std::move(colours), generation = worldSubdivisionJob.generation]() -> std::shared_ptr<const StorylandSubdivMesh> {
                 try {
                     if (generation != subdivisionGeneration.load()) return {};
-                    auto result = refine(points, triangles, uv, colours);
+                    auto result = refine(points, triangles, uv, colours, CATEGORY_WORLD);
                     if (generation != subdivisionGeneration.load()) return {};
                     return result;
                 } catch (const std::exception&) {

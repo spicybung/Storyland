@@ -2,8 +2,8 @@
 #include <cstdint>
 #include <algorithm>
 #include <cmath>
-#include "src/re/reVCS/audio/storyland_vcs_audio_random.h"
-#include "src/re/reVCS/audio/storyland_vcs_suspension_audio.h"
+#include "src/re/reVCS/audio/AudioRandom.h"
+#include "src/re/reVCS/audio/SuspensionAudio.h"
 
 struct StorylandScriptSoundDefinition {
     int sample=-1;

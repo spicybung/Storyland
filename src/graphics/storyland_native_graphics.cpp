@@ -12,12 +12,14 @@ int read16(const std::vector<uint8_t>& bytes,size_t offset) {
     return int16_t(uint16_t(bytes[offset]) | uint16_t(bytes[offset+1])<<8);
 }
 }
-bool StorylandNativeTimecycle::load(const std::vector<uint8_t>& dtz,bool vcs,std::string& error) {
+bool StorylandNativeTimecycle::load(const std::vector<uint8_t>& dtz,bool vcs,std::string& error,bool psp) {
     loaded=false;
     const size_t base=read32(dtz,vcs?0xB4:0xB0);
     constexpr size_t samples=24*8, start=0x280;
-    const size_t cloudStart=start+33*samples+4*samples+(vcs?2*samples:0)+samples;
-    const size_t requiredSize=vcs?0x3280u:cloudStart+9*samples;
+    const bool vcsPs2=vcs&&!psp;
+    const size_t cloudStart=start+33*samples+4*samples+(vcsPs2?2*samples:0)+samples;
+    const size_t waterStart=cloudStart+12*samples;
+    const size_t requiredSize=vcsPs2?0x3280u:vcs?0x2B00u:cloudStart+9*samples;
     if(base<0xC0||base>dtz.size()||requiredSize>dtz.size()-base) {
         error="Native timecycle tables are missing or truncated.";return false;
     }
@@ -46,13 +48,17 @@ bool StorylandNativeTimecycle::load(const std::vector<uint8_t>& dtz,bool vcs,std
         entry.poleShadowStrength=dtz[base+start+32*samples+index];
         entry.farClip=float(read16(dtz,base+start+33*samples+index*2));
         entry.fogStart=float(read16(dtz,base+start+35*samples+index*2));
-        if(vcs) {
+        if(vcsPs2) {
             entry.radiosityIntensity=float(dtz[base+0x1E40+index]);
             entry.radiosityLimit=float(dtz[base+0x1F00+index]);
             entry.frameGlowIntensity=readFloat(base+0x2C80+index*4);
             entry.frameGlowRadius=readFloat(base+0x2F80+index*4);
             entry.frameFilter={dtz[base+0x2740+index],dtz[base+0x2800+index],dtz[base+0x28C0+index]};
+        } else if(vcs) {
+            entry.frameFilter={dtz[base+0x25C0+index],dtz[base+0x2680+index],dtz[base+0x2740+index]};
         }
+        if(vcs)for(size_t channel=0;channel<entry.water.size();++channel)
+            entry.water[channel]=dtz[base+waterStart+channel*samples+index];
         const auto cloud=[&](size_t channel) {
             return std::array<uint8_t,3>{dtz[base+cloudStart+channel*samples+index],
                 dtz[base+cloudStart+(channel+1)*samples+index],dtz[base+cloudStart+(channel+2)*samples+index]};

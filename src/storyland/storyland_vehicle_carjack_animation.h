@@ -6,6 +6,7 @@ struct StorylandVehicleCarjackSample {
     bool active=false;
     bool rightHandSide=false;
     bool motorcycleVictim=false;
+    bool quickJack=false;
     float fraction=0;
     float elapsed=0;
     std::array<float,3> door{};
@@ -16,16 +17,26 @@ inline StorylandVehicleCarjackSample storylandVehicleCarjackSample(
     StorylandVehicleCarjackSample result;
     if(vehicleSlot>=runtime.vehicles.size())return result;
     const auto& vehicle=runtime.vehicles[vehicleSlot];
-    const bool motorcycle=vehicle.nativeDefinition.vcsModelLayout&&vehicle.nativeDefinition.motorcycle();
+    const bool motorcycle=vehicle.nativeDefinition.motorcycle();
     if(vehicle.nativeDefinition.nativeType!=0&&!motorcycle)return result;
+    const bool playerQuick=runtime.vehicleEntryVariant==StorylandVehicleEntryVariant::QuickJack;
+    const auto playerPhase=runtime.vehiclePhase.phase;
+    const bool playerPairedPhase=motorcycle?
+        (playerPhase==StorylandVehiclePhase::PullOut||playerPhase==StorylandVehiclePhase::GetIn):
+        playerPhase==(playerQuick?StorylandVehiclePhase::GetIn:StorylandVehiclePhase::PullOut);
     if(runtime.vehicleAction==StorylandVehicleAction::Hijack&&
         runtime.transitionVehicle==int32_t(vehicleSlot)&&runtime.vehicleTransitionPrepared&&
-        runtime.vehiclePhase.phase==StorylandVehiclePhase::PullOut) {
+        playerPairedPhase) {
         result.active=true;
         result.rightHandSide=runtime.vehicleExitRight;
         result.motorcycleVictim=motorcycle;
+        result.quickJack=playerQuick;
         result.fraction=runtime.vehiclePhase.fraction;
         result.elapsed=runtime.vehiclePhase.elapsed;
+        if(motorcycle)result.elapsed=std::max(0.0f,runtime.vehicleActionTime-
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Approach)]-
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Align)]-
+            runtime.vehicleTiming.seconds[unsigned(StorylandVehiclePhase::Open)]);
         result.door={runtime.vehicleActionDoor.x,runtime.vehicleActionDoor.y,runtime.vehicleActionDoor.z};
         return result;
     }
@@ -36,12 +47,21 @@ inline StorylandVehicleCarjackSample storylandVehicleCarjackSample(
         if(task.vehicle!=vehicle.scriptHandle||task.exiting||!task.hijacking||
             !task.animating||task.driverRemoved)continue;
         StorylandVehiclePhaseTiming timing;timing.seconds=task.phaseSeconds;
+        const float elapsed=float(world.gameMilliseconds-task.startedAt)*.001f;
         const auto sample=storylandSampleVehicleTransition(StorylandVehicleAction::Hijack,
-            timing,float(world.gameMilliseconds-task.startedAt)*.001f);
-        if(sample.phase!=StorylandVehiclePhase::PullOut)continue;
+            timing,elapsed);
+        const bool pairedPhase=motorcycle?
+            (sample.phase==StorylandVehiclePhase::PullOut||sample.phase==StorylandVehiclePhase::GetIn):
+            sample.phase==(task.quickJack?StorylandVehiclePhase::GetIn:StorylandVehiclePhase::PullOut);
+        if(!pairedPhase)continue;
         result.active=true;result.rightHandSide=task.rightHandSide;
         result.motorcycleVictim=motorcycle;
+        result.quickJack=task.quickJack;
         result.fraction=sample.fraction;result.elapsed=sample.elapsed;result.door=task.door;
+        if(motorcycle)result.elapsed=std::max(0.0f,elapsed-
+            timing.seconds[unsigned(StorylandVehiclePhase::Approach)]-
+            timing.seconds[unsigned(StorylandVehiclePhase::Align)]-
+            timing.seconds[unsigned(StorylandVehiclePhase::Open)]);
         return result;
     }
     return result;
@@ -55,6 +75,7 @@ inline bool storylandSampleVehicleCarjackVictim(StorylandPlayTestAnimation& anim
     StorylandAnimationTransition* transition=nullptr,bool skinGeometry=true) {
     if(!sample.active)return false;
     auto options=animation.vehicleAnimationOptions(definition);
+    if(sample.quickJack)options.variant=StorylandVehicleEntryVariant::QuickJack;
     options.rightHandSide=sample.rightHandSide;options.rootMotion=true;options.seatRelative=true;
     options.skinGeometry=skinGeometry;
     options.elapsedSeconds=now;options.transition=transition;

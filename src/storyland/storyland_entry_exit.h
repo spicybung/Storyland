@@ -108,7 +108,7 @@ inline bool storylandResolveEntryExitWarp(const StorylandEntryExit& entry,
 }
 
 inline void storylandResolveEntryExitAreas(std::vector<StorylandEntryExit>& entries) {
-    const auto near=[](const StorylandNativePoint& first,const StorylandNativePoint& second) {
+    const auto positionsAreClose=[](const StorylandNativePoint& first,const StorylandNativePoint& second) {
         return std::hypot(first.x-second.x,first.y-second.y,first.z-second.z)<3.0f;
     };
     for(size_t index=0;index<entries.size();++index) {
@@ -116,7 +116,7 @@ inline void storylandResolveEntryExitAreas(std::vector<StorylandEntryExit>& entr
         if(entry.name.empty()||entry.sourceArea!=0||entry.destinationArea!=0)continue;
         for(size_t other=0;other<entries.size();++other) {
             if(index==other||entries[other].name!=entry.name||entries[other].destinationArea<=0)continue;
-            if(near(entry.entrance,entries[other].exit)) {
+            if(positionsAreClose(entry.entrance,entries[other].exit)) {
                 entry.sourceArea=entries[other].destinationArea;
                 break;
             }

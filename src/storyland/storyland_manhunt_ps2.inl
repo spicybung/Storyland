@@ -136,20 +136,14 @@ static bool manhuntPs2Geometry(const std::vector<uint8_t> &bytes, size_t marker,
     if (marker < 64 || !modelRangeFits(marker, 64, limit) || modelReadU32(bytes, marker) != 0x50533244u)
         return false;
     const size_t header = marker - 64, descriptors = marker + 16;
-    uint32_t count = 0;
-    size_t packets = 0;
-    for (uint32_t i = 1; i <= 4096; ++i) {
-        const size_t probe = descriptors + size_t(i) * 48;
-        if (!modelRangeFits(probe, 36, limit))
-            break;
-        if (((modelReadU32(bytes, probe) >> 28) & 7) == 6 && modelReadU32(bytes, probe + 16) == 0x6C018000u) {
-            count = i;
-            packets = probe;
-            break;
-        }
-    }
-    if (!count)
-        return false;
+    const uint32_t packed = modelReadU32(bytes, header + 16);
+    const uint32_t count = packed >> 20;
+    const size_t size = packed & 0xFFFFFu;
+    const size_t first = modelReadU16(bytes, header + 26);
+    if (!count || first < 80 + size_t(count) * 48 || first >= size ||
+        !modelRangeFits(header, size, limit)) return false;
+    const size_t packets = header + first;
+    limit = header + size;
     StorylandPreviewTransform transform;
     transform.valid = true;
     transform.sx = modelReadF32(bytes, header + 40);

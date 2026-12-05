@@ -6,9 +6,8 @@
 #include <array>
 #include <cmath>
 
-// Keep the physics capsule outside the wall while reducing the visual gap
-// between the authored hanging pose and the ledge. The correction is bounded
-// because the original SA clip and Leeds player skeleton have different binds.
+// Align the retargeted grip without moving the collision capsule. The Leeds
+// finger frames reach the lip above and in front of the hand origins.
 inline bool storylandAlignClimbVisual(const StorylandModelFile& model,
     const StorylandExtendedMovement& climb,const StorylandNativePoint& position,float heading,
     std::vector<StorylandModelPoint>& points,std::vector<std::array<float,16>>& frames) {
@@ -21,14 +20,18 @@ inline bool storylandAlignClimbVisual(const StorylandModelFile& model,
     if(weight<=0)return true;
     std::array<float,16> frame{};
     StorylandNativePoint right{},left{};
-    if(!storylandStandingPedWorldFrame(model,position,heading,1.8f,frame)||
-        !storylandPoseBoneWorldPoint(model,frames,24,frame,right)||
-        !storylandPoseBoneWorldPoint(model,frames,34,frame,left))return false;
+    if(!storylandStandingPedWorldFrame(model,position,heading,1.8f,frame))return false;
+    const bool fingers=storylandPoseBoneWorldPoint(model,frames,25,frame,right)&&
+        storylandPoseBoneWorldPoint(model,frames,35,frame,left);
+    if(!fingers&&(!storylandPoseBoneWorldPoint(model,frames,24,frame,right)||
+        !storylandPoseBoneWorldPoint(model,frames,34,frame,left)))return false;
     const float radians=heading*.0174532925199433f;
     const float x=std::cos(radians),y=std::sin(radians);
     const float midX=(right.x+left.x)*.5f,midY=(right.y+left.y)*.5f,midZ=(right.z+left.z)*.5f;
-    const float correction=std::clamp((climb.climbLedge.x-midX)*x+(climb.climbLedge.y-midY)*y,-.12f,.12f)*weight;
-    const float height=std::clamp(climb.climbLedge.z-midZ,-.05f,.05f)*weight;
+    // A hanging capsule sits 0.40 m outside the edge. The retail finger
+    // midpoint is 0.11 m ahead of Toni's origin and 0.02 m behind Victor's.
+    const float correction=std::clamp((climb.climbLedge.x-midX)*x+(climb.climbLedge.y-midY)*y,-.5f,.5f)*weight;
+    const float height=std::clamp(climb.climbLedge.z-midZ,-.15f,.15f)*weight;
     const float scaleSquared=frame[0]*frame[0]+frame[1]*frame[1]+frame[2]*frame[2];
     if(!std::isfinite(correction)||!std::isfinite(height)||scaleSquared<1e-10f)return false;
     const std::array<float,3> worldDelta{x*correction,y*correction,height};

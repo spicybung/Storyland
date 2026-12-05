@@ -1,3 +1,6 @@
+#include <limits>
+#include "src/storyland/storyland_vu_triangle.h"
+
 namespace {
 struct NativeBodyFrame {
     Point origin,forward,right,up,minimum,maximum;
@@ -135,19 +138,76 @@ Point nativeClosestTriangle(Point p,Point a,Point b,Point c) {
 bool nativeVehicleSpheresClear(Point position,const StorylandNativeBody& body,
     const StorylandNativeCollisionModel& model,const std::array<float,16>& matrix,
     bool groundContacts=false,float* groundLift=nullptr,StorylandNativeContact* output=nullptr,
-    float sphereInset=.002f) {
-    const auto contact=[&](Point center,Point closest,float radius) {
-        const Point delta=sub(center,closest);const float distance=length(delta);
-        if(distance>=radius)return false;
-        const float depth=radius-distance;
-        if(groundContacts&&distance>1e-6f&&delta.z/distance>.65f&&depth<.5f) {
-            const float lift=depth/(delta.z/distance);
-            if(output&&(!groundLift||lift>*groundLift))*output={closest,mul(delta,1.0f/distance),true,depth};
+    float sphereInset=.002f,bool lcsEmbeddedBox=false) {
+    const bool retailRoad=body.collectRoadContacts;
+    const bool useVuTriangles=retailRoad&&!body.pspCollision&&StorylandVuTriangle::rigid(matrix);
+    const bool collect=output&&retailRoad;
+    bool blocked=false;
+    bool sphereSelected=false;
+    float closestDistanceSquared=1.0e24f;
+    StorylandNativeContactPoint sphereContact;
+    std::vector<StorylandNativeContactPoint> contacts;
+    const auto wheelStepContact=[&](Point point,Point normal,float depth,bool spherePair) {
+        return groundContacts&&!spherePair&&body.wheelStepModel==&model&&
+            body.wheelStepMaximumLift>0&&normal.z>.05f&&
+            std::fabs(point.z-body.wheelStepTop)<=body.wheelStepTolerance&&
+            depth/normal.z<=body.wheelStepMaximumLift;
+    };
+    const auto publishContact=[&](Point point,Point normal,float depth,uint8_t surfaceA,uint8_t surfaceB,
+        bool spherePair=false,uint8_t pieceA=0,uint8_t pieceB=0) {
+        const bool valid=finite(point)&&finite(normal)&&length(normal)>.99f&&
+            std::isfinite(depth)&&(retailRoad?depth>=0:depth>0);
+        const bool wheelStep=valid&&wheelStepContact(point,normal,depth,spherePair);
+        const bool supporting=valid&&!spherePair&&groundContacts&&
+            ((normal.z>.65f&&depth<.5f)||wheelStep);
+        if(supporting) {
+            const float lift=depth/normal.z;
+            if(output&&!blocked&&(!groundLift||lift>*groundLift)) {
+                *output={point,wheelStep?body.wheelStepNormal:normal,true,depth};
+                output->surfaceA=surfaceA;output->surfaceB=surfaceB;
+                output->pieceA=pieceA;output->pieceB=pieceB;
+            }
             if(groundLift)*groundLift=std::max(*groundLift,lift);
             return false;
         }
-        if(output&&distance>1e-6f)*output={closest,mul(delta,1.0f/distance),true,depth};
+        if(output&&valid&&(!blocked||!output->valid)) {
+            *output={point,normal,true,depth};
+            output->surfaceA=surfaceA;output->surfaceB=surfaceB;
+                output->pieceA=pieceA;output->pieceB=pieceB;
+        }
+        blocked=true;
         return true;
+    };
+    // Retail ProcessColModels: spheres first, boxes second, VU triangles last.
+    // A single output slot is updated for each source sphere. Primitive ties
+    // are strict; a containing sphere clamps the selection distance to zero.
+    // VCS PS2 0x2B9F24–0x2BA448, 0x128F60 and 0x129150.
+    bool selectedSpherePair=false;
+    unsigned generatedContacts=0;
+    const auto registerContact=[&](Point point,Point normal,float depth,uint8_t surfaceA,uint8_t surfaceB,
+        float distanceSquared,bool triangle=false,bool embedded=false,bool spherePair=false,uint8_t pieceA=0,uint8_t pieceB=0) {
+        if(!retailRoad)return publishContact(point,normal,depth,surfaceA,surfaceB,spherePair,pieceA,pieceB);
+        if(!finite(point)||!finite(normal)||length(normal)<.99f||!std::isfinite(depth)||depth<0)return false;
+        if(triangle) {
+            if(sphereSelected&&!(depth>sphereContact.penetration))return false;
+        } else {
+            if(!(distanceSquared<closestDistanceSquared))return false;
+            // The inside-box branches do not update the shared distance.
+            if(!embedded)closestDistanceSquared=distanceSquared;
+        }
+        sphereContact={point,normal,depth,surfaceA,surfaceB,pieceA,pieceB};
+        sphereSelected=true;
+        selectedSpherePair=spherePair;
+        return false;
+    };
+    const auto contact=[&](Point center,Point closest,float radius,uint8_t surfaceA,uint8_t surfaceB,
+        bool triangle=false,uint8_t pieceA=0,uint8_t pieceB=0) {
+        const Point delta=sub(center,closest);const float distance=length(delta);
+        if(distance>=radius)return false;
+        // A coincident point has no geometric normal; it can block movement
+        // but must not introduce an arbitrary upward collision force.
+        const Point normal=distance>1e-6f?mul(delta,1.0f/distance):Point{};
+        return registerContact(closest,normal,radius-distance,surfaceA,surfaceB,distance*distance,triangle,false,false,pieceA,pieceB);
     };
     const Point axes[]={{matrix[0],matrix[1],matrix[2]},
         {matrix[4],matrix[5],matrix[6]},{matrix[8],matrix[9],matrix[10]}};
@@ -180,27 +240,111 @@ bool nativeVehicleSpheresClear(Point position,const StorylandNativeBody& body,
     };
     for(const auto& sphere:body.collision->spheres) {
         if(sphere.radius<=0)continue;
+        sphereContact={};sphereSelected=false;selectedSpherePair=false;closestDistanceSquared=1.0e24f;
         const Point center=add(position,nativeInstancePoint(body.collisionTransform,sphere.center));
-        const float radius=std::max(0.0f,sphere.radius-sphereInset);
+        const float radius=std::max(0.0f,sphere.radius-(retailRoad?0.0f:sphereInset));
         const float reach=radius+.001f;
         if(center.x-worldMaximum.x>reach||worldMinimum.x-center.x>reach||
             center.y-worldMaximum.y>reach||worldMinimum.y-center.y>reach||
             center.z-worldMaximum.z>reach||worldMinimum.z-center.z>reach)continue;
         if(length(sub(center,closestBox(center,model.minimum,model.maximum)))>=radius)continue;
-        for(const auto& box:model.boxes)
-            if(contact(center,closestBox(center,box.minimum,box.maximum),radius))return false;
-        for(const auto& other:model.spheres) {
-            const Point otherCenter=nativeInstancePoint(matrix,other.center);
-            const Point delta=sub(center,otherCenter);
-            const float separation=length(delta),otherRadius=other.radius*scale;
-            if(separation>=radius+otherRadius)continue;
-            if(output&&separation>1e-6f) {
-                const Point normal=mul(delta,1.0f/separation);
-                *output={add(otherCenter,mul(normal,otherRadius)),normal,true,
-                    radius+otherRadius-separation};
+        const auto processOtherSpheres=[&]() {
+            for(const auto& other:model.spheres) {
+                const Point otherCenter=nativeInstancePoint(matrix,other.center);
+                const float otherRadius=other.radius*scale;
+                const Point delta=sub(center,otherCenter);
+                const float separation=length(delta);
+                if(separation>=radius+otherRadius)continue;
+                if(retailRoad&&separation==0)continue; // VCS 0x128FD0 rejects coincident centres.
+                const Point normal=separation>0?mul(delta,1.0f/separation):Point{};
+                const float distance=std::max(0.0f,separation-otherRadius);
+                const Point point=retailRoad?sub(center,mul(normal,distance)):
+                    add(otherCenter,mul(normal,otherRadius));
+                const float depth=radius+otherRadius-separation;
+                if(registerContact(point,normal,depth,sphere.surface,other.surface,
+                    distance*distance,false,false,true,sphere.piece,other.piece))return true;
             }
             return false;
+        };
+        if(retailRoad)processOtherSpheres();
+        for(const auto& box:model.boxes) {
+            const Point closest=closestBox(center,box.minimum,box.maximum);
+            const Point offset=sub(center,closest);
+            if(dot(offset,offset)>1e-12f) {
+                if(contact(center,closest,radius,sphere.surface,box.surface,false,sphere.piece,box.piece)&&!collect)return false;
+                continue;
+            }
+            // A sphere whose center is inside a box has no closest-point
+            // direction. Use the nearest box face for a finite separating
+            // normal and enough depth to place the entire sphere outside.
+            const Point origin{matrix[12],matrix[13],matrix[14]};
+            const Point relative=sub(center,origin);
+            const float boxLow[]={box.minimum.x,box.minimum.y,box.minimum.z};
+            const float boxHigh[]={box.maximum.x,box.maximum.y,box.maximum.z};
+            Point normal{};
+            float distance=std::numeric_limits<float>::infinity();
+            float coordinates[3]{};
+            for(size_t axis=0;axis<3;++axis) {
+                if(squaredLengths[axis]<=1e-12f)continue;
+                const float axisLength=std::sqrt(squaredLengths[axis]);
+                const float coordinate=dot(relative,axes[axis])/squaredLengths[axis];
+                coordinates[axis]=coordinate;
+                const float toLow=(coordinate-boxLow[axis])*axisLength;
+                const float toHigh=(boxHigh[axis]-coordinate)*axisLength;
+                if(toLow>=0&&toLow<distance) {
+                    distance=toLow;normal=mul(axes[axis],-1.0f/axisLength);
+                }
+                if(toHigh>=0&&toHigh<distance) {
+                    distance=toHigh;normal=mul(axes[axis],1.0f/axisLength);
+                }
+            }
+            if(!std::isfinite(distance))return false;
+            float depth=radius+distance;
+            Point point=add(center,mul(normal,distance));
+            float selectionDistanceSquared=0;
+            if(retailRoad&&!lcsEmbeddedBox) {
+                const float offsets[]={coordinates[0]-(boxLow[0]+boxHigh[0])*.5f,
+                    coordinates[1]-(boxLow[1]+boxHigh[1])*.5f,
+                    coordinates[2]-(boxLow[2]+boxHigh[2])*.5f};
+                float face[3]{};
+                for(size_t axis=0;axis<3;++axis)
+                    face[axis]=(offsets[axis]>0?boxHigh[axis]-coordinates[axis]:
+                        coordinates[axis]-boxLow[axis])*std::sqrt(squaredLengths[axis]);
+                const size_t axis=face[0]<face[1]&&face[0]<face[2]?0:face[1]<face[0]&&face[1]<face[2]?1:2;
+                if(squaredLengths[axis]<=0)continue;
+                normal=mul(axes[axis],(offsets[axis]>0?1.0f:-1.0f)/std::sqrt(squaredLengths[axis]));
+                depth=face[axis];point=sub(center,mul(normal,radius));
+                selectionDistanceSquared=depth*depth;
+            } else if(lcsEmbeddedBox) {
+                // reLCS CCollision::ProcessSphereBox uses the vector from
+                // the box center and the greatest directional face distance.
+                const Point localOffset{coordinates[0]-(boxLow[0]+boxHigh[0])*.5f,
+                    coordinates[1]-(boxLow[1]+boxHigh[1])*.5f,
+                    coordinates[2]-(boxLow[2]+boxHigh[2])*.5f};
+                const float localLength=length(localOffset);
+                selectionDistanceSquared=dot(localOffset,localOffset);
+                if(retailRoad&&localLength==0)continue; // No finite radial normal in the LCS branch.
+                if(localLength>1e-6f) {
+                    const Point worldOffset=add(mul(axes[0],localOffset.x),
+                        add(mul(axes[1],localOffset.y),mul(axes[2],localOffset.z)));
+                    const float worldLength=length(worldOffset);
+                    if(worldLength>1e-6f) {
+                        normal=mul(worldOffset,1.0f/worldLength);
+                        point=sub(center,normal);
+                        const float offsets[]={localOffset.x,localOffset.y,localOffset.z};
+                        depth=0;
+                        for(size_t axis=0;axis<3;++axis) {
+                            const float face=offsets[axis]>0?boxHigh[axis]-coordinates[axis]:
+                                coordinates[axis]-boxLow[axis];
+                            depth=std::max(depth,face*std::sqrt(squaredLengths[axis]));
+                        }
+                    }
+                }
+            }
+            if(registerContact(point,normal,depth,sphere.surface,box.surface,
+                selectionDistanceSquared,false,true,false,sphere.piece,box.piece)&&!collect)return false;
         }
+        if(!retailRoad&&processOtherSpheres())return false;
         if(!triangleBoundsPrepared&&!model.triangles.empty()) {
             triangleBoundsPrepared=true;
             inverseX=cross(axes[1],axes[2]);inverseY=cross(axes[2],axes[0]);inverseZ=cross(axes[0],axes[1]);
@@ -209,13 +353,13 @@ bool nativeVehicleSpheresClear(Point position,const StorylandNativeBody& body,
             if(triangleBounds)inverseExtent={length(inverseX)/std::fabs(determinant),
                 length(inverseY)/std::fabs(determinant),length(inverseZ)/std::fabs(determinant)};
         }
-        Point localMinimum{},localMaximum{};
+        Point localMinimum{},localMaximum{},localCenter{};
         if(triangleBounds) {
             // Reject triangles outside the sphere's conservative bounds in the
             // model frame before transforming their vertices. This also covers
             // scaled and sheared instances without changing the contact test.
             const auto offset=sub(center,{matrix[12],matrix[13],matrix[14]});
-            const Point localCenter{dot(offset,inverseX)/determinant,dot(offset,inverseY)/determinant,
+            localCenter={dot(offset,inverseX)/determinant,dot(offset,inverseY)/determinant,
                 dot(offset,inverseZ)/determinant};
             const auto extent=add(mul(inverseExtent,radius),{.001f,.001f,.001f});
             localMinimum=sub(localCenter,extent);localMaximum=add(localCenter,extent);
@@ -227,14 +371,35 @@ bool nativeVehicleSpheresClear(Point position,const StorylandNativeBody& body,
             const auto& localB=model.vertices[triangle.vertices[1]];
             const auto& localC=model.vertices[triangle.vertices[2]];
             if(triangleBounds&&triangleOutsideBounds(localA,localB,localC,localMinimum,localMaximum))continue;
+            if(useVuTriangles&&triangleBounds) {
+                const auto plane=StorylandVuTriangle::plane(localA,localB,localC);
+                const auto hit=StorylandVuTriangle::sphere(localCenter,radius,localA,localB,localC,plane);
+                if(hit.valid&&registerContact(nativeInstancePoint(matrix,hit.point),
+                    StorylandVuTriangle::rotate(matrix,hit.normal),radius-hit.distance,
+                    sphere.surface,triangle.surface,hit.distance*hit.distance,true,false,false,sphere.piece,0)&&!collect)return false;
+                continue;
+            }
             const Point a=nativeInstancePoint(matrix,localA);
             const Point b=nativeInstancePoint(matrix,localB);
             const Point c=nativeInstancePoint(matrix,localC);
             if(length(cross(sub(b,a),sub(c,a)))<1e-7f)continue;
-            if(contact(center,nativeClosestTriangle(center,a,b,c),radius))return false;
+            if(contact(center,nativeClosestTriangle(center,a,b,c),radius,sphere.surface,triangle.surface,true,sphere.piece,0)&&!collect)return false;
+        }
+        if(retailRoad&&sphereSelected) {
+            const bool wheelStep=wheelStepContact(sphereContact.point,sphereContact.normal,
+                sphereContact.penetration,selectedSpherePair);
+            const bool hit=publishContact(sphereContact.point,sphereContact.normal,
+                sphereContact.penetration,sphereContact.surfaceA,sphereContact.surfaceB,selectedSpherePair,sphereContact.pieceA,sphereContact.pieceB);
+            if(collect) {
+                if(wheelStep)sphereContact.normal=body.wheelStepNormal;
+                contacts.push_back(sphereContact);
+                // Retail PS2 cap: 0x2BA410 compares the output count to 32.
+            } else if(hit)return false;
+            if(++generatedContacts==32)break;
         }
     }
-    return true;
+    if(collect)output->roadContacts=std::move(contacts);
+    return !blocked;
 }
 
 bool storylandNativeVehicleBodiesOverlap(const Point& first,const StorylandNativeBody& firstBody,
@@ -262,11 +427,25 @@ bool storylandNativeVehicleBodiesOverlap(const Point& first,const StorylandNativ
     if(!secondBody.collision)return spheresOverlapBody(first,firstBody,second,secondBody);
     auto matrix=secondBody.collisionTransform;
     matrix[12]+=second.x;matrix[13]+=second.y;matrix[14]+=second.z;
-    if(!nativeVehicleSpheresClear(first,firstBody,*secondBody.collision,matrix,false,nullptr,contact))return true;
+    if(!nativeVehicleSpheresClear(first,firstBody,*secondBody.collision,matrix,false,nullptr,contact,
+        .002f,!firstBody.vcsCollision))return true;
+    // ProcessColModels is directional. Its caller processes A's body spheres
+    // against B, not a second mirrored manifold for the same pair.
+    if(firstBody.collectRoadContacts&&secondBody.collectRoadContacts)return false;
     matrix=firstBody.collisionTransform;
     matrix[12]+=first.x;matrix[13]+=first.y;matrix[14]+=first.z;
-    if(nativeVehicleSpheresClear(second,secondBody,*firstBody.collision,matrix,false,nullptr,contact))return false;
-    if(contact&&contact->valid)contact->normal=mul(contact->normal,-1.0f);
+    if(nativeVehicleSpheresClear(second,secondBody,*firstBody.collision,matrix,false,nullptr,contact,
+        .002f,!secondBody.vcsCollision))return false;
+    if(contact&&contact->valid) {
+        contact->normal=mul(contact->normal,-1.0f);
+        std::swap(contact->surfaceA,contact->surfaceB);
+        std::swap(contact->pieceA,contact->pieceB);
+        for(auto& point:contact->roadContacts) {
+            point.normal=mul(point.normal,-1.0f);
+            std::swap(point.surfaceA,point.surfaceB);
+            std::swap(point.pieceA,point.pieceB);
+        }
+    }
     return true;
 }
 
@@ -328,16 +507,58 @@ static bool nativeBodyClearCandidates(const StorylandNativeWorld& world,const Po
     const StorylandNativeBody& body,const NativeCollisionCandidates& candidates,float* groundLift=nullptr,
     StorylandNativeContact* contact=nullptr) {
     if(!nativeBodyParametersValid(position,body))return false;
-    const auto frame=nativeBodyFrame(position,body);
-    const auto& selected=candidates.values();
+    // Vehicle collision uses the native sphere geometry below and does not
+    // consult the character's oriented box frame. Avoid six trigonometric
+    // evaluations for every vehicle sweep sample.
+    NativeBodyFrame frame{};
+    if(!body.collision)frame=nativeBodyFrame(position,body);
+    const float radius=std::sqrt(body.halfLength*body.halfLength+body.halfWidth*body.halfWidth+
+        std::max(body.height*body.height,body.lower*body.lower));
+    const auto& broadPhase=candidates.values();
+    const size_t side=world.paths.vcs?50u:100u;
+    std::vector<uint32_t> ordered;
+    const std::vector<uint32_t>* selectedValues=&broadPhase;
     const auto* scriptWorld=world.scriptEnvironment;
+    // A host callback can edit native instances during contact handling.
+    // Keep a snapshot in that case, as in the original ordered query.
+    const bool canCallHost=contact&&body.collision&&scriptWorld&&scriptWorld->nativeObjectProperties;
+    // Box-only character queries return a yes/no overlap and do not report a
+    // contact, so candidate order cannot change the result. Avoid rebuilding
+    // native sector order for every position tested during fall recovery.
+    if((body.collision&&world.nativeCollisionSectors.size()==side*side&&broadPhase.size()>=2)||canCallHost) {
+        ordered=storylandOrderNativeSectorCandidates(world,position.x-radius,position.y-radius,
+            position.x+radius,position.y+radius,broadPhase);
+        selectedValues=&ordered;
+    }
+    const auto& selected=*selectedValues;
     const size_t scriptCount=scriptWorld?scriptWorld->objects.size():0;
+    float selectedGroundLift=0;
     for(size_t query=0;query<selected.size()+scriptCount;++query) {
         StorylandNativeCollisionInstance live;
-        if(query>=selected.size()&&!storylandScriptKinematicCollision(*scriptWorld,
-            scriptWorld->objects[query-selected.size()],live))continue;
+        if(query>=selected.size()) {
+            const auto& object=scriptWorld->objects[query-selected.size()];
+            if(object.handle==body.ignoredScriptObject)continue;
+            if(body.physicalObject&&body.collision&&object.dynamic&&!object.positionFrozen&&
+                !object.damage.disableMoveForce&&object.model>=0&&object.area==scriptWorld->area&&
+                object.attachedCharacter<0&&object.attachedVehicle<0) {
+                const auto other=world.collisionModels.find(uint32_t(object.model));
+                if(other!=world.collisionModels.end()&&
+                    (!body.collision->spheres.empty()||!other->second.spheres.empty()))
+                    continue; // Resolved as a moving pair, not an immovable world hit.
+            }
+            if(!storylandScriptKinematicCollision(*scriptWorld,object,live)) {
+                if(!object.dynamic||!object.collisionEnabled||!object.damage.visible||
+                    object.area!=scriptWorld->area||object.model<0||object.attachedCharacter>=0||
+                    object.attachedVehicle>=0)continue;
+                live.modelId=uint32_t(object.model);
+                live.matrix=storylandScriptObjectMatrix(object.x,object.y,object.z,
+                    object.rotationX,object.rotationY,object.heading);
+            }
+        }
         if(query<selected.size()&&selected[query]>=world.instances.size())continue;
         const auto& instance=query>=selected.size()?live:world.instances[selected[query]];
+        if(query<selected.size()&&scriptWorld&&scriptWorld->lcsExtendedWorld.deletedNativeObjects.count(
+            (uint64_t(instance.poolHeader)<<32)|instance.poolIndex))continue;
         if(query<selected.size()&&!(instance.nativeSectorLists&body.sectorLists))continue;
         if(world.paths.vcs&&!instance.nativeUsesCollision)continue;
         const auto found=world.collisionModels.find(instance.modelId);
@@ -345,11 +566,59 @@ static bool nativeBodyClearCandidates(const StorylandNativeWorld& world,const Po
         const auto& model=found->second;
         if(!world.collisionModelEnabled(model))continue;
         if(body.collision) {
-            if(!nativeVehicleSpheresClear(position,body,model,instance.matrix,true,groundLift,contact))return false;
+            float modelGroundLift=0;
+            StorylandNativeContact modelContact;
+            auto queryBody=body;queryBody.pspCollision=world.nativePsp||body.pspCollision;
+            if(query>=selected.size()||selected[query]!=body.wheelStepInstance)
+                queryBody.wheelStepModel=nullptr;
+            const bool clear=nativeVehicleSpheresClear(position,queryBody,model,instance.matrix,
+                !body.physicalObject,&modelGroundLift,contact?&modelContact:nullptr,.002f,!world.paths.vcs);
+            if(modelContact.valid) {
+                modelContact.bodyPosition=position;
+                modelContact.bodyPositionValid=true;
+                modelContact.bodyYaw=body.yaw;
+                modelContact.bodyYawValid=true;
+                if(query<selected.size()) {
+                    modelContact.nativeInstance=selected[query];
+                    if(instance.poolHeader==0x2c) {
+                        modelContact.staticBuildingOrInfinite=false;
+                        if(scriptWorld&&scriptWorld->nativeObjectProperties) {
+                            StorylandMissionEnvironment::Object::DamageState properties;
+                            if(scriptWorld->nativeObjectProperties(int32_t(instance.modelId),properties))
+                                modelContact.staticBuildingOrInfinite=properties.disableMoveForce;
+                        }
+                    }
+                } else {
+                    const auto& object=scriptWorld->objects[query-selected.size()];
+                    modelContact.scriptObjectHandle=object.handle;
+                    modelContact.staticBuildingOrInfinite=object.damage.disableMoveForce;
+                }
+            }
+            if(!clear) {
+                if(contact)*contact=modelContact;
+                return false;
+            }
+            if(modelGroundLift>selectedGroundLift) {
+                selectedGroundLift=modelGroundLift;
+                if(groundLift)*groundLift=modelGroundLift;
+                if(contact)*contact=modelContact;
+            }
             continue;
         }
         const float minimumSupportNormal=world.paths.vcs?.5f:.70710678f;
-        if(!nativeBoxBodyModelClear(frame,body,model,instance.matrix,minimumSupportNormal))return false;
+        if(!nativeBoxBodyModelClear(frame,body,model,instance.matrix,minimumSupportNormal)) {
+            if(contact&&body.reportBoxContact&&query<selected.size()) {
+                const Point localCenter=mul(add(model.minimum,model.maximum),.5f);
+                const Point center=nativeInstancePoint(instance.matrix,localCenter);
+                const Point away{position.x-center.x,position.y-center.y,0};
+                const float horizontal=length(away);
+                if(finite(center)&&std::isfinite(horizontal)&&horizontal>1e-5f) {
+                    *contact={center,mul(away,1.0f/horizontal),true,0};
+                    contact->nativeInstance=selected[query];
+                }
+            }
+            return false;
+        }
     }
     return true;
 }
@@ -376,7 +645,9 @@ bool storylandNativeWorldSphereContact(const StorylandNativeWorld& world,
     if(!finite(position)||!std::isfinite(radius)||radius<=0||radius>=100||
         std::max({std::fabs(position.x),std::fabs(position.y),std::fabs(position.z)})>1e7f)return false;
     const auto candidates=nativeBodyCandidates(world,position,radius);
-    for(const auto index:candidates.values()) {
+    const auto ordered=storylandOrderNativeSectorCandidates(world,position.x-radius,position.y-radius,
+        position.x+radius,position.y+radius,candidates.values());
+    for(const auto index:ordered) {
         if(index>=world.instances.size())continue;
         const auto& instance=world.instances[index];
         if(!(instance.nativeSectorLists&sectorLists)||!instance.nativeUsesCollision)continue;
@@ -466,10 +737,51 @@ bool storylandNativeBodySweepClear(const StorylandNativeWorld& world,
 }
 
 StorylandNativeMoveResult storylandMoveNativeBody(const StorylandNativeWorld& world,
-    const Point& from,const Point& desired,const StorylandNativeBody& body) {
+    const Point& from,const Point& desired,const StorylandNativeBody& inputBody) {
     StorylandNativeMoveResult result;result.position=from;
+    StorylandNativeBody body=inputBody;
     if(!nativeBodyParametersValid(from,body)||!finite(desired)||length(sub(desired,from))>50)return result;
-    if(!storylandNativeBodyClear(world,result.position,body,&result.contact)) {
+    bool initiallyClear=storylandNativeBodyClear(world,result.position,body,&result.contact);
+    const StorylandNativeCollisionModel* separatingModel=nullptr;
+    std::array<float,16> separatingMatrix{};
+    // An uprooted prop starts at the impact point, possibly already inside
+    // the vehicle. Allow only that vehicle to move out of the overlapping
+    // prop, while still testing every other obstacle along its path.
+    if(!initiallyClear&&body.collision&&body.collectRoadContacts&&!body.physicalObject&&body.ignoredScriptObject<0&&
+        body.impactVehicleIdentity&&world.scriptEnvironment&&result.contact.valid&&
+        result.contact.scriptObjectHandle>=0&&
+        dot(sub(desired,from),result.contact.normal)>0.000001f) {
+        const auto& objects=world.scriptEnvironment->objects;
+        const auto object=std::find_if(objects.begin(),objects.end(),[&](const auto& item) {
+            return item.handle==result.contact.scriptObjectHandle&&item.dynamic&&
+                item.nativeImpactVehicleSlot>=0&&
+                item.nativeImpactVehicleIdentity==body.impactVehicleIdentity;
+        });
+        if(object!=objects.end()&&object->model>=0) {
+            const auto model=world.collisionModels.find(uint32_t(object->model));
+            if(model!=world.collisionModels.end()&&model->second.spheres.size()==1&&
+                std::isfinite(model->second.spheres.front().radius)&&model->second.spheres.front().radius>0&&
+                model->second.boxes.empty()&&model->second.triangles.empty()&&
+                body.collision->spheres.size()<=32&&
+                !result.contact.roadContacts.empty()&&
+                std::all_of(result.contact.roadContacts.begin(),result.contact.roadContacts.end(),
+                    [&](const auto& item) {return finite(item.normal)&&
+                        dot(sub(desired,from),item.normal)>=-0.000001f;})) {
+                const auto sourceMatrix=storylandScriptObjectMatrix(object->x,object->y,object->z,
+                    object->rotationX,object->rotationY,object->heading);
+                auto separatingBody=body;
+                separatingBody.ignoredScriptObject=object->handle;
+                if(storylandNativeBodyClear(world,from,separatingBody)) {
+                    body=separatingBody;
+                    separatingModel=&model->second;
+                    separatingMatrix=sourceMatrix;
+                    initiallyClear=true;
+                    result.contact={};
+                }
+            }
+        }
+    }
+    if(!initiallyClear) {
         bool recovered=false;
         const auto recoveryCandidates=nativeBodyCandidates(world,from,
             8.0f+body.halfLength+body.halfWidth+body.height+std::fabs(body.lower));
@@ -520,7 +832,10 @@ StorylandNativeMoveResult storylandMoveNativeBody(const StorylandNativeWorld& wo
                 }
             }
         }
-        for(unsigned step=1;step<=(body.collision?10u:80u)&&!recovered;++step) {
+        // Character recovery above has already tested every position in this
+        // fallback. Repeating the same 80 shells cannot find another result.
+        for(unsigned step=1;!(body.character&&!body.collision)&&
+            step<=(body.collision?10u:80u)&&!recovered;++step) {
             const float radius=step*(body.collision?.05f:.1f);
             for(unsigned direction=body.collision?16u:0u;direction<(body.collision?17u:18u);++direction) {
                 const float angle=direction*6.28318530718f/16;
@@ -537,6 +852,18 @@ StorylandNativeMoveResult storylandMoveNativeBody(const StorylandNativeWorld& wo
     if(!result.recovered||!body.collision)result.contact={};
     bool supportContact=result.contact.valid&&result.contact.normal.z>.65f;
     const auto delta=sub(desired,from);
+    const auto retainContact=[&](const StorylandNativeContact& contact,bool supporting) {
+        if(!contact.valid)return;
+        const float closing=std::max(0.0f,-dot(delta,contact.normal));
+        const float retainedClosing=std::max(0.0f,-dot(delta,result.contact.normal));
+        if(!result.contact.valid||(supportContact&&!supporting)||
+            (supportContact==supporting&&(closing>retainedClosing+.000001f||
+                (std::fabs(closing-retainedClosing)<=.000001f&&
+                    contact.penetration>result.contact.penetration)))) {
+            result.contact=contact;
+            supportContact=supporting;
+        }
+    };
     if(!body.collision&&delta.x==0&&delta.y==0&&delta.z==0) {
         // The initial/recovery query already cleared this position. Only
         // native vehicle spheres can request an additional support lift.
@@ -548,42 +875,133 @@ StorylandNativeMoveResult storylandMoveNativeBody(const StorylandNativeWorld& wo
     const auto center=mul(add(result.position,destination),.5f);
     const auto candidates=nativeBodyCandidates(world,center,
         body.halfLength+body.halfWidth+body.height+std::fabs(body.lower)+length(delta)*.5f);
-    const auto clear=[&](Point position) {return nativeBodyClearCandidates(world,position,body,candidates);};
+    const auto clear=[&](Point position,StorylandNativeContact* contact=nullptr,float* groundLift=nullptr) {
+        if(separatingModel) {
+            // A vehicle may have several spheres, including some which did
+            // not overlap the prop at the start. Check the entire segment for
+            // each sphere, not only its endpoint: a small sphere could cross
+            // the prop between the regular movement samples.
+            const auto& source=separatingModel->spheres.front();
+            const Point axisX{separatingMatrix[0],separatingMatrix[1],separatingMatrix[2]};
+            const Point axisY{separatingMatrix[4],separatingMatrix[5],separatingMatrix[6]};
+            const Point axisZ{separatingMatrix[8],separatingMatrix[9],separatingMatrix[10]};
+            const float scale=std::sqrt(std::max({dot(axisX,axisX),dot(axisY,axisY),dot(axisZ,axisZ)}));
+            const auto sourceCenter=nativeInstancePoint(separatingMatrix,source.center);
+            const auto motion=sub(position,result.position);
+            const float motionSquared=dot(motion,motion);
+            bool safe=finite(sourceCenter)&&std::isfinite(scale)&&std::isfinite(motionSquared);
+            for(const auto& sphere:body.collision->spheres) {
+                if(!safe||sphere.radius<=0)continue;
+                const auto center=add(result.position,nativeInstancePoint(body.collisionTransform,sphere.center));
+                const auto relative=sub(center,sourceCenter);
+                const float radius=sphere.radius+source.radius*scale;
+                const float distanceSquared=dot(relative,relative);
+                if(!finite(center)||!std::isfinite(radius)||radius<=0||!std::isfinite(distanceSquared)) {
+                    safe=false;break;
+                }
+                if(distanceSquared<radius*radius) {
+                    // Squared distance along a segment is convex. A
+                    // nonnegative initial derivative means it never gets
+                    // deeper during this movement.
+                    if(dot(relative,motion)<-0.00000001f) {safe=false;break;}
+                } else if(motionSquared>0) {
+                    const float closest=std::clamp(-dot(relative,motion)/motionSquared,0.0f,1.0f);
+                    const auto atClosest=add(relative,mul(motion,closest));
+                    if(dot(atClosest,atClosest)<radius*radius) {safe=false;break;}
+                }
+            }
+            if(!safe) {
+                if(contact) {
+                    *contact={};
+                    contact->scriptObjectHandle=body.ignoredScriptObject;
+                    contact->staticBuildingOrInfinite=false;
+                }
+                return false;
+            }
+            auto probe=body;
+            probe.pspCollision=world.nativePsp||body.pspCollision;
+            StorylandNativeContact sourceContact;
+            const bool sourceClear=nativeVehicleSpheresClear(position,probe,*separatingModel,separatingMatrix,
+                !body.physicalObject,nullptr,&sourceContact,.002f,!world.paths.vcs);
+            if(!sourceClear) {
+                const auto motion=sub(position,result.position);
+                const bool movingApart=sourceContact.valid&&!sourceContact.roadContacts.empty()&&
+                    std::all_of(sourceContact.roadContacts.begin(),sourceContact.roadContacts.end(),
+                        [&](const auto& item) {return finite(item.normal)&&
+                            dot(motion,item.normal)>=-0.000001f;});
+                if(!movingApart) {
+                    if(contact) {
+                        *contact=sourceContact;
+                        contact->scriptObjectHandle=body.ignoredScriptObject;
+                        contact->staticBuildingOrInfinite=false;
+                    }
+                    return false;
+                }
+            }
+        }
+        return nativeBodyClearCandidates(world,position,body,candidates,groundLift,contact);
+    };
+    const auto releaseSeparatingObject=[&]() {
+        if(!separatingModel)return;
+        auto probe=body;
+        probe.pspCollision=world.nativePsp||body.pspCollision;
+        if(nativeVehicleSpheresClear(result.position,probe,*separatingModel,separatingMatrix,
+            !body.physicalObject,nullptr,nullptr,.002f,!world.paths.vcs)) {
+            body.ignoredScriptObject=-1;
+            separatingModel=nullptr;
+        }
+    };
     for(unsigned step=0;step<steps;++step) {
         auto candidate=add(result.position,velocity);
         float groundLift=0;
         StorylandNativeContact contact;
-        if(nativeBodyClearCandidates(world,candidate,body,candidates,&groundLift,&contact)) {
+        if(clear(candidate,&contact,&groundLift)) {
             candidate.z+=groundLift;
+            StorylandNativeContact liftedContact;
             // The first query already checked this exact position unless a
             // vehicle contact lifted it onto the supporting surface.
-            if(groundLift==0||clear(candidate)) {
-                if(groundLift>0&&contact.valid&&(!result.contact.valid||supportContact)) {
-                    result.contact=contact;supportContact=true;
-                }
-                result.position=candidate;continue;
+            if(groundLift==0||clear(candidate,&liftedContact)) {
+                // The last sample may touch only the flat top of a ledge.
+                // Retain the earlier opposing contact for its body impulse.
+                if(groundLift>0)retainContact(contact,true);
+                result.position=candidate;
+                releaseSeparatingObject();
+                continue;
             }
+            retainContact(contact,true);
+            contact=std::move(liftedContact);
         }
-        if(contact.valid&&(!result.contact.valid||supportContact)) {
-            result.contact=contact;supportContact=false;
-        }
+        retainContact(contact,false);
         result.blocked=true;
         for(const auto axis:{Point{velocity.x,0,0},Point{0,velocity.y,0},Point{0,0,velocity.z}}) {
             if(length(axis)<1e-8f)continue;
             const auto next=add(result.position,axis);
-            if(clear(next))result.position=next;
+            StorylandNativeContact axisContact;
+            if(clear(next,&axisContact)) {
+                retainContact(axisContact,true);
+                result.position=next;
+            }
             else {
+                retainContact(axisContact,false);
                 float low=0,high=1;
                 for(unsigned attempt=0;attempt<10;++attempt) {
                     const float t=(low+high)*.5f;
-                    if(clear(add(result.position,mul(axis,t))))low=t;
-                    else high=t;
+                    StorylandNativeContact clippedContact;
+                    if(clear(add(result.position,mul(axis,t)),&clippedContact))low=t;
+                    else {
+                        retainContact(clippedContact,false);
+                        high=t;
+                    }
                 }
                 result.position=add(result.position,mul(axis,low));
             }
+            releaseSeparatingObject();
         }
     }
-    result.clear=clear(result.position);
+    StorylandNativeContact finalContact;
+    result.clear=clear(result.position,&finalContact);
+    retainContact(finalContact,result.clear);
+    if(!result.clear)result.blocked=true;
     return result;
 }
 

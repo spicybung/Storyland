@@ -4,6 +4,8 @@
 #include "src/storyland/storyland_native_body.h"
 #include "src/storyland/storyland_vehicle_occupants.h"
 #include "src/storyland/storyland_sprint.h"
+#include "src/storyland/storyland_bike_dynamics.h"
+#include "src/re/reVCS/vehicles/VehicleContactTimers.h"
 #include <limits>
 
 namespace {
@@ -203,7 +205,10 @@ PedContact sweepContact(const StorylandRuntimeVehicle& vehicle, const VehicleSwe
     const auto& definition = vehicle.nativeDefinition;
     const auto frame = vehicleFrame(vehicle, result.vehiclePosition,
         sweep.firstHeading + sweep.turn * result.fraction);
-    const auto center = storylandVehicleTransformPoint(frame, definition.centerOfMass);
+    const bool unbalanced=vehicle.abandonedBody&&!vehicle.hasDriver&&!vehicle.missionDriver&&
+        !vehicle.bikeStandingOverride&&!vehicle.bikeBeingPickedUp;
+    const auto center = storylandVehicleTransformPoint(frame,
+        StorylandBikeDynamics::centerOfMass(definition,vehicle.bikeLeanInput,unbalanced));
     const Point arm{result.point.x - center[0], result.point.y - center[1], result.point.z - center[2]};
     const Point lever = Contact::cross(arm, result.normal);
     result.impulse = storylandNativePedVehicleImpulse(result.closingSpeed, pedMass,
@@ -398,7 +403,8 @@ void moveVictim(StorylandPlayTestRuntime& runtime, const StorylandNativeWorld& w
 }
 
 void processVictim(StorylandPlayTestRuntime& runtime, const StorylandNativeWorld& world,
-    Victim& victim, const std::vector<VehicleSweep>& sweeps, float seconds) {
+    Victim& victim, const std::vector<VehicleSweep>& sweeps, float seconds,
+    int32_t ignoredVehicle = -1) {
     auto& state = *victim.contact;
     auto& reaction = *victim.reaction;
     if (!finite(victim.position) || !finite(victim.velocity)) { state = {}; return; }
@@ -416,6 +422,7 @@ void processVictim(StorylandPlayTestRuntime& runtime, const StorylandNativeWorld
     bool pushed = false;
     bool crushed = false;
     for (const auto& sweep : sweeps) {
+        if (victim.kind == VictimKind::Player && int32_t(sweep.slot) == ignoredVehicle) continue;
         auto& vehicle = runtime.vehicles[sweep.slot];
         const bool down = reaction.knockdown && !reaction.fall.recovering;
         const float height = down ? .5f : 1.7f;
@@ -528,6 +535,91 @@ void processVictim(StorylandPlayTestRuntime& runtime, const StorylandNativeWorld
     state.previousPosition = victim.position;
     state.previousPositionValid = true;
 }
+
+void applyPlayerWheelBodyBumps(StorylandPlayTestRuntime& runtime,
+    const std::vector<StorylandNativeTrafficActor>& pedestrians,
+    const std::vector<StorylandNativeTrafficActor>& vehicles,float seconds) {
+    if(!runtime.crime.vcs||runtime.occupiedVehicle<0||runtime.playerVehicleSeat>=0)return;
+    const size_t slot=size_t(runtime.occupiedVehicle);
+    if(slot>=vehicles.size()||slot>=runtime.vehicles.size())return;
+    auto& vehicle=runtime.vehicles[slot];
+    const auto& definition=vehicle.nativeDefinition;
+    if(vehicle.abandonedBody||vehicle.wrecked||vehicle.positionFrozen||vehicle.craneCarried||
+        !vehicle.collisionEnabled||!vehicle.contactsValid||vehicles[slot].water||
+        definition.domain!=StorylandVehicleDomain::Road||
+        (definition.nativeType!=0&&!definition.twoWheels()))return;
+    const auto frame=vehicleFrame(vehicle,vehicles[slot].position,vehicles[slot].yaw);
+    const float vertical=vehicle.grounded?vehicle.suspensionVelocity:vehicle.verticalSpeed;
+    const float impulse=storylandNativeWheelBodyImpulse(definition.nativeType==0,vehicle.mass,
+        vehicle.speed*vehicle.speed+vehicle.lateralSpeed*vehicle.lateralSpeed+vertical*vertical,
+        frame[10],seconds);
+    const float turnMass=definition.turnMass*vehicle.turnMassMultiplier*(vehicle.heavy?5.0f:1.0f);
+    if(!(impulse>0)||!std::isfinite(turnMass)||turnMass<=0)return;
+    std::vector<Point> bodies;
+    for(size_t index=0;index<pedestrians.size()&&index<runtime.pedestrians.size();++index) {
+        const auto& ped=runtime.pedestrians[index];
+        if(ped.serviceVehicleIdentity||ped.water.active||
+            (ped.scriptHandle>=0&&runtime.missionEnvironment&&
+             runtime.missionEnvironment->missionCharacters.count(ped.scriptHandle)))continue;
+        const bool down=ped.bulletReaction.knockdown&&!ped.bulletReaction.fall.recovering;
+        if(ped.health<=0||down)bodies.push_back(pedestrians[index].position);
+    }
+    if(runtime.missionEnvironment)for(const auto& entry:runtime.missionEnvironment->missionCharacters) {
+        const auto& character=entry.second;
+        if(character.removeFromWorld||character.vehicle>=0||character.attached||
+            !character.collisionEnabled||!character.loadCollision)continue;
+        const auto combat=runtime.missionCombat.find(entry.first);
+        bool down=combat!=runtime.missionCombat.end()&&combat->second.bulletReaction.knockdown&&
+            !combat->second.bulletReaction.fall.recovering;
+        const auto fall=runtime.missionEnvironment->vcsPedFalls.find(entry.first);
+        if(fall!=runtime.missionEnvironment->vcsPedFalls.end()&&!fall->second.recovering&&
+            storylandVcsBikeFallAnimation(fall->second.fallAnimation))down=true;
+        if(!character.alive||character.health<=0||down)
+            bodies.push_back({character.x,character.y,character.z});
+    }
+    if(bodies.empty())return;
+    const auto center=storylandVehicleTransformPoint(frame,
+        StorylandBikeDynamics::centerOfMass(definition,vehicle.bikeLeanInput,false));
+    Point angular{};
+    const size_t wheels=std::min(definition.wheels.size(),definition.twoWheels()?size_t(2):size_t(4));
+    for(size_t wheel=0;wheel<wheels;++wheel) {
+        const size_t line=definition.twoWheels()?
+            StorylandVcsVehicleContactTimers::bikeSelectedContactLine(vehicle.wheelLineFractions,wheel):wheel;
+        if(!vehicle.wheelContacts[line])continue;
+        const auto point=vehicle.wheelContactPoints[line];
+        const bool contact=std::any_of(bodies.begin(),bodies.end(),
+            [&](Point body){return storylandWheelTouchesFallenPed(point,body);});
+        if(!contact)continue;
+        const Point arm{point.x-center[0],point.y-center[1],point.z-center[2]};
+        angular=Contact::add(angular,Contact::scale(Contact::cross(arm,{0,0,impulse}),1/turnMass));
+    }
+    const auto rates=Contact::eulerRatesFromAngularVelocity(angular,vehicles[slot].yaw*Radians,
+        (vehicle.bodyPitch+vehicle.roadPitch)*Radians);
+    vehicle.springPitchVelocity+=rates.x;
+    vehicle.springRollVelocity+=rates.y;
+    vehicle.yawVelocity+=rates.z/Radians;
+}
+
+int32_t exitedVehicleContactToIgnore(StorylandPlayTestRuntime& runtime,
+    const std::vector<VehicleSweep>& sweeps,Point player) {
+    if(runtime.exitedVehicleSlot<0||!runtime.exitedVehicleIdentity)return -1;
+    const auto matching=std::find_if(sweeps.begin(),sweeps.end(),[&](const VehicleSweep& sweep) {
+        return int32_t(sweep.slot)==runtime.exitedVehicleSlot&&
+            sweep.identity==runtime.exitedVehicleIdentity;
+    });
+    if(matching==sweeps.end()||matching->slot>=runtime.vehicles.size()) {
+        runtime.exitedVehicleSlot=-1;
+        runtime.exitedVehicleIdentity=0;
+        return -1;
+    }
+    const int32_t ignored=runtime.exitedVehicleSlot;
+    PedContact overlap;
+    if(!contactAt(runtime.vehicles[matching->slot],*matching,player,1.7f,1.0f,overlap)) {
+        runtime.exitedVehicleSlot=-1;
+        runtime.exitedVehicleIdentity=0;
+    }
+    return ignored;
+}
 }
 
 void storylandUpdateVehiclePedestrianImpacts(StorylandPlayTestRuntime& runtime,
@@ -606,14 +698,22 @@ void storylandUpdateVehiclePedestrianImpacts(StorylandPlayTestRuntime& runtime,
             !environment->activeVcsCharacterAttachment(runtime.crime.vcs ? 0 : 1) &&
             environment->playerAttachedVehicle < 0));
     if (playerEligible) {
+        const int32_t ignoredVehicle=exitedVehicleContactToIgnore(runtime,sweeps,player);
         Victim victim{VictimKind::Player, -1, player, runtime.pedestrianContactPlayerVelocity,
             environment ? environment->heading + 90 : 0, runtime.health,
             std::max(1.0f, runtime.playerMass), &runtime.playerVehicleContact, &runtime.playerBulletReaction};
         if (victim.reaction->knockdown) victim.velocity = {victim.reaction->fall.velocity[0],
             victim.reaction->fall.velocity[1], victim.reaction->fall.velocity[2]};
         else victim.velocity.z = runtime.verticalSpeed;
-        processVictim(runtime, world, victim, sweeps, step);
-    } else runtime.playerVehicleContact = {};
+        processVictim(runtime, world, victim, sweeps, step,ignoredVehicle);
+    } else {
+        runtime.playerVehicleContact = {};
+        if(runtime.occupiedVehicle>=0||runtime.health<=0||cinematic||
+            (environment&&environment->playerWarped)) {
+            runtime.exitedVehicleSlot=-1;
+            runtime.exitedVehicleIdentity=0;
+        }
+    }
     for (size_t index = 0; index < pedestrians.size() && index < runtime.pedestrians.size(); ++index) {
         auto& ped = runtime.pedestrians[index];
         auto& actor = pedestrians[index];
@@ -651,6 +751,7 @@ void storylandUpdateVehiclePedestrianImpacts(StorylandPlayTestRuntime& runtime,
         character.y = victim.position.y;
         character.z = victim.position.z;
     }
+    if(!cinematic)applyPlayerWheelBodyBumps(runtime,pedestrians,vehicles,step);
 }
 
 void storylandApplyPlayerVehicleDisplacement(StorylandPlayTestRuntime& runtime,

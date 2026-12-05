@@ -28,6 +28,9 @@ enum class StorylandModelKind {
     WorldModel
 };
 
+bool storylandNativeFrameMatrixRelativeToParent(const std::vector<uint8_t>& bytes,
+    uint32_t frame, uint32_t referenceParent, std::array<float, 16>& output);
+
 struct StorylandModelPoint {
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float nx = 0.0f, ny = 0.0f, nz = 0.0f;
@@ -138,7 +141,8 @@ struct StorylandModelSkinInfluence {
 struct StorylandModelSkinWeights {
     bool valid = false;
     uint32_t influenceCount = 0;
-    StorylandModelSkinInfluence influences[4];
+    static constexpr uint32_t MaxInfluences = 8u;
+    StorylandModelSkinInfluence influences[MaxInfluences];
 };
 
 struct StorylandModelLight2dfx {
@@ -178,6 +182,8 @@ struct StorylandModelBone {
     uint32_t parentOffset = 0;
     uint32_t nodeId = 0xFFFFFFFFu;
     uint32_t boneId = 0xFFFFFFFFu;
+    uint32_t retailHierarchyId = 0xFFFFFFFFu;
+    uint32_t retailHierarchyOrdinal = 0xFFFFFFFFu;
     uint32_t nameOffset = 0xFFFFFFFFu;
     std::string name;
     std::string sectionKind;
@@ -216,13 +222,16 @@ public:
     const std::vector<StorylandModelTriangle>& previewTriangles() const;
     const std::vector<StorylandModelTexcoord>& previewTexcoords() const;
     const std::vector<StorylandModelPrelight>& previewPrelights() const;
+    bool splitPreviewTextureChart(float u, float v, float width, float height, const std::string& name);
     bool setPreviewPrelightColor(size_t vertexIndex, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha, std::string& errorMessage);
     const std::vector<StorylandModelSkinWeights>& previewSkinWeights() const;
     const std::vector<uint32_t>& previewFrameIndices() const;
     const std::vector<uint32_t>& previewNativeFrameOffsets() const { return nativePointFrames; }
     bool previewPointsUseNativeFrames() const { return nativePointFramesApplied; }
     bool skinWeightsUseBoneIndices() const;
+    bool hasNativePspSkinPalette() const { return previewUsesPspNativeSkinPalette; }
     const std::vector<StorylandModelBone>& armatureBones() const;
+    const std::string& pspBindPoseError() const { return nativePspBindPoseError; }
     const std::vector<StorylandModelLight2dfx>& preview2dfxLights() const;
     const std::vector<std::string>& previewMaterialTextureNames() const;
     std::vector<uint32_t> previewMaterialColors() const;
@@ -303,6 +312,7 @@ private:
     std::vector<std::string> textureHints;
     std::vector<StorylandModelField> fieldRows;
     StorylandModelKind kind = StorylandModelKind::Unknown;
+    std::string nativePspBindPoseError;
     bool previewUsesPspNativeSkinPalette = false;
     bool mobileLcsDff = false;
     bool pmlcMdl = false;

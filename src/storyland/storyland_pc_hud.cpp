@@ -1,6 +1,7 @@
 #include "src/storyland/storyland_play_test_hud.h"
 #include "src/storyland/storyland_pc_assets.h"
 #include "src/storyland/storyland_hud_names.h"
+#include "src/storyland/storyland_loading_screens.h"
 
 #include <algorithm>
 #include <array>
@@ -133,6 +134,14 @@ void StorylandRetailHudAssets::loadPcAssets(bool vcs, const std::filesystem::pat
         }
         sprites["pc:" + role] = image;
     };
+    if (!vcs) {
+        const auto loadingDirectory = artworkDirectory.empty() ? std::filesystem::path{} :
+            artworkDirectory / "lcs" / "loading";
+        for (auto& screen : storylandReadLoadingScreens({}, false, loadingDirectory, true)) {
+            bindSprite("splash:" + screen.name,
+                std::make_shared<const RgbaImage>(std::move(screen.image)));
+        }
+    }
     const auto bindFont = [&](const std::string& role, const StorylandRetailFont& font,
             const std::shared_ptr<const RgbaImage>& image) {
         if (std::find(pcFontBindings.begin(), pcFontBindings.end(), role) == pcFontBindings.end()) {
@@ -193,6 +202,7 @@ void StorylandRetailHudAssets::loadPcAssets(bool vcs, const std::filesystem::pat
             } else if (pack == StorylandPcTexturePack::Hud) {
                 bindSprite(name, image);
                 bindSprite("hud:" + name, image);
+                if (name == "radardisc") sprites["pc:radardisc_quarter"] = image;
                 if (texture.group == "weapons") bindSprite("weapon:" + storylandWeaponHudKey(name), image);
                 if (name == "baroutline") bindSprite("bar_outline", image);
                 if (name == "triangle_64") bindSprite("triangle16", image);
@@ -229,6 +239,46 @@ void StorylandRetailHudAssets::loadPcAssets(bool vcs, const std::filesystem::pat
         particleAlias(name, "splash1");
     for (const char* name : {"carsplash_01", "carsplash_03", "carsplash_04"})
         particleAlias(name, "carsplash_02");
+    if (!vcs) {
+        for (const auto pack : {StorylandPcTexturePack::LcsHud, StorylandPcTexturePack::LcsFonts}) {
+            std::vector<StorylandPcTexture> textures;
+            std::string diagnostic;
+            storylandReadPcTextures(pack, textures, diagnostic, artworkDirectory);
+            if (!diagnostic.empty()) {
+                if (!pcAssetsDiagnostic.empty()) pcAssetsDiagnostic += '\n';
+                pcAssetsDiagnostic += diagnostic;
+            }
+            for (auto& texture : textures) {
+                const auto name = pcArtworkName(texture.name);
+                const auto image = std::make_shared<const RgbaImage>(std::move(texture.image));
+                if (pack == StorylandPcTexturePack::LcsHud) {
+                    bindSprite(name, image);
+                    bindSprite("hud:" + name, image);
+                    if (name == "fist") bindSprite("weapon:fist", image);
+                    if (name == "hudnumbers") {
+                        const auto width = uint16_t(image->width), height = uint16_t(image->height);
+                        bindFont("hudnumbers", storylandVcsHudNumberFont(width, height, false), image);
+                        bindFont("hudmoney", storylandVcsHudNumberFont(width, height, true), image);
+                        sprites["pc:lcs:hudnumbers"] = image;
+                    }
+                    continue;
+                }
+                const unsigned style = name == "font2" ? 0 : name == "font1" ? 1 : 2;
+                if (style == 2 && name != "font3") continue;
+                const char* role = style == 0 ? "fancytext" : style == 1 ? "gametext" : "bigtext";
+                const auto width = uint16_t(image->width), height = uint16_t(image->height);
+                const auto font = storylandLcsRetailFont(style, width, height);
+                if (font.glyphs.empty()) continue;
+                bindFont(role, font, image);
+                bindFont(name, font, image);
+                bindSprite("fonts:" + name, image);
+                bindSprite(std::string("fsfonts:") + role, image);
+                bindFont(std::string("frontend:") + role, font, image);
+                sprites[std::string("pc:lcs:") + role] = image;
+                if (style == 2) bindFont("hudwanted", storylandLcsHudWantedFont(width, height), image);
+            }
+        }
+    }
     ++generation;
     setPcMode(restorePcMode);
 }

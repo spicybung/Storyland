@@ -1,0 +1,11 @@
+#pragma once
+
+#include "src/re/shared/control/RestartScmProfile.h"
+
+inline constexpr StorylandRestartScmProfile StorylandVcsRestartScmProfile{
+    13, 109, 205, 11, 128, true,
+    0x01EA, 0x0238, 0x00CB, 0x00CC, 0x0363, 0x0289, 0x0002, 0x0023,
+    {0x037A, 0x037B},
+    {0x0021, 0x0022, 0x0024, 0x0079, 0x0025, 0x01BA},
+    {0x0026, 0x005E, 0x005F}
+};

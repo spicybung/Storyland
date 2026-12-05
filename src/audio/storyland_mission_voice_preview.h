@@ -19,6 +19,11 @@ public:
     StorylandMissionVoicePreview& operator=(const StorylandMissionVoicePreview&) = delete;
 
     bool request(const StorylandPreparedMissionVoice& prepared);
+    StorylandMissionVoiceSetupInfo setupInfo(
+        std::string_view profileId = {}, std::string_view language = {}) const;
+    bool checkSetup(std::string_view profileId = {}, std::string_view language = {});
+    bool bindReference(std::string_view profileId, std::string_view language,
+        const std::filesystem::path& wavePath, std::string& error);
     void update();
     void stop();
     void shutdown();
@@ -38,9 +43,11 @@ private:
     StorylandMissionVoicePcm generatedPcm;
     StorylandMissionVoicePcm playingPcm;
     std::string generationError;
+    std::string verificationMessage;
     std::string message = "Select a dialogue line to preview its voice.";
     bool generated = false;
     bool generating = false;
+    bool verifying = false;
     bool playing = false;
     bool failure = false;
 };

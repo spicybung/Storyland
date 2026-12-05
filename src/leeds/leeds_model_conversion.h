@@ -116,21 +116,21 @@ inline bool hasSkin(const StorylandModelFile& model) {
 
 inline bool validModel(const StorylandModelFile& model,std::string& error) {
     if(model.isEmptyDraft()||model.previewPoints().empty()||model.previewTriangles().empty()) {
-        error="This model does not contain decoded triangles and vertices.";return false;
+        error="Storyland could not read a mesh from this model.";return false;
     }
     if(model.previewPoints().size()>4000000u||model.previewTriangles().size()>16000000u) {
-        error="Model exceeds the converter's geometry limit.";return false;
+        error="The model has too many vertices or triangles for this conversion.";return false;
     }
     if(hasSkin(model)) {
-        error="The model has skin weights. Conversion would lose its native skeleton and animation bindings, so no file was written.";
+        error="This conversion cannot preserve the model's bones and animation links. No file was written.";
         return false;
     }
     if(model.modelKind()==StorylandModelKind::VehicleModel) {
-        error="Vehicles require their native part hierarchy, wheel pivots and damage models. A single-mesh conversion would damage the vehicle.";
+        error="This conversion cannot preserve the vehicle's linked parts, wheel rotation points and damage models. No file was written.";
         return false;
     }
     if(model.modelKind()==StorylandModelKind::CutsceneModel||model.modelKind()==StorylandModelKind::PedModel) {
-        error="The character requires its native bone and animation hierarchy. Exporting only its preview mesh would be destructive.";
+        error="This export cannot preserve the character's bones and animation links. No file was written.";
         return false;
     }
     for(const auto& triangle:model.previewTriangles()) {
@@ -146,7 +146,7 @@ inline bool validModel(const StorylandModelFile& model,std::string& error) {
     }
     for(const auto& animation:model.previewRslUVAnimations()) {
         if(animation.animated(0) || animation.animated(1)) {
-            error="The model has RSL UV animation. Its native animation data cannot be written into a converted file.";
+            error="The model has moving texture coordinates. This conversion cannot preserve that animation.";
             return false;
         }
     }
@@ -330,7 +330,7 @@ inline bool writeDff(const StorylandModelFile& model,Target target,
         std::vector<uint8_t>& result,std::string& error) {
     if(target==Target::MobileLcsDff) {
         if(!model.isMobileLcsDff()) {
-            error="Mobile LCS needs native F00D geometry, which the standard SA DFF writer cannot produce. Nothing was exported.";
+            error="This exporter cannot write the model format required by Mobile LCS. No file was written.";
             return false;
         }
         result=model.rawBytes();
